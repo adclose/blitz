@@ -299,8 +299,7 @@ body {
 }
 
 p,
-dl,
-multicol {
+dl {
     display: block;
     margin-block-start: 1em;
     margin-block-end: 1em;
