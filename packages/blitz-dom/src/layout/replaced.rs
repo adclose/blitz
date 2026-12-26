@@ -249,11 +249,17 @@ pub fn compute_replaced_layout(
             .map(|height| (height - margin.vertical_axis_sum() - pb_sum.height).max(0.0)),
     };
 
+    // The content box can't be negative, however small the `box-sizing: border-box` size is.
+    // See https://drafts.csswg.org/css-sizing-3/#box-sizing
+    let to_content_box = |size: Size<Option<f32>>| {
+        size.maybe_sub(box_sizing_adjustment)
+            .map(|length| length.map(|length| length.max(0.0)))
+    };
+
     // Resolve sizes
     let size_style = style.size();
-    let style_size = size_style
-        .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
-        .maybe_sub(box_sizing_adjustment);
+    let style_size =
+        to_content_box(size_style.maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value));
     let style_size = Size {
         width: if size_style.width.is_stretch() {
             stretch_size.width
@@ -266,15 +272,17 @@ pub fn compute_replaced_layout(
             style_size.height
         },
     };
-    let mut min_size = style
-        .min_size()
-        .maybe_resolve(parent_size, &resolve_calc_value)
-        .maybe_sub(box_sizing_adjustment);
-    let max_size = style
-        .max_size()
-        .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
-        .maybe_max(min_size)
-        .maybe_sub(box_sizing_adjustment);
+    let mut min_size = to_content_box(
+        style
+            .min_size()
+            .maybe_resolve(parent_size, &resolve_calc_value),
+    );
+    let max_size = to_content_box(
+        style
+            .max_size()
+            .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value),
+    )
+    .maybe_max(min_size);
 
     // For ContentSize mode, ignore preferred/min size styles in the axis being measured: the
     // parent layout algorithm applies them itself, and content-based measurement should return
@@ -300,11 +308,12 @@ pub fn compute_replaced_layout(
     if known_dimensions.width.is_some() | known_dimensions.height.is_some() {
         // Style max sizes without the available-space fallback: available space must not
         // constrain the aspect-ratio transfer of parent-resolved dimensions.
-        let style_max_size = style
-            .max_size()
-            .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value)
-            .maybe_sub(box_sizing_adjustment)
-            .maybe_max(min_size);
+        let style_max_size = to_content_box(
+            style
+                .max_size()
+                .maybe_resolve(basis_for_max_and_preferred, &resolve_calc_value),
+        )
+        .maybe_max(min_size);
 
         let content_box_known_dimensions = known_dimensions.maybe_sub(pb_sum);
         let transferred = content_box_known_dimensions
@@ -456,4 +465,49 @@ pub(crate) fn is_inline_box_element(tag_name: &LocalName) -> bool {
         || *tag_name == local_name!("input")
         || *tag_name == local_name!("textarea")
         || *tag_name == local_name!("button")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taffy::prelude::*;
+
+    #[test]
+    fn border_box_min_width_wins_over_a_smaller_max_width() {
+        let style: Style = Style {
+            box_sizing: BoxSizing::BorderBox,
+            border: Rect::length(3.0),
+            min_size: Size {
+                width: length(40.0),
+                height: auto(),
+            },
+            max_size: Size {
+                width: length(20.0),
+                height: auto(),
+            },
+            ..Default::default()
+        };
+        let output = compute_replaced_layout(
+            LayoutInput {
+                run_mode: RunMode::PerformLayout,
+                known_dimensions: Size::NONE,
+                parent_size: Size::NONE,
+                available_space: Size::MAX_CONTENT,
+                sizing_mode: SizingMode::InherentSize,
+                axis: RequestedAxis::Both,
+                ..LayoutInput::HIDDEN
+            },
+            &style,
+            |_, _| 0.0,
+            &ReplacedContext {
+                intrinsic_sizes: IntrinsicSizes {
+                    width: Some(60.0),
+                    height: Some(60.0),
+                    ratio: Some(1.0),
+                },
+                default_object_size: Size::ZERO,
+            },
+        );
+        assert_eq!(output.size.width, 40.0);
+    }
 }
