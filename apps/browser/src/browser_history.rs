@@ -144,7 +144,7 @@ impl HistoryService {
     }
 }
 
-// Hop sync sqlite work off the calling thread when a tokio runtime is bound.
+// Hop sync database work off the calling thread when a tokio runtime is bound.
 // If no runtime is bound we drop the write rather than blocking the caller —
 // history is best-effort, and silently running sync I/O on the UI thread
 // would mask the bug. `debug_assert!` surfaces it in development.

@@ -75,6 +75,11 @@ fn main() {
     #[cfg(feature = "tracing")]
     tracing_subscriber::fmt::init();
 
+    #[cfg(feature = "graviola")]
+    rustls_graviola::default_provider()
+        .install_default()
+        .expect("no other CryptoProvider is installed");
+
     let cli_url = std::env::args().skip(1).find_map(|a| parse_cli_url(&a));
 
     let window_attributes = WindowAttributes::default();
@@ -117,7 +122,7 @@ fn app() -> Element {
 
     // Synchronous on purpose: the toolbar's URL suggestions read from this
     // store on first render, so the entries need to be present before the
-    // tree mounts. The read is a single sqlite query capped at
+    // tree mounts. The read is a single database read capped at
     // MAX_HISTORY_ENTRIES rows and runs once per process.
     let browsing_history: Store<BrowsingHistory> = {
         let history_store = history_store.clone();

@@ -10,10 +10,17 @@ name = "blitz"
 path = "src/main.rs"
 
 [features]
-default = ["android-activity", "skia", "cookies", "cache", "screenshot", "apple-font-embolden", "scrollbars", "mimalloc", "devtools", "embedded-devtools-frontend"]
+default = ["aws-lc", "android-activity", "skia", "cookies", "cache", "screenshot", "apple-font-embolden", "scrollbars", "mimalloc", "devtools", "embedded-devtools-frontend"]
 android-defaults = ["android-activity", "skia", "cookies"]
 # Android only: run in a `NativeActivity`. Currently required on Android.
 android-activity = ["dioxus-native/winit", "dep:android-activity"]
+
+# TLS crypto provider: exactly one of `aws-lc` (C/asm) or `graviola` (built by rustc alone).
+aws-lc = ["dioxus-native/net"]
+graviola = ["dep:rustls", "dep:rustls-graviola"]
+# Everything needed for a build that compiles no C or C++: no aws-lc, Skia or mimalloc, and
+# fontconfig opened at runtime rather than linked.
+strict-rust = ["graviola", "cpu-softbuffer", "cookies", "cache", "screenshot", "scrollbars", "dep:fontique", "fontique/fontconfig-dlopen"]
 
 screenshot = ["dep:anyrender_vello_cpu", "dep:blitz-paint", "dep:png", "dep:peniko", "dep:rfd"]
 capture = ["dep:anyrender_serialize", "dep:blitz-paint", "dep:png", "dep:peniko", "dep:rfd"]
@@ -50,7 +57,7 @@ embedded-devtools-frontend = ["devtools", "dioxus-native/embedded-devtools-front
 dioxus-native = { workspace = true, features = [
   "svg",
   "system-fonts",
-  "net",
+  "net-no-provider",
   "prelude",
   "hot-reload"
 ] }
@@ -75,6 +82,13 @@ png = { workspace = true, optional = true }
 peniko = { workspace = true, optional = true }
 
 tokio = { workspace = true, features = ["time", "rt", "sync", "macros"] }
+
+# TLS crypto provider
+rustls = { version = "0.23", default-features = false, optional = true }
+rustls-graviola = { version = "0.4", optional = true }
+
+# Only to enable `fontconfig-dlopen`
+fontique = { version = "0.14", default-features = false, optional = true }
 
 # Allocators
 mimalloc = { version = "0.1.48", optional = true }

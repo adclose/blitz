@@ -14,16 +14,16 @@ impl DioxusNativeNetProvider {
     }
 
     pub fn new(proxy: BlitzShellProxy) -> Self {
-        #[cfg(any(feature = "data-uri", feature = "net"))]
+        #[cfg(any(feature = "data-uri", feature = "net-no-provider"))]
         let net_waker = Some(Arc::new(proxy) as _);
 
-        #[cfg(feature = "net")]
+        #[cfg(feature = "net-no-provider")]
         let inner_net_provider = Some(blitz_net::Provider::shared(net_waker.clone()));
-        #[cfg(all(feature = "data-uri", not(feature = "net")))]
+        #[cfg(all(feature = "data-uri", not(feature = "net-no-provider")))]
         let inner_net_provider = Some(blitz_traits::net::DataUriNetProvider::shared(
             net_waker.clone(),
         ));
-        #[cfg(all(not(feature = "data-uri"), not(feature = "net")))]
+        #[cfg(all(not(feature = "data-uri"), not(feature = "net-no-provider")))]
         let inner_net_provider = None;
 
         Self { inner_net_provider }

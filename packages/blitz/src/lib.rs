@@ -27,7 +27,7 @@ pub use blitz_dom as dom;
 #[doc(inline)]
 /// Re-export of [`blitz_html`]. HTML parsing on top of blitz-dom
 pub use blitz_html as html;
-#[cfg(feature = "net")]
+#[cfg(feature = "net-no-provider")]
 #[doc(inline)]
 /// Re-export of [`blitz_net`].
 pub use blitz_net as net;
@@ -41,7 +41,7 @@ pub use blitz_shell as shell;
 /// Re-export of [`blitz_traits`](https://docs.rs/blitz-traits). Base types and traits for interoperability between modules
 pub use blitz_traits as traits;
 
-#[cfg(feature = "net")]
+#[cfg(feature = "net-no-provider")]
 #[cfg(not(target_arch = "wasm32"))]
 pub fn launch_url(url: &str) {
     // Assert that url is valid
@@ -86,14 +86,14 @@ pub fn launch_static_html(html: &str) {
 
 pub fn launch_static_html_cfg(html: &str, cfg: Config) {
     // Turn on the runtime and enter it
-    #[cfg(feature = "net")]
+    #[cfg(feature = "net-no-provider")]
     #[cfg(not(target_arch = "wasm32"))]
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    #[cfg(feature = "net")]
+    #[cfg(feature = "net-no-provider")]
     #[cfg(not(target_arch = "wasm32"))]
     let _guard = rt.enter();
 
@@ -138,15 +138,15 @@ fn launch_internal(
     event_loop.run_app(Box::new(application)).unwrap()
 }
 
-#[cfg(feature = "net")]
+#[cfg(feature = "net-no-provider")]
 type EnabledNetProvider = blitz_net::Provider;
-#[cfg(not(feature = "net"))]
+#[cfg(not(feature = "net-no-provider"))]
 type EnabledNetProvider = blitz_traits::net::DummyNetProvider;
 
 fn create_net_provider(proxy: BlitzShellProxy) -> Arc<EnabledNetProvider> {
-    #[cfg(feature = "net")]
+    #[cfg(feature = "net-no-provider")]
     let net_provider = Arc::new(blitz_net::Provider::new(Some(Arc::new(proxy))));
-    #[cfg(not(feature = "net"))]
+    #[cfg(not(feature = "net-no-provider"))]
     let net_provider = {
         use blitz_traits::net::DummyNetProvider;
 
