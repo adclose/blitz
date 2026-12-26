@@ -1,7 +1,7 @@
 use super::{ALMOST_OPAQUE, ElementCx, to_image_quality, to_peniko_image};
 use crate::color::{Color, ToColorColor};
 use crate::gradient::to_peniko_gradient;
-use anyrender::{AntiAliasing, NonUniformRoundedRect, PaintScene};
+use anyrender::{AntiAliasing, NonUniformRoundedRect, PaintScene, Pattern, Scene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::NodeId;
 use blitz_dom::node::{ImageData, ImageResourceData, SpecialElementData};
@@ -29,6 +29,10 @@ use style::{
 
 #[cfg(feature = "tracing")]
 use tracing::warn;
+
+/// The number of gradient tiles above which they are painted as a repeating pattern
+/// rather than one at a time.
+const MAX_GRADIENT_TILE_FILLS: u64 = 500;
 
 /// A box from the CSS box model. Abstracts over the (structurally identical)
 /// computed value types of the `background-clip`/`background-origin` and
@@ -653,11 +657,6 @@ impl ElementCx<'_, '_> {
             bg_size.height,
         );
 
-        // FIXME: https://wpt.live/css/css-backgrounds/background-size/background-size-near-zero-gradient.html
-        if x.count as u64 * y.count as u64 > 500 {
-            return;
-        }
-
         let tile_rect = Rect::new(0.0, 0.0, x.rect_len, y.rect_len);
         let bounding_box = self.frame.border_box.bounding_box();
         let current_color = self.style.clone_color();
@@ -675,6 +674,34 @@ impl ElementCx<'_, '_> {
             x: x.translate,
             y: y.translate,
         });
+
+        // Draw a single tile and repeat it if there are many of them.
+        if x.count as u64 * y.count as u64 > MAX_GRADIENT_TILE_FILLS {
+            let mut tile = Scene::new();
+            tile.fill(
+                peniko::Fill::NonZero,
+                Affine::IDENTITY,
+                brush,
+                gradient_transform,
+                &tile_rect,
+                AntiAliasing::Enabled,
+            );
+            // An axis with a single tile has no stride.
+            let period = |axis: &AxisTiling| axis.stride.max(axis.rect_len);
+            let tile = Pattern::new(tile, Rect::new(0.0, 0.0, period(&x), period(&y)));
+            let extent = |axis: &AxisTiling| {
+                axis.stride * axis.count.saturating_sub(1) as f64 + axis.rect_len
+            };
+            scene.fill(
+                peniko::Fill::NonZero,
+                transform,
+                &tile,
+                None,
+                &Rect::new(0.0, 0.0, extent(&x), extent(&y)),
+                AntiAliasing::Enabled,
+            );
+            return;
+        }
 
         for hc in 0..y.count {
             for wc in 0..x.count {
