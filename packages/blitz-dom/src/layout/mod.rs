@@ -168,15 +168,17 @@ impl DerefMut for LayoutPassState<'_> {
 }
 
 impl BaseDocument {
-    /// Recursively clear hoisted child lists for this node and its subtree,
-    /// including anonymous blocks and pseudo-elements.
-    pub(crate) fn clear_subtree_hoisted_children(&self, node_id: DomNodeId) {
+    /// Recursively clear the layout, paint and hoisted child lists of this node
+    /// and its subtree, including anonymous blocks and pseudo-elements.
+    pub(crate) fn clear_subtree_box_lists(&self, node_id: DomNodeId) {
         let Some(node) = self.nodes.get(node_id) else {
             return;
         };
         self.clear_hoisted_children(node);
+        node.layout_children.take();
+        node.paint_children.take();
         for &child in &node.anonymous_blocks {
-            self.clear_subtree_hoisted_children(child);
+            self.clear_subtree_box_lists(child);
         }
         // Anonymous blocks borrow their children from the DOM tree.
         if !node.is_anonymous() {
@@ -187,7 +189,7 @@ impl BaseDocument {
                 .chain(node.before())
                 .chain(node.after())
             {
-                self.clear_subtree_hoisted_children(child);
+                self.clear_subtree_box_lists(child);
             }
         }
     }
