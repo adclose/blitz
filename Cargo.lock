@@ -1058,8 +1058,8 @@ dependencies = [
 
 [[package]]
 name = "boa_ast"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "bitflags 2.13.2",
  "boa_interner",
@@ -1073,8 +1073,8 @@ dependencies = [
 
 [[package]]
 name = "boa_engine"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -1130,8 +1130,8 @@ dependencies = [
 
 [[package]]
 name = "boa_gc"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "arrayvec",
  "boa_macros",
@@ -1143,8 +1143,8 @@ dependencies = [
 
 [[package]]
 name = "boa_interner"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "boa_gc",
  "boa_macros",
@@ -1158,8 +1158,8 @@ dependencies = [
 
 [[package]]
 name = "boa_macros"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "cfg-if",
  "cow-utils",
@@ -1171,8 +1171,8 @@ dependencies = [
 
 [[package]]
 name = "boa_parser"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "bitflags 2.13.2",
  "boa_ast",
@@ -1188,13 +1188,12 @@ dependencies = [
 
 [[package]]
 name = "boa_runtime"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "boa_engine",
  "boa_gc",
  "boa_wintertc",
- "bytemuck",
  "either",
  "futures",
  "futures-lite",
@@ -1206,8 +1205,8 @@ dependencies = [
 
 [[package]]
 name = "boa_string"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "fast-float2",
  "itoa",
@@ -1219,14 +1218,16 @@ dependencies = [
 
 [[package]]
 name = "boa_wintertc"
-version = "0.22.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+version = "0.23.0"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "base64 0.23.1",
  "boa_engine",
  "boa_gc",
+ "bytemuck",
  "comfy-table",
  "rustc-hash 2.1.5",
+ "url",
 ]
 
 [[package]]
@@ -7598,7 +7599,7 @@ dependencies = [
 [[package]]
 name = "small_btree"
 version = "0.1.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 dependencies = [
  "arrayvec",
 ]
@@ -8125,7 +8126,7 @@ dependencies = [
 [[package]]
 name = "tag_ptr"
 version = "0.1.0"
-source = "git+https://github.com/adclose/boa?rev=822ffea35d89cc7590c575ab1cd6bd4e207df6d8#822ffea35d89cc7590c575ab1cd6bd4e207df6d8"
+source = "git+https://github.com/adclose/boa?rev=d8f44e9f2e8669a7c0fdb685226c88eec01ba20f#d8f44e9f2e8669a7c0fdb685226c88eec01ba20f"
 
 [[package]]
 name = "tar"

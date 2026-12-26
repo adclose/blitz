@@ -9,6 +9,13 @@ anything else, use upstream. The licenses are unchanged.
 - `strict-rust` feature of the browser: graviola for TLS, vello_cpu for rendering, and fontconfig
   opened at runtime.
 - The browser stores its history in redb instead of SQLite. Existing history isn't migrated.
+- Fixes for upstream issues, each on its own branch, ready to propose upstream:
+  - `fix/replaced-negative-size` ([#2062](https://github.com/DioxusLabs/blitz/issues/2062)): the
+    content box of an image can't become negative, which panicked in debug builds.
+  - `fix/hidden-subtree-box-lists` ([#1577](https://github.com/DioxusLabs/blitz/issues/1577)):
+    hidden subtrees no longer refer to nodes that were removed.
+  - `fix/gradient-many-tiles` ([#1496](https://github.com/DioxusLabs/blitz/issues/1496)): gradient
+    backgrounds with more than 500 tiles are painted.
 - JavaScript runs on [adclose/boa](https://github.com/adclose/boa).
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
