@@ -102,6 +102,7 @@ mod pseudo_element_update;
 mod raster_image_paint;
 mod redirected_image;
 mod rem_after_viewport_change;
+mod removed_while_hidden;
 mod render_blocking_stylesheet;
 mod replaced_negative_max_size;
 mod reset_event;
