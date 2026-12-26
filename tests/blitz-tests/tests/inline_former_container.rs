@@ -31,7 +31,7 @@ fn an_element_laid_out_inline_drops_what_it_was_built_with_as_a_container() {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     let link = doc.get_element_by_id("link").unwrap();
     assert!(doc.get_node(link).unwrap().after().is_some());
     assert!(!doc.get_node(link).unwrap().anonymous_blocks.is_empty());
@@ -40,7 +40,7 @@ fn an_element_laid_out_inline_drops_what_it_was_built_with_as_a_container() {
     let list = doc.get_element_by_id("list").unwrap();
     doc.mutate()
         .clear_attribute(list, QualName::new(None, ns!(), local_name!("id")));
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
 
     let node = doc.get_node(link).unwrap();
     assert!(node.after().is_none());

@@ -1190,7 +1190,7 @@ mod inline_pseudo_tests {
         mutator.append_children(html, &[body]);
         mutator.append_children(root_id, &[html]);
         drop(mutator);
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert!(doc.nodes[tag].before().is_some());
         let text = doc.nodes[row]
@@ -1227,7 +1227,7 @@ mod inline_pseudo_tests {
         mutator.append_children(html, &[body]);
         mutator.append_children(root_id, &[html]);
         drop(mutator);
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         let before = doc.nodes[icon]
             .before()
@@ -1238,7 +1238,7 @@ mod inline_pseudo_tests {
         let text = mutator.create_text_node("x");
         mutator.append_children(row, &[text]);
         drop(mutator);
-        doc.resolve(0.0);
+        doc.resolve_at_time_origin();
 
         assert_eq!(
             line_count(&doc, before),

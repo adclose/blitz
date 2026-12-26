@@ -30,7 +30,7 @@ fn red_pixels(inline: &str) -> Vec<[u8; 3]> {
             ..Default::default()
         },
     );
-    doc.resolve(0.0);
+    doc.resolve_at_time_origin();
     let buffer = render_to_buffer::<VelloCpuImageRenderer, _>(
         |scene| paint_scene(scene, &mut doc, 1.0, W as u32, H as u32, 0, 0),
         W as u32,
