@@ -1,0 +1,56 @@
+# About this fork
+
+A fork of [DioxusLabs/blitz](https://github.com/DioxusLabs/blitz) that works towards a fast, memory
+efficient browser that compiles no C or C++. It isn't affiliated with the upstream project; for
+anything else, use upstream. The licenses are unchanged.
+
+## Changes made here
+
+- `strict-rust` feature of the browser: graviola for TLS, vello_cpu for rendering, and fontconfig
+  opened at runtime.
+- The browser stores its history in redb instead of SQLite. Existing history isn't migrated.
+- JavaScript runs on [adclose/boa](https://github.com/adclose/boa).
+
+To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
+
+## Pull requests merged from upstream contributors
+
+These changes are the work of the people listed here, who proposed them to the upstream project.
+Their commits are merged with the original authorship. Thank you!
+
+| Pull request | Change | Author |
+| --- | --- | --- |
+| [#1207](https://github.com/DioxusLabs/blitz/pull/1207) | layout: only sync pseudo-elements of inline content when building an inline context | Till0196 |
+| [#1298](https://github.com/DioxusLabs/blitz/pull/1298) | Skip nodes dropped before the mutator flushes | Rafael Bachmann |
+| [#1343](https://github.com/DioxusLabs/blitz/pull/1343) | Don't re-activate a label from a click on its own control | Dico |
+| [#1521](https://github.com/DioxusLabs/blitz/pull/1521) | Clear direct layout children's caches when a node needs relayout | Nico Burns |
+| [#1668](https://github.com/DioxusLabs/blitz/pull/1668) | Clear layout_parent on nodes that outlive their layout parent | Luís Duarte |
+| [#1794](https://github.com/DioxusLabs/blitz/pull/1794) | Keep active pointer IDs distinct when the counter wraps | Nico Burns |
+| [#1797](https://github.com/DioxusLabs/blitz/pull/1797) | Memoise is_or_contains_block during box construction | Bharat Kaurav |
+| [#1864](https://github.com/DioxusLabs/blitz/pull/1864) | Cap Tokio runtimes at two workers | Nico Burns |
+| [#1547](https://github.com/DioxusLabs/blitz/pull/1547) | Exclude unassociated controls from form submissions | Petra |
+| [#1665](https://github.com/DioxusLabs/blitz/pull/1665) | Never serialize empty HTML elements with self-closing syntax | Bahadır |
+| [#1724](https://github.com/DioxusLabs/blitz/pull/1724) | Handle zero and negative ordered-list start values | zhangzhaohong-dev |
+| [#1942](https://github.com/DioxusLabs/blitz/pull/1942) | svg: resolve currentColor to legacy rgb()/rgba() syntax for usvg | Augusto Amaral, Nico Burns |
+| [#1979](https://github.com/DioxusLabs/blitz/pull/1979) | Clear :hover and :active on elements in a removed subtree | Phoenix |
+| [#1978](https://github.com/DioxusLabs/blitz/pull/1978) | Recollect inline boxes when the baseline shift changes | Phoenix |
+| [#2016](https://github.com/DioxusLabs/blitz/pull/2016) | fix(html): parse innerHTML fragments inside a detached root | GoCoder |
+| [#2054](https://github.com/DioxusLabs/blitz/pull/2054) | Give DOM lists item() | Matthew Hall |
+| [#2055](https://github.com/DioxusLabs/blitz/pull/2055) | CSSStyleDeclaration priority: getPropertyPriority, and setProperty replaces an !important declaration | Matthew Hall |
+| [#2061](https://github.com/DioxusLabs/blitz/pull/2061) | Rebuild tables when border-spacing, border-collapse or table-layout changes | Ali-Karaki |
+| [#1404](https://github.com/DioxusLabs/blitz/pull/1404) | Give an empty list item with an outside marker a line box | Nico Burns |
+| [#1571](https://github.com/DioxusLabs/blitz/pull/1571) | Map the table bordercolor attribute to the table's border colours | connorburgess |
+| [#1669](https://github.com/DioxusLabs/blitz/pull/1669) | Apply the opacity of inline boxes to their text | Rui Figueira |
+| [#1722](https://github.com/DioxusLabs/blitz/pull/1722) | Honor text-justify: none in inline layout | zhangzhaohong-dev |
+| [#1727](https://github.com/DioxusLabs/blitz/pull/1727) | Establish stacking contexts for will-change hints | zhangzhaohong-dev |
+| [#1799](https://github.com/DioxusLabs/blitz/pull/1799) | Scale CSS path clips by effective zoom | zhangzhaohong-dev |
+| [#1800](https://github.com/DioxusLabs/blitz/pull/1800) | Generate tracks for a column group without columns | zhangzhaohong-dev |
+| [#1440](https://github.com/DioxusLabs/blitz/pull/1440) | Drop OpenSSL from the build prerequisites now blitz-net uses rustls | connorburgess |
+| [#1234](https://github.com/DioxusLabs/blitz/pull/1234) | Clear stale layout children when an element becomes inline | Dietmar Maurer |
+| [#1725](https://github.com/DioxusLabs/blitz/pull/1725) | Support decimal-leading-zero list markers | zhangzhaohong-dev |
+
+## Reviewed but not merged
+
+- #1201, #1491, #1715, #1808 and #2067 each broke web platform tests that pass on main.
+- #1513 needs updating for the current text editor API.
+- #1564 painted lines outside the range its own test allows at a scale of 2.
