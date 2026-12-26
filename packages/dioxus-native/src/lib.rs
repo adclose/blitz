@@ -24,7 +24,7 @@ mod shortcut;
 #[cfg(feature = "prelude")]
 pub mod prelude;
 
-#[cfg(all(feature = "net", not(target_arch = "wasm32")))]
+#[cfg(all(feature = "net-no-provider", not(target_arch = "wasm32")))]
 use blitz_traits::net::NetProvider;
 #[doc(inline)]
 pub use dioxus_native_dom::*;
@@ -161,13 +161,13 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
     let (proxy, event_queue) = BlitzShellProxy::new(winit_proxy);
 
     // Turn on the runtime and enter it
-    #[cfg(feature = "net")]
+    #[cfg(feature = "net-no-provider")]
     #[cfg(not(target_arch = "wasm32"))]
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
-    #[cfg(feature = "net")]
+    #[cfg(feature = "net-no-provider")]
     #[cfg(not(target_arch = "wasm32"))]
     let _guard = rt.enter();
 
@@ -190,7 +190,7 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
         vdom.insert_any_root_context(context());
     }
 
-    #[cfg(all(feature = "net", not(target_arch = "wasm32")))]
+    #[cfg(all(feature = "net-no-provider", not(target_arch = "wasm32")))]
     let net_provider = {
         let net_waker = Some(Arc::new(proxy.clone()) as _);
         let inner_net_provider = Arc::new(blitz_net::Provider::new(net_waker));
@@ -202,7 +202,7 @@ pub fn launch_cfg_with_props<P: Clone + 'static, M: 'static>(
         )) as Arc<dyn NetProvider>
     };
 
-    #[cfg(any(not(feature = "net"), target_arch = "wasm32"))]
+    #[cfg(any(not(feature = "net-no-provider"), target_arch = "wasm32"))]
     let net_provider = DioxusNativeNetProvider::shared(proxy.clone());
 
     vdom.provide_root_context(Arc::clone(&net_provider));

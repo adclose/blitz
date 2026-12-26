@@ -52,7 +52,9 @@ scrollbars = ["blitz-paint/scrollbars"]
 # Other features
 # No-op on wasm32 (blitz_net::Provider needs tokio's threaded runtime); launch_cfg
 # falls back to the in-process DioxusNativeNetProvider there.
-net = ["dep:tokio", "dep:blitz-net"]
+net = ["net-no-provider", "blitz-net/aws-lc"]
+# Like `net`, but the application installs its own rustls `CryptoProvider`
+net-no-provider = ["dep:tokio", "dep:blitz-net"]
 data-uri = ["blitz-traits/data-uri"]
 html = ["dep:blitz-html"]
 
