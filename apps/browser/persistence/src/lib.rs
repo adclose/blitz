@@ -7,11 +7,11 @@
 //! Every write path here is best-effort and may silently no-op:
 //!
 //! - On desktop, if `ProjectDirs::from` returns `None` or the data dir is
-//!   unwritable, the sqlite connection is in-memory only — the on-disk view
+//!   unwritable, the database is in-memory only — the on-disk view
 //!   is empty across restarts but the in-process store still works.
-//! - On mobile (Android, iOS) the store always opens an in-memory connection;
+//! - On mobile (Android, iOS) the store always opens an in-memory database;
 //!   history is in-process only and does not persist across launches.
-//! - Per-statement sqlite errors are logged at `warn` and swallowed; callers
+//! - Database errors are logged at `warn` and swallowed; callers
 //!   never see a `Result`.
 //!
 //! This is intentional: history is UX state, not load-bearing on the rest of
@@ -20,34 +20,29 @@
 //!
 //! ## Threading
 //!
-//! All methods are synchronous and will block on sqlite I/O. The crate is
+//! All methods are synchronous and will block on disk I/O. The crate is
 //! runtime-agnostic — callers are responsible for keeping disk work off any
 //! latency-sensitive thread (e.g. by wrapping calls in `spawn_blocking`).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
-use rusqlite_migration::{M, Migrations};
+use redb::backends::InMemoryBackend;
+use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 use url::Url;
 
-// Schema migrations. Append a new `M::up(...)` for every schema change —
-// never edit a previously-released entry, since the index in this list is
-// the version number that gets stamped into `PRAGMA user_version` on disk.
-fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(
-        "CREATE TABLE history_entries (
-           id          INTEGER PRIMARY KEY AUTOINCREMENT,
-           url         TEXT    NOT NULL,
-           title       TEXT    NOT NULL,
-           favicon_url TEXT,
-           visited_at  INTEGER NOT NULL
-         );
-         CREATE INDEX idx_history_visited_at ON history_entries(visited_at DESC);
-         CREATE INDEX idx_history_url        ON history_entries(url);",
-    )])
-}
+/// `(visited_at in unix seconds, tie-breaker)`, so that iteration order is visit order.
+type Key = (u64, u64);
+/// `(url, title, favicon_url)`
+type Value = (&'static str, &'static str, Option<&'static str>);
+
+// The table name carries the schema version: a change to `Key` or `Value` needs a new name.
+const HISTORY: TableDefinition<Key, Value> = TableDefinition::new("history_v1");
+
+/// The whole table is at most [`MAX_HISTORY_ENTRIES`] small rows, so redb's default 1 GiB cache
+/// limit is far more than is useful.
+const CACHE_BYTES: usize = 1024 * 1024;
 
 pub const MAX_HISTORY_ENTRIES: usize = 1000;
 
@@ -97,38 +92,26 @@ fn next_history_entry_id() -> HistoryEntryId {
 
 #[derive(Clone)]
 pub struct HistoryStore {
-    conn: Arc<Mutex<Connection>>,
+    db: Arc<Database>,
 }
 
 impl HistoryStore {
     pub fn open() -> Self {
-        let mut conn = open_connection();
-        if let Err(e) = migrations().to_latest(&mut conn) {
-            tracing::warn!("history_store: schema migration failed: {e}");
-        }
         Self {
-            conn: Arc::new(Mutex::new(conn)),
+            db: Arc::new(open_database()),
         }
-    }
-
-    // Run `f` under the connection mutex. Returns None if the lock is
-    // poisoned, in which case the caller silently degrades — history is
-    // best-effort, never load-bearing on the rest of the browser.
-    fn with_conn<R>(&self, f: impl FnOnce(&Connection) -> R) -> Option<R> {
-        self.conn.lock().ok().map(|c| f(&c))
     }
 
     pub fn load_recent(&self, limit: usize) -> Vec<HistoryEntry> {
-        self.with_conn(|conn| load_recent_inner(conn, limit))
-            .unwrap_or_default()
+        load_recent_inner(&self.db, limit)
     }
 
     pub fn record_visit(&self, entry: &HistoryEntry) {
-        self.with_conn(|conn| record_visit_inner(conn, entry));
+        record_visit_inner(&self.db, entry);
     }
 
     pub fn clear(&self) {
-        self.with_conn(clear_inner);
+        clear_inner(&self.db);
     }
 
     // Patch the favicon for every row of `page_url` that doesn't yet have
@@ -141,189 +124,202 @@ impl HistoryStore {
     // before the first probe finishes — both A rows want the same icon,
     // and the disk catches up everywhere on the next restart-load.
     //
-    // The `favicon_url IS NULL` filter prevents a stale probe from
+    // Skipping rows that have a favicon prevents a stale probe from
     // clobbering a fresher resolution that landed first.
     pub fn set_favicon_by_url(&self, page_url: &Url, favicon_url: &Url) {
-        self.with_conn(|conn| set_favicon_by_url_inner(conn, page_url, favicon_url));
+        set_favicon_by_url_inner(&self.db, page_url, favicon_url);
     }
 }
 
-fn load_recent_inner(conn: &Connection, limit: usize) -> Vec<HistoryEntry> {
-    let mut stmt = match conn.prepare(
-        "SELECT url, title, favicon_url, visited_at
-         FROM history_entries
-         ORDER BY visited_at DESC
-         LIMIT ?1",
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            tracing::warn!("history_store: load_recent prepare failed: {e}");
-            return Vec::new();
-        }
-    };
+fn load_recent_inner(db: &Database, limit: usize) -> Vec<HistoryEntry> {
+    try_load_recent(db, limit).unwrap_or_else(|e| {
+        tracing::warn!("history_store: load_recent failed: {e}");
+        Vec::new()
+    })
+}
 
-    let rows = stmt.query_map(params![limit as i64], |row| {
-        let url_str: String = row.get(0)?;
-        let title: String = row.get(1)?;
-        let favicon_str: Option<String> = row.get(2)?;
-        let visited_secs: i64 = row.get(3)?;
-        Ok((url_str, title, favicon_str, visited_secs))
-    });
-
-    let rows = match rows {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("history_store: load_recent query failed: {e}");
-            return Vec::new();
-        }
+fn try_load_recent(db: &Database, limit: usize) -> Result<Vec<HistoryEntry>, redb::Error> {
+    let tx = db.begin_read()?;
+    let table = match tx.open_table(HISTORY) {
+        Ok(table) => table,
+        // Nothing has been recorded yet.
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
     };
 
     let mut entries = Vec::new();
-    for row in rows.flatten() {
-        let (url_str, title, favicon_str, visited_secs) = row;
-        let url = match Url::parse(&url_str) {
-            Ok(u) => u,
-            Err(_) => continue,
-        };
-        let favicon_url = favicon_str.and_then(|s| Url::parse(&s).ok());
-        let visited_at = UNIX_EPOCH + Duration::from_secs(visited_secs.max(0) as u64);
+    for row in table.iter()?.rev().take(limit) {
+        let (key, value) = row?;
+        let (visited_secs, _) = key.value();
+        let (url, title, favicon_url) = value.value();
+        let Ok(url) = Url::parse(url) else { continue };
         entries.push(HistoryEntry::from_parts(
             url,
-            title,
-            favicon_url,
-            visited_at,
+            title.to_owned(),
+            favicon_url.and_then(|s| Url::parse(s).ok()),
+            UNIX_EPOCH + Duration::from_secs(visited_secs),
         ));
     }
-    entries
+    Ok(entries)
 }
 
-fn record_visit_inner(conn: &Connection, entry: &HistoryEntry) {
-    if let Err(e) = record_visit_tx(conn, entry) {
+fn record_visit_inner(db: &Database, entry: &HistoryEntry) {
+    if let Err(e) = try_record_visit(db, entry) {
         tracing::warn!("history_store: record_visit failed: {e}");
     }
 }
 
-// Wrap the upsert + prune in a single transaction so a crash between the
-// two writes can't leave the on-disk row count over `MAX_HISTORY_ENTRIES`.
-fn record_visit_tx(conn: &Connection, entry: &HistoryEntry) -> rusqlite::Result<()> {
+// The upsert and prune share a transaction so a crash between the two can't
+// leave the on-disk row count over `MAX_HISTORY_ENTRIES`.
+fn try_record_visit(db: &Database, entry: &HistoryEntry) -> Result<(), redb::Error> {
     let visited_secs = entry
         .visited_at
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs() as i64;
-    let url_str = entry.url.as_str();
-    let favicon_str = entry.favicon_url.as_ref().map(|u| u.as_str().to_owned());
+        .as_secs();
+    let url = entry.url.as_str();
 
-    let tx = conn.unchecked_transaction()?;
+    let tx = db.begin_write()?;
+    {
+        let mut table = tx.open_table(HISTORY)?;
 
-    // Mirror the in-memory consecutive-fold rule: if the most-recent
-    // row has the same URL, update it in place rather than inserting
-    // a new row. Keeps post-restart history aligned with the
-    // in-memory view, which folds consecutive same-URL visits.
-    let head: rusqlite::Result<(i64, String)> = tx.query_row(
-        "SELECT id, url FROM history_entries ORDER BY visited_at DESC LIMIT 1",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    );
-
-    match head {
-        Ok((id, head_url)) if head_url == url_str => {
-            tx.execute(
-                "UPDATE history_entries
-                 SET title = ?1, favicon_url = ?2, visited_at = ?3
-                 WHERE id = ?4",
-                params![&entry.title, favicon_str, visited_secs, id],
-            )?;
+        // Mirror the in-memory consecutive-fold rule: if the most-recent row
+        // has the same URL, replace it rather than adding a new row. Keeps
+        // post-restart history aligned with the in-memory view.
+        let head_to_replace = table
+            .last()?
+            .filter(|(_, value)| value.value().0 == url)
+            .map(|(key, _)| key.value());
+        if let Some(key) = head_to_replace {
+            table.remove(key)?;
         }
-        _ => {
-            tx.execute(
-                "INSERT INTO history_entries (url, title, favicon_url, visited_at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![url_str, &entry.title, favicon_str, visited_secs],
-            )?;
+
+        let tie_breaker = table
+            .range((visited_secs, 0)..=(visited_secs, u64::MAX))?
+            .next_back()
+            .transpose()?
+            .map_or(0, |(key, _)| key.value().1 + 1);
+        table.insert(
+            (visited_secs, tie_breaker),
+            (
+                url,
+                entry.title.as_str(),
+                entry.favicon_url.as_ref().map(Url::as_str),
+            ),
+        )?;
+
+        // Prune rows beyond the in-memory cap so the disk view doesn't
+        // diverge from the on-restart hydrated view.
+        while table.len()? > MAX_HISTORY_ENTRIES as u64 {
+            table.pop_first()?;
         }
     }
-
-    // Prune rows beyond the in-memory cap so the disk view doesn't
-    // diverge from the on-restart hydrated view.
-    tx.execute(
-        "DELETE FROM history_entries
-         WHERE id NOT IN (
-           SELECT id FROM history_entries
-           ORDER BY visited_at DESC LIMIT ?1
-         )",
-        params![MAX_HISTORY_ENTRIES as i64],
-    )?;
-
-    tx.commit()
+    tx.commit()?;
+    Ok(())
 }
 
-fn clear_inner(conn: &Connection) {
-    if let Err(e) = conn.execute("DELETE FROM history_entries", []) {
+fn clear_inner(db: &Database) {
+    let clear = || -> Result<(), redb::Error> {
+        let tx = db.begin_write()?;
+        tx.delete_table(HISTORY)?;
+        tx.commit()?;
+        Ok(())
+    };
+    if let Err(e) = clear() {
         tracing::warn!("history_store: clear failed: {e}");
     }
 }
 
-fn set_favicon_by_url_inner(conn: &Connection, page_url: &Url, favicon_url: &Url) {
-    if let Err(e) = conn.execute(
-        "UPDATE history_entries SET favicon_url = ?1
-         WHERE url = ?2 AND favicon_url IS NULL",
-        params![favicon_url.as_str(), page_url.as_str()],
-    ) {
+fn set_favicon_by_url_inner(db: &Database, page_url: &Url, favicon_url: &Url) {
+    if let Err(e) = try_set_favicon_by_url(db, page_url, favicon_url) {
         tracing::warn!("history_store: set_favicon_by_url failed: {e}");
     }
+}
+
+fn try_set_favicon_by_url(
+    db: &Database,
+    page_url: &Url,
+    favicon_url: &Url,
+) -> Result<(), redb::Error> {
+    let tx = db.begin_write()?;
+    {
+        let mut table = tx.open_table(HISTORY)?;
+        let mut unresolved: Vec<(Key, String)> = Vec::new();
+        for row in table.iter()? {
+            let (key, value) = row?;
+            let (url, title, favicon) = value.value();
+            if favicon.is_none() && url == page_url.as_str() {
+                unresolved.push((key.value(), title.to_owned()));
+            }
+        }
+        for (key, title) in &unresolved {
+            table.insert(
+                *key,
+                (
+                    page_url.as_str(),
+                    title.as_str(),
+                    Some(favicon_url.as_str()),
+                ),
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 // Mobile (Android, iOS) skips the file path entirely and always lands in
 // in-memory mode. `directories` isn't pulled in for those targets.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
-fn open_file_connection() -> Result<Connection, String> {
+fn open_file_database() -> Result<Database, String> {
     use directories::ProjectDirs;
 
     let dirs = ProjectDirs::from("com", "DioxusLabs", "Blitz")
         .ok_or_else(|| "ProjectDirs::from returned None".to_string())?;
-    let db_path = dirs.data_dir().join("history.sqlite3");
+    let db_path = dirs.data_dir().join("history.redb");
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("create_dir_all({}): {e}", parent.display()))?;
     }
-    Connection::open(&db_path).map_err(|e| format!("open({}): {e}", db_path.display()))
+    Database::builder()
+        .set_cache_size(CACHE_BYTES)
+        .create(&db_path)
+        .map_err(|e| format!("open({}): {e}", db_path.display()))
 }
 
-fn open_connection() -> Connection {
+fn open_database() -> Database {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        match open_file_connection() {
+        match open_file_database() {
             Ok(c) => return c,
             Err(e) => tracing::warn!(
                 "history_store: file-backed open failed: {e}; falling back to in-memory"
             ),
         }
     }
-    Connection::open_in_memory().expect("sqlite in-memory open must not fail")
+    open_in_memory()
 }
 
-// Tests target the inner SQL fns directly so a freshly migrated in-memory
-// connection can be passed in without standing up the full `HistoryStore`
-// wrapper. The behavior we care about — fold semantics, prune cap, NULL-only
+fn open_in_memory() -> Database {
+    Database::builder()
+        .set_cache_size(CACHE_BYTES)
+        .create_with_backend(InMemoryBackend::new())
+        .expect("in-memory open must not fail")
+}
+
+// Tests target the inner fns directly so a fresh in-memory
+// database can be passed in without standing up the full `HistoryStore`
+// wrapper. The behavior we care about — fold semantics, prune cap, unset-only
 // patching — lives in the inner fns.
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use rusqlite::Connection;
     use url::Url;
 
     use super::{
-        HistoryEntry, MAX_HISTORY_ENTRIES, clear_inner, load_recent_inner, migrations,
+        HistoryEntry, MAX_HISTORY_ENTRIES, clear_inner, load_recent_inner, open_in_memory,
         record_visit_inner, set_favicon_by_url_inner,
     };
-
-    fn make_conn() -> Connection {
-        let mut conn = Connection::open_in_memory().expect("in-memory open");
-        migrations().to_latest(&mut conn).expect("migrate");
-        conn
-    }
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
@@ -339,25 +335,18 @@ mod tests {
     }
 
     #[test]
-    fn schema_bootstraps_cleanly() {
-        let conn = make_conn();
-        let entries = load_recent_inner(&conn, 10);
+    fn fresh_store_is_empty() {
+        let db = open_in_memory();
+        let entries = load_recent_inner(&db, 10);
         assert!(entries.is_empty());
     }
 
     #[test]
-    fn migrations_validate() {
-        // Catches typos / out-of-order edits to the migration list before
-        // they ever touch a real on-disk db.
-        migrations().validate().expect("migrations valid");
-    }
-
-    #[test]
     fn record_and_load_round_trip() {
-        let conn = make_conn();
+        let db = open_in_memory();
         let e = entry_at("https://example.com/", 1_000_000);
-        record_visit_inner(&conn, &e);
-        let loaded = load_recent_inner(&conn, 10);
+        record_visit_inner(&db, &e);
+        let loaded = load_recent_inner(&db, 10);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].url, e.url);
         assert_eq!(loaded[0].title, e.title);
@@ -373,12 +362,12 @@ mod tests {
 
     #[test]
     fn load_recent_ordered_desc_by_visited_at() {
-        let conn = make_conn();
-        record_visit_inner(&conn, &entry_at("https://first.test/", 1_000));
-        record_visit_inner(&conn, &entry_at("https://second.test/", 3_000));
-        record_visit_inner(&conn, &entry_at("https://third.test/", 2_000));
+        let db = open_in_memory();
+        record_visit_inner(&db, &entry_at("https://first.test/", 1_000));
+        record_visit_inner(&db, &entry_at("https://second.test/", 3_000));
+        record_visit_inner(&db, &entry_at("https://third.test/", 2_000));
 
-        let loaded = load_recent_inner(&conn, 10);
+        let loaded = load_recent_inner(&db, 10);
         assert_eq!(loaded.len(), 3);
         // Most recent first.
         assert_eq!(loaded[0].url, url("https://second.test/"));
@@ -388,16 +377,16 @@ mod tests {
 
     #[test]
     fn clear_empties_table() {
-        let conn = make_conn();
-        record_visit_inner(&conn, &entry_at("https://a.test/", 1_000));
-        record_visit_inner(&conn, &entry_at("https://b.test/", 2_000));
-        clear_inner(&conn);
-        assert!(load_recent_inner(&conn, 10).is_empty());
+        let db = open_in_memory();
+        record_visit_inner(&db, &entry_at("https://a.test/", 1_000));
+        record_visit_inner(&db, &entry_at("https://b.test/", 2_000));
+        clear_inner(&db);
+        assert!(load_recent_inner(&db, 10).is_empty());
     }
 
     #[test]
     fn folds_consecutive_same_url_visits() {
-        let conn = make_conn();
+        let db = open_in_memory();
         let first = HistoryEntry::from_parts(
             url("https://example.com/"),
             "Old title".to_string(),
@@ -410,10 +399,10 @@ mod tests {
             Some(url("https://example.com/favicon.ico")),
             UNIX_EPOCH + Duration::from_secs(2_000),
         );
-        record_visit_inner(&conn, &first);
-        record_visit_inner(&conn, &second);
+        record_visit_inner(&db, &first);
+        record_visit_inner(&db, &second);
 
-        let loaded = load_recent_inner(&conn, 10);
+        let loaded = load_recent_inner(&db, 10);
         assert_eq!(
             loaded.len(),
             1,
@@ -434,12 +423,12 @@ mod tests {
 
     #[test]
     fn keeps_non_consecutive_revisits() {
-        let conn = make_conn();
-        record_visit_inner(&conn, &entry_at("https://a.test/", 1_000));
-        record_visit_inner(&conn, &entry_at("https://b.test/", 2_000));
-        record_visit_inner(&conn, &entry_at("https://a.test/", 3_000));
+        let db = open_in_memory();
+        record_visit_inner(&db, &entry_at("https://a.test/", 1_000));
+        record_visit_inner(&db, &entry_at("https://b.test/", 2_000));
+        record_visit_inner(&db, &entry_at("https://a.test/", 3_000));
 
-        let loaded = load_recent_inner(&conn, 10);
+        let loaded = load_recent_inner(&db, 10);
         assert_eq!(loaded.len(), 3, "non-consecutive revisits are not folded");
     }
 
@@ -447,15 +436,15 @@ mod tests {
     fn set_favicon_patches_all_null_rows_for_url() {
         // Regression for the A → B → A case: the first probe must patch every
         // still-unresolved row for that URL, not just the most-recent one.
-        let conn = make_conn();
-        record_visit_inner(&conn, &entry_at("https://a.test/", 1_000));
-        record_visit_inner(&conn, &entry_at("https://b.test/", 2_000));
-        record_visit_inner(&conn, &entry_at("https://a.test/", 3_000));
+        let db = open_in_memory();
+        record_visit_inner(&db, &entry_at("https://a.test/", 1_000));
+        record_visit_inner(&db, &entry_at("https://b.test/", 2_000));
+        record_visit_inner(&db, &entry_at("https://a.test/", 3_000));
 
         let favicon = url("https://a.test/favicon.ico");
-        set_favicon_by_url_inner(&conn, &url("https://a.test/"), &favicon);
+        set_favicon_by_url_inner(&db, &url("https://a.test/"), &favicon);
 
-        let loaded = load_recent_inner(&conn, 10);
+        let loaded = load_recent_inner(&db, 10);
         let a_rows: Vec<_> = loaded
             .iter()
             .filter(|e| e.url == url("https://a.test/"))
@@ -475,26 +464,26 @@ mod tests {
     fn set_favicon_does_not_overwrite_existing() {
         // A row that already has a favicon (e.g. resolved by a fresher probe)
         // must not be clobbered by a stale resolution.
-        let conn = make_conn();
-        record_visit_inner(&conn, &entry_at("https://a.test/", 1_000));
+        let db = open_in_memory();
+        record_visit_inner(&db, &entry_at("https://a.test/", 1_000));
         let original = url("https://a.test/v1.ico");
-        set_favicon_by_url_inner(&conn, &url("https://a.test/"), &original);
+        set_favicon_by_url_inner(&db, &url("https://a.test/"), &original);
 
         let stale = url("https://a.test/stale.ico");
-        set_favicon_by_url_inner(&conn, &url("https://a.test/"), &stale);
+        set_favicon_by_url_inner(&db, &url("https://a.test/"), &stale);
 
-        let loaded = load_recent_inner(&conn, 10);
+        let loaded = load_recent_inner(&db, 10);
         assert_eq!(loaded[0].favicon_url.as_ref(), Some(&original));
     }
 
     #[test]
     fn prune_keeps_most_recent_max_entries() {
-        let conn = make_conn();
+        let db = open_in_memory();
         let overflow = (MAX_HISTORY_ENTRIES + 100) as u64;
         for i in 0u64..overflow {
-            record_visit_inner(&conn, &entry_at(&format!("https://site{i}.test/"), i + 1));
+            record_visit_inner(&db, &entry_at(&format!("https://site{i}.test/"), i + 1));
         }
-        let loaded = load_recent_inner(&conn, overflow as usize * 2);
+        let loaded = load_recent_inner(&db, overflow as usize * 2);
         assert_eq!(loaded.len(), MAX_HISTORY_ENTRIES);
         // Most recent visit had visited_at = overflow.
         let top_secs = loaded[0]
