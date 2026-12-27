@@ -7,6 +7,7 @@ use std::{
 };
 
 use blitz_traits::net::{Request, Url};
+use blitz_traits::shell::Viewport;
 use dioxus_native::{NodeHandle, SubDocumentAttr, prelude::*};
 
 use crate::StdNetProvider;
@@ -172,6 +173,20 @@ fn commit_loaded_document<Lens>(
     });
 }
 
+/// The viewport that a page will have in the given `<web-view>`
+fn page_viewport(web_view: &NodeHandle) -> Option<Viewport> {
+    let doc = web_view.try_doc()?;
+    let mut viewport = doc.get_viewport();
+    let size = doc.get_node(web_view.node_id())?.final_layout().size;
+    // It has no size yet if it hasn't been shown, like in a tab in the background. The size of
+    // the window is the best guess then.
+    if size.width > 0.0 && size.height > 0.0 {
+        let scale = viewport.scale();
+        viewport.window_size = ((size.width * scale) as u32, (size.height * scale) as u32);
+    }
+    Some(viewport).filter(|viewport| viewport.window_size != (0, 0))
+}
+
 #[component]
 pub fn TabWebView(tabs: Store<Vec<Tab>>, tab_id: TabId, active_tab_id: Signal<TabId>) -> Element {
     #[allow(clippy::expect_used)]
@@ -191,7 +206,12 @@ pub fn TabWebView(tabs: Store<Vec<Tab>>, tab_id: TabId, active_tab_id: Signal<Ta
             if is_about {
                 None
             } else {
-                Some(loader.load_document(req).await)
+                let page_viewport = || {
+                    let handle = tab.node_handle();
+                    let handle = handle.peek();
+                    page_viewport(handle.as_ref()?)
+                };
+                Some(loader.load_document(req, page_viewport).await)
             }
         }
     });

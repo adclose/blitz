@@ -4,7 +4,7 @@ use blitz_dom::{DocumentConfig, FontContext, StyleThreading};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::{
     net::{AbortController, AbortSignal, Request, Url},
-    shell::ShellProvider,
+    shell::{ShellProvider, Viewport},
 };
 use dioxus_native::{SubDocumentAttr, prelude::*};
 use linebender_resource_handle::Blob;
@@ -48,9 +48,10 @@ pub fn make_doc_config(
     history: SyncStore<History>,
     font_ctx: FontContext,
     abort_signal: Option<AbortSignal>,
+    viewport: Option<Viewport>,
 ) -> DocumentConfig {
     DocumentConfig {
-        viewport: None,
+        viewport,
         base_url,
         net_provider: Some(net_provider as _),
         navigation_provider: Some(Arc::new(BrowserNavProvider {
@@ -100,7 +101,13 @@ impl DocumentLoader {
         }
     }
 
-    pub async fn load_document(&self, req: Request) -> LoadedDocument {
+    /// `page_viewport` is called once the page has been received. The scripts of the page run
+    /// before it is shown, and need to know its size.
+    pub async fn load_document(
+        &self,
+        req: Request,
+        page_viewport: impl Fn() -> Option<Viewport>,
+    ) -> LoadedDocument {
         let net_provider = Arc::clone(&self.net_provider);
         let font_ctx = self.font_ctx.clone();
         let history = self.history;
@@ -129,6 +136,7 @@ impl DocumentLoader {
                     history,
                     font_ctx,
                     Some(signal.clone()),
+                    page_viewport(),
                 );
 
                 let body_text;
@@ -155,8 +163,14 @@ impl DocumentLoader {
                 tracing::error!("Error loading document: {:?}", err);
 
                 let error_msg = format!("{err:?}");
-                let config =
-                    make_doc_config(None, net_provider, history, font_ctx, Some(signal.clone()));
+                let config = make_doc_config(
+                    None,
+                    net_provider,
+                    history,
+                    font_ctx,
+                    Some(signal.clone()),
+                    page_viewport(),
+                );
 
                 let error_html = include_str!("../assets/error.html");
                 let mut document = HtmlDocument::from_html(error_html, config).into_inner();
