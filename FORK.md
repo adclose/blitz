@@ -58,7 +58,7 @@ anything else, use upstream. The licenses are unchanged.
   makes aren't reported, as scripts run after the page has been parsed.
 - `insertAdjacentHTML`, `outerHTML`, `setAttributeNS`, `normalize`, `compareDocumentPosition`,
   editing of text nodes, `TreeWalker`, and `Range`, whose boundaries follow the changes of the DOM.
-  `getSelection()` accepts ranges but doesn't return any. There is no `NodeIterator`.
+  `getSelection()` accepts ranges but doesn't return any.
 - The scripts of a page know the size of the window from the start.
 - `document.cookie` shares its cookies with requests, without those that are `HttpOnly`. Cookies
   can't be set for public suffixes like `co.uk`, nor can insecure pages replace `Secure` ones, and
