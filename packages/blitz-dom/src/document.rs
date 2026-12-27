@@ -30,7 +30,7 @@ use blitz_traits::events::{
     MouseEventButtons, PointerCoords, UiEvent,
 };
 use blitz_traits::navigation::{DummyNavigationProvider, NavigationProvider};
-use blitz_traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request, http};
+use blitz_traits::net::{AbortSignal, DummyNetProvider, NetProvider, Request, RequestSource, http};
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::{DummyShellProvider, ShellProvider, Viewport};
 use blitz_traits::time::Timestamp;
@@ -273,6 +273,8 @@ pub enum DocumentEvent {
     NavigateIframe {
         node_id: NodeId,
         url: Url,
+        /// The one of the document in the iframe
+        source: RequestSource,
     },
 }
 
@@ -507,6 +509,8 @@ pub struct BaseDocument {
     /// it cancels all in-flight fetches tied to this document. Set via
     /// [`DocumentConfig::abort_signal`].
     pub(crate) abort_signal: Option<AbortSignal>,
+    /// See [`DocumentConfig::ancestor_origins`].
+    pub(crate) ancestor_origins: Vec<url::Origin>,
     /// Devtools provider notified of DOM mutations. Set via
     /// [`DocumentConfig::devtools_provider`] or [`Self::set_devtools_provider`].
     #[cfg(feature = "devtools")]
@@ -686,6 +690,7 @@ impl BaseDocument {
             shell_provider,
             html_parser_provider,
             abort_signal: config.abort_signal,
+            ancestor_origins: config.ancestor_origins,
             #[cfg(feature = "devtools")]
             devtools_provider: config.devtools_provider,
             #[cfg(feature = "devtools")]
@@ -827,12 +832,45 @@ impl BaseDocument {
         self.id
     }
 
-    /// A request that is aborted along with the document.
+    /// A request for something that the document needs. It is aborted along with the document.
     ///
-    /// Within this crate, use `crate::net::stamped_request` when `&self` would conflict with a
-    /// held `&mut` borrow on a field.
+    /// Within this crate, use [`Self::request_context`] when `&self` would conflict with a held
+    /// `&mut` borrow on a field.
     pub fn build_request(&self, url: url::Url) -> Request {
-        crate::net::stamped_request(url, self.abort_signal.as_ref())
+        self.request_context().request(url)
+    }
+
+    pub(crate) fn request_context(&self) -> crate::net::RequestContext {
+        crate::net::RequestContext {
+            signal: self.abort_signal.clone(),
+            source: match self.origins() {
+                origins if origins.is_empty() => RequestSource::User,
+                origins => RequestSource::Document(origins.into()),
+            },
+        }
+    }
+
+    /// The source of a request for a page that this document opens
+    pub(crate) fn navigation_source(&self) -> RequestSource {
+        self.origin()
+            .map_or(RequestSource::User, RequestSource::Navigation)
+    }
+
+    /// The origins of this document and of those that it is embedded in
+    pub(crate) fn origins(&self) -> Vec<url::Origin> {
+        let ancestors = self.ancestor_origins.iter().cloned();
+        self.origin().into_iter().chain(ancestors).collect()
+    }
+
+    /// The origin of the document, unless it is a part of the application: that has no URL, or one
+    /// that can't be loaded from elsewhere.
+    fn origin(&self) -> Option<url::Origin> {
+        let url: &Url = &self.url;
+        let is_foreign = matches!(
+            url.scheme(),
+            "http" | "https" | "file" | "data" | "blob" | "about" | "javascript"
+        );
+        (is_foreign && *url != *DocumentUrl::default()).then(|| url.origin())
     }
 
     /// Fetch the image at `url` for `node_id`, unless it is already being fetched,
@@ -1730,7 +1768,7 @@ impl BaseDocument {
                                 StylesheetHandler {
                                     guard: self.guard.clone(),
                                     net_provider: self.net_provider.clone(),
-                                    abort_signal: self.abort_signal.clone(),
+                                    request_context: self.request_context(),
                                 },
                             ),
                         );
@@ -1792,7 +1830,7 @@ impl BaseDocument {
                 doc_id: self.id,
                 net_provider: self.net_provider.clone(),
                 shell_provider: self.shell_provider.clone(),
-                abort_signal: self.abort_signal.clone(),
+                request_context: self.request_context(),
                 import_depth: 0,
             }),
             None,
@@ -1834,7 +1872,7 @@ impl BaseDocument {
             &self.net_provider,
             &self.shell_provider,
             &self.guard.read(),
-            self.abort_signal.as_ref(),
+            &self.request_context(),
         );
 
         // Store data on element
@@ -1876,7 +1914,11 @@ impl BaseDocument {
     pub fn handle_message(&mut self, msg: DocumentEvent) {
         match msg {
             DocumentEvent::ResourceLoad(resource) => self.load_resource(resource),
-            DocumentEvent::NavigateIframe { node_id, url } => self.navigate_iframe(node_id, url),
+            DocumentEvent::NavigateIframe {
+                node_id,
+                url,
+                source,
+            } => self.navigate_iframe(node_id, url, source),
         }
     }
 

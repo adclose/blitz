@@ -574,20 +574,33 @@ impl BaseDocument {
         let mut pending = std::mem::take(&mut self.pending_style_image_nodes);
         pending.sort_unstable();
         pending.dedup();
+        if pending.is_empty() {
+            return;
+        }
+        let request_context = self.request_context();
         for node_id in pending {
             // Anonymous boxes (including pseudo-elements) can be removed from
             // the slab between queueing and flushing; skip stale IDs.
             if !self.nodes.contains_key(node_id) {
                 continue;
             }
-            self.flush_image_layers_from_style(node_id, ImageLayerKind::Background);
-            self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask);
+            self.flush_image_layers_from_style(
+                node_id,
+                ImageLayerKind::Background,
+                &request_context,
+            );
+            self.flush_image_layers_from_style(node_id, ImageLayerKind::Mask, &request_context);
         }
     }
 
     /// Flush a CSS image layer list (`background-image` or `mask-image`) from style
     /// to dedicated storage on the node, fetching any images which are not yet loaded.
-    fn flush_image_layers_from_style(&mut self, node_id: NodeId, kind: ImageLayerKind) {
+    fn flush_image_layers_from_style(
+        &mut self,
+        node_id: NodeId,
+        kind: ImageLayerKind,
+        request_context: &crate::net::RequestContext,
+    ) {
         let doc_id = self.id();
         let node = self.nodes.get_mut(node_id).unwrap();
         // Clone the primary style `Arc` into an owned value so the immutable
@@ -669,10 +682,7 @@ impl BaseDocument {
 
                         self.net_provider.fetch(
                             doc_id,
-                            crate::net::stamped_request(
-                                (**new_url).clone(),
-                                self.abort_signal.as_ref(),
-                            ),
+                            request_context.request((**new_url).clone()),
                             Box::new(handler),
                         );
 

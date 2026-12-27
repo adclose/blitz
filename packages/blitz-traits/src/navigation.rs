@@ -3,7 +3,7 @@
 use http::{HeaderMap, Method};
 use url::Url;
 
-use crate::net::{Body, Request};
+use crate::net::{Body, Request, RequestSource};
 
 /// An abstraction to allow embedders to hook into "navigation events" such as clicking a link
 /// or submitting a form.
@@ -60,6 +60,9 @@ pub struct NavigationOptions {
     pub method: Method,
 
     pub document_resource: Body,
+
+    /// Where the request for the page comes from
+    pub source: RequestSource,
 }
 
 impl NavigationOptions {
@@ -71,8 +74,14 @@ impl NavigationOptions {
             target: NavigationTarget::Self_,
             method: Method::GET,
             document_resource: Body::Empty,
+            source: RequestSource::User,
         }
     }
+    pub fn with_source(mut self, source: RequestSource) -> Self {
+        self.source = source;
+        self
+    }
+
     pub fn with_document_resource(mut self, document_resource: Body) -> Self {
         self.document_resource = document_resource;
         self
@@ -96,6 +105,7 @@ impl NavigationOptions {
             headers: HeaderMap::new(),
             body: self.document_resource,
             signal: None,
+            source: self.source,
         }
     }
 }

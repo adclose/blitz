@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider, NavigationTarget};
-use blitz_traits::net::{AbortController, AbortSignal, Url};
+use blitz_traits::net::{AbortController, AbortSignal, RequestSource, Url};
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::ShellProvider;
 
 use crate::document::DocumentEvent;
-use crate::net::{DocumentSrcHandler, ResourceHandler, stamped_request};
+use crate::net::{DocumentSrcHandler, RequestContext, ResourceHandler};
 use crate::{BaseDocument, DocumentConfig, UserAgentStylesheet, local_name};
 
 /// Maximum nesting depth of documents-within-documents. Iframes nested deeper
@@ -43,6 +43,7 @@ impl NavigationProvider for IframeNavigationProvider {
                 let _ = self.tx.send(DocumentEvent::NavigateIframe {
                     node_id: self.node_id,
                     url: options.url,
+                    source: options.source,
                 });
                 self.shell_provider.request_redraw();
             }
@@ -84,6 +85,7 @@ impl BaseDocument {
             style_threading: self.style_threading,
             incremental: Some(self.incremental_layout),
             abort_signal: Some(abort_signal),
+            ancestor_origins: self.origins(),
             subdocument_depth: self.subdocument_depth + 1,
             time_origin: self.frame_time,
             // A sub-document is a separate devtools target with its own provider
@@ -140,7 +142,13 @@ impl BaseDocument {
 
     /// Start fetching HTML for an iframe from `url`. The parsed document is
     /// attached when the response arrives (via [`DocumentEvent::ResourceLoad`]).
-    pub(crate) fn start_iframe_load(&mut self, node_id: NodeId, url: Url) {
+    /// `source` is where a navigation comes from, if this isn't due to the iframe itself.
+    pub(crate) fn start_iframe_load(
+        &mut self,
+        node_id: NodeId,
+        url: Url,
+        source: Option<RequestSource>,
+    ) {
         let handler = ResourceHandler::new(
             self.tx.clone(),
             self.id(),
@@ -150,23 +158,32 @@ impl BaseDocument {
             DocumentSrcHandler,
         );
         let signal = self.new_iframe_generation(node_id, Some(handler.request_id()));
-        self.net_provider.fetch(
-            self.id(),
-            stamped_request(url, Some(&signal)),
-            Box::new(handler),
-        );
+        // Cookies are for this site only, whoever starts to load the page.
+        let mut origins = self.origins();
+        if let Some(RequestSource::Navigation(origin)) = source {
+            origins.push(origin);
+        }
+        let context = RequestContext {
+            signal: Some(signal),
+            source: match origins.is_empty() {
+                true => RequestSource::User,
+                false => RequestSource::Document(origins.into()),
+            },
+        };
+        self.net_provider
+            .fetch(self.id(), context.request(url), Box::new(handler));
     }
 
     /// Handle a navigation originating from within an iframe's sub-document
     /// (e.g. a link click) by loading the new URL into the iframe.
-    pub(crate) fn navigate_iframe(&mut self, node_id: NodeId, url: Url) {
+    pub(crate) fn navigate_iframe(&mut self, node_id: NodeId, url: Url, source: RequestSource) {
         let Some(node) = self.get_node(node_id) else {
             return;
         };
         if !node.flags.is_in_document() {
             return;
         }
-        self.start_iframe_load(node_id, url);
+        self.start_iframe_load(node_id, url, Some(source));
     }
 
     /// Apply fetched iframe HTML, discarding stale responses (the iframe may

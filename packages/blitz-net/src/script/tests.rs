@@ -6,13 +6,13 @@ use std::sync::{Arc, Mutex};
 
 /// A server that remembers the requests, and answers with what `respond` gives for the method,
 /// the path and all the headers
-struct Server {
-    origin: String,
+pub(crate) struct Server {
+    pub origin: String,
     requests: Arc<Mutex<Vec<String>>>,
 }
 
 impl Server {
-    fn new(respond: impl Fn(&str, &str, &str) -> String + Send + 'static) -> Self {
+    pub fn new(respond: impl Fn(&str, &str, &str) -> String + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -41,16 +41,16 @@ impl Server {
         Self { origin, requests }
     }
 
-    fn url(&self, path: &str) -> Url {
+    pub fn url(&self, path: &str) -> Url {
         format!("{}{path}", self.origin).parse().unwrap()
     }
 
-    fn take(&self) -> Vec<String> {
+    pub fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.requests.lock().unwrap())
     }
 }
 
-fn header_of(request: &str, name: &str) -> Option<String> {
+pub(crate) fn header_of(request: &str, name: &str) -> Option<String> {
     request.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
         key.eq_ignore_ascii_case(name)
@@ -353,4 +353,40 @@ fn urls() {
     assert_eq!(request.origin.ascii_serialization(), "null");
     request.mode = RequestMode::SameOrigin;
     assert!(fetch(request).is_err());
+}
+
+/// Other sites get only the cookies that are meant for this.
+#[cfg(feature = "cookies")]
+#[test]
+fn credentials_for_other_origins() {
+    const ALLOW: &str = "Access-Control-Allow-Origin: http://page.test\r\nAccess-Control-Allow-Credentials: true\r\nCache-Control: no-store\r\n";
+    let jar = Arc::new(crate::CookieJar::default());
+    let site = "http://127.0.0.1/".parse().unwrap();
+    jar.set_script_cookie(&site, "lax=1");
+    jar.set_script_cookie(&site, "none=1; SameSite=None; Secure");
+    let clients = ScriptClients::new(jar);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = server_with(ALLOW);
+    let cookies = |origin: &str, credentials, mode| {
+        let request = ScriptRequest {
+            credentials,
+            mode,
+            ..request(origin, server.url("/"))
+        };
+        let response = clients.clone().fetch(request, HostLimits::default());
+        // Another port is another origin, which isn't allowed here. It gets a request anyway.
+        let _ = runtime.block_on(response);
+        header_of(&server.take()[0], "cookie").unwrap_or_default()
+    };
+    use {CredentialsMode::*, RequestMode::*};
+    assert_eq!(cookies(PAGE, Include, Cors), "none=1");
+    assert_eq!(cookies(PAGE, Include, NoCors), "none=1");
+    assert_eq!(cookies(PAGE, CredentialsMode::SameOrigin, Cors), "");
+    assert_eq!(cookies(PAGE, Omit, Cors), "");
+    let same_site = "http://127.0.0.1:1";
+    assert_eq!(cookies(same_site, Include, Cors), "lax=1; none=1");
+    assert_eq!(cookies(same_site, CredentialsMode::SameOrigin, Cors), "");
 }

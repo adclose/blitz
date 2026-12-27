@@ -241,7 +241,14 @@ async fn build_page_document(
 
     // The `ScriptFetcher` API is synchronous, so prefetch external script
     // sources asynchronously and serve them from memory.
-    let scripts = fetch_scripts(document.external_script_urls(), net_provider, signal).await;
+    let requests = {
+        let inner = document.inner();
+        let urls = document.external_script_urls();
+        urls.into_iter()
+            .map(|url| inner.build_request(url).signal(signal.clone()))
+            .collect()
+    };
+    let scripts = fetch_scripts(requests, net_provider).await;
 
     let document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
     #[cfg(feature = "cookies")]
@@ -266,15 +273,13 @@ async fn build_page_document(
 /// Fetch scripts, all at the same time. The document still runs them in order.
 #[cfg(feature = "javascript")]
 async fn fetch_scripts(
-    urls: Vec<Url>,
+    requests: Vec<Request>,
     net_provider: &StdNetProvider,
-    signal: &AbortSignal,
 ) -> std::collections::HashMap<Url, String> {
     let mut responses = std::collections::HashMap::new();
-    for url in urls {
-        responses.entry(url).or_insert_with_key(|url| {
+    for request in requests {
+        responses.entry(request.url.clone()).or_insert_with(|| {
             let (sender, receiver) = tokio::sync::oneshot::channel();
-            let request = Request::get(url.clone()).signal(signal.clone());
             let callback = Box::new(move |result| drop(sender.send(result)));
             net_provider.fetch_with_callback(request, callback);
             receiver
@@ -381,10 +386,11 @@ mod tests {
         let scripts = runtime.block_on(async {
             // One of them twice
             let urls = (0..COUNT).chain([1]);
-            let urls = urls.map(|i| base.join(&i.to_string()).unwrap()).collect();
+            let requests = urls
+                .map(|i| Request::get(base.join(&i.to_string()).unwrap()))
+                .collect();
             let provider = StdNetProvider::new(None);
-            let signal = AbortSignal::default();
-            let fetch = fetch_scripts(urls, &provider, &signal);
+            let fetch = fetch_scripts(requests, &provider);
             let timeout = std::time::Duration::from_secs(10);
             tokio::time::timeout(timeout, fetch).await.unwrap()
         });

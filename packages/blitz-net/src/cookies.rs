@@ -1,13 +1,13 @@
 //! The cookies of all requests, which scripts can have access to as well.
 //!
 //! This follows [RFC 6265bis](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html)
-//! where it protects cookies from other sites, insecure connections and scripts. Only `SameSite`
-//! isn't supported, because requests don't tell which site they come from.
+//! where it protects cookies from other sites, insecure connections and scripts.
 
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use blitz_traits::net::Url;
-use blitz_traits::net::http::HeaderValue;
+use blitz_traits::net::http::{HeaderValue, request::Parts};
+use blitz_traits::net::{Method, Origin, Request, RequestSource, Url};
+use cookie::SameSite;
 use cookie_store::{Cookie, CookieDomain, CookieStore, RawCookie};
 use url::Host;
 
@@ -19,10 +19,121 @@ const MAX_ATTRIBUTE_SIZE: usize = 1024;
 const MAX_COOKIES_PER_SITE: usize = 180;
 const MAX_COOKIES: usize = 3000;
 
+/// Which cookies a request can have, and its response can set
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Access {
+    /// It comes from the same site or the user.
+    SameSite,
+    /// A page of another site opens one of this site.
+    CrossSiteNavigation {
+        /// Whether the request can't change anything, which is why `SameSite=Lax` lets it through
+        is_safe: bool,
+        from: String,
+    },
+    /// A page of another site needs something, or has one of this site in a frame.
+    CrossSite { from: String },
+}
+
+impl Access {
+    /// `script_origin` is the one of the script that makes the request, if any.
+    pub fn new(request: &Request, script_origin: Option<&Origin>) -> Self {
+        let target = request.url.origin();
+        let is_foreign = |origin: &&Origin| !is_same_site(origin, &target);
+        if let Some(origin) = script_origin.filter(is_foreign) {
+            let from = site_name(origin);
+            return Self::CrossSite { from };
+        }
+        match &request.source {
+            RequestSource::User => Self::SameSite,
+            RequestSource::Document(origins) => match origins.iter().find(is_foreign) {
+                Some(origin) => Self::CrossSite {
+                    from: site_name(origin),
+                },
+                None => Self::SameSite,
+            },
+            RequestSource::Navigation(origin) if is_foreign(&origin) => Self::CrossSiteNavigation {
+                is_safe: matches!(request.method, Method::GET | Method::HEAD),
+                from: site_name(origin),
+            },
+            RequestSource::Navigation(_) => Self::SameSite,
+        }
+    }
+
+    /// Whether `cookie` is sent. Without `SameSite` it is treated like `Lax`.
+    fn allows(&self, cookie: &Cookie<'_>) -> bool {
+        match self {
+            Self::SameSite => true,
+            _ if cookie.same_site() == Some(SameSite::None) => true,
+            Self::CrossSiteNavigation { is_safe, .. } => {
+                *is_safe && cookie.same_site() != Some(SameSite::Strict)
+            }
+            Self::CrossSite { .. } => false,
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The HTTP client only tells the URL when it asks for cookies. This has the rest.
+    static ACCESS: Access;
+}
+
+/// Let the HTTP client know which cookies `request` can have.
+pub(crate) fn with_access<F: Future>(
+    access: Access,
+    request: F,
+) -> impl Future<Output = F::Output> {
+    ACCESS.scope(access, request)
+}
+
+/// The access of the request that is being made. If something makes one without telling, that
+/// counts as cross-site.
+fn current_access() -> Access {
+    ACCESS
+        .try_with(Access::clone)
+        .unwrap_or_else(|_| Access::CrossSite {
+            from: "null".to_string(),
+        })
+}
+
+/// Responses for other sites are kept apart from those for the same one, and from each other.
+/// This also prevents sites from finding out what others have loaded.
+#[cfg_attr(not(feature = "cache"), allow(dead_code))]
+pub(crate) fn cache_key(request: &Parts) -> String {
+    let key = format!("{}:{}", request.method, request.uri);
+    match current_access() {
+        Access::SameSite => key,
+        Access::CrossSiteNavigation { from, .. } => format!("{from} opens {key}"),
+        Access::CrossSite { from } => format!("{from} loads {key}"),
+    }
+}
+
+/// <https://html.spec.whatwg.org/#same-site>
+fn is_same_site(a: &Origin, b: &Origin) -> bool {
+    match (a, b) {
+        (Origin::Tuple(scheme_a, host_a, _), Origin::Tuple(scheme_b, host_b, _)) => {
+            scheme_a == scheme_b && {
+                let (host_a, host_b) = (host_a.to_string(), host_b.to_string());
+                site_of(&host_a) == site_of(&host_b)
+            }
+        }
+        _ => false,
+    }
+}
+
+fn site_name(origin: &Origin) -> String {
+    match origin {
+        Origin::Tuple(scheme, host, _) => {
+            let host = host.to_string();
+            format!("{scheme}://{}", site_of(&host))
+        }
+        Origin::Opaque(_) => "null".to_string(),
+    }
+}
+
 /// Who sets a cookie
 #[derive(Clone, Copy, PartialEq)]
-enum Source {
-    Response,
+enum Source<'a> {
+    Response(&'a Access),
     Script,
 }
 
@@ -56,14 +167,15 @@ impl CookieJar {
         self.0.write().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn cookies_for(&self, url: &Url, source: Source) -> String {
+    fn cookies_for(&self, url: &Url, source: Source<'_>) -> String {
         if !matches!(url.scheme(), "http" | "https") {
             return String::new();
         }
         let store = self.read();
         let mut cookies = store.matches(url);
-        if source == Source::Script {
-            cookies.retain(|cookie| cookie.http_only() != Some(true));
+        match source {
+            Source::Script => cookies.retain(|cookie| cookie.http_only() != Some(true)),
+            Source::Response(access) => cookies.retain(|cookie| access.allows(cookie)),
         }
         // Those with longer paths have to come first. The names make the order predictable.
         cookies.sort_by_key(|cookie| {
@@ -78,7 +190,7 @@ impl CookieJar {
     }
 
     /// Returns `None` if the cookie is refused.
-    fn set(&self, url: &Url, cookie: &str, source: Source) -> Option<()> {
+    fn set(&self, url: &Url, cookie: &str, source: Source<'_>) -> Option<()> {
         if !matches!(url.scheme(), "http" | "https") || cookie.contains(is_forbidden) {
             return None;
         }
@@ -97,6 +209,15 @@ impl CookieJar {
         let is_secure_url = url.scheme() == "https" || is_loopback(url);
         let is_secure = cookie.secure() == Some(true);
         if is_secure && !is_secure_url {
+            return None;
+        }
+
+        if cookie.same_site() == Some(SameSite::None) {
+            if !is_secure {
+                return None;
+            }
+        } else if matches!(source, Source::Response(Access::CrossSite { .. })) {
+            // It wouldn't be sent there either.
             return None;
         }
 
@@ -154,15 +275,16 @@ impl CookieJar {
 
 impl reqwest::cookie::CookieStore for CookieJar {
     fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        let access = current_access();
         for header in headers {
             if let Ok(cookie) = std::str::from_utf8(header.as_bytes()) {
-                self.set(url, cookie, Source::Response);
+                self.set(url, cookie, Source::Response(&access));
             }
         }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
-        let cookies = self.cookies_for(url, Source::Response);
+        let cookies = self.cookies_for(url, Source::Response(&current_access()));
         let header = (!cookies.is_empty()).then(|| HeaderValue::try_from(cookies));
         header.and_then(Result::ok)
     }
@@ -281,12 +403,22 @@ mod tests {
     }
 
     fn respond(jar: &CookieJar, from: &str, cookie: &str) {
+        respond_to(jar, Access::SameSite, from, cookie);
+    }
+
+    fn respond_to(jar: &CookieJar, access: Access, from: &str, cookie: &str) {
         let header = HeaderValue::from_bytes(cookie.as_bytes()).unwrap();
-        jar.set_cookies(&mut [&header].into_iter(), &url(from));
+        ACCESS.sync_scope(access, || {
+            jar.set_cookies(&mut [&header].into_iter(), &url(from));
+        });
     }
 
     fn sent(jar: &CookieJar, to: &str) -> String {
-        let header = jar.cookies(&url(to));
+        sent_with(jar, Access::SameSite, to)
+    }
+
+    fn sent_with(jar: &CookieJar, access: Access, to: &str) -> String {
+        let header = ACCESS.sync_scope(access, || jar.cookies(&url(to)));
         header.map_or(String::new(), |header| header.to_str().unwrap().to_string())
     }
 
@@ -438,5 +570,134 @@ mod tests {
             sent(&jar, &format!("https://site{}.com/", MAX_COOKIES - 1)),
             "a=1"
         );
+    }
+
+    fn access(source: RequestSource, method: Method, to: &str) -> Access {
+        let mut request = Request::get(url(to)).with_source(source);
+        request.method = method;
+        Access::new(&request, None)
+    }
+
+    fn page(at: &str) -> Origin {
+        url(at).origin()
+    }
+
+    #[test]
+    fn sites() {
+        for (a, b, expected) in [
+            (
+                "https://a.example.com/",
+                "https://b.example.com:8443/",
+                true,
+            ),
+            ("https://example.com/", "http://example.com/", false),
+            ("https://a.co.uk/", "https://b.co.uk/", false),
+            ("https://a.github.io/", "https://b.github.io/", false),
+            ("https://github.io/", "https://a.github.io/", false),
+            ("http://127.0.0.1/", "http://127.0.0.1:81/", true),
+            ("http://127.0.0.1/", "http://1.0.0.1/", false),
+            ("http://localhost/", "http://127.0.0.1/", false),
+            ("file:///a", "file:///a", false),
+        ] {
+            assert_eq!(is_same_site(&page(a), &page(b)), expected, "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn same_site_cookies() {
+        const BANK: &str = "https://bank.com/";
+        let jar = CookieJar::default();
+        for cookie in [
+            "strict=1; SameSite=Strict",
+            "lax=1; SameSite=Lax",
+            "default=1",
+            "unknown=1; SameSite=Whatever",
+            "none=1; SameSite=None; Secure",
+            // This one is refused.
+            "insecure=1; SameSite=None",
+        ] {
+            respond(&jar, BANK, cookie);
+        }
+        let all = "default=1; lax=1; none=1; strict=1; unknown=1";
+        let lax = "default=1; lax=1; none=1; unknown=1";
+        let evil = || page("https://evil.com/");
+        let own = || page("https://www.bank.com/");
+        let document = |origins: &[Origin]| RequestSource::Document(origins.into());
+        for (source, method, expected) in [
+            (RequestSource::User, Method::GET, all),
+            (RequestSource::User, Method::POST, all),
+            (document(&[own()]), Method::GET, all),
+            (document(&[evil()]), Method::GET, "none=1"),
+            // The site itself in a frame of another one
+            (document(&[own(), evil()]), Method::GET, "none=1"),
+            (document(&[Origin::new_opaque()]), Method::GET, "none=1"),
+            (RequestSource::Navigation(own()), Method::POST, all),
+            (RequestSource::Navigation(evil()), Method::GET, lax),
+            (RequestSource::Navigation(evil()), Method::POST, "none=1"),
+            (
+                RequestSource::Navigation(page("http://bank.com/")),
+                Method::POST,
+                "none=1",
+            ),
+        ] {
+            let access = access(source.clone(), method.clone(), BANK);
+            assert_eq!(
+                sent_with(&jar, access, BANK),
+                expected,
+                "{source:?} {method}"
+            );
+        }
+        // Without any information
+        let header = jar.cookies(&url(BANK)).unwrap();
+        assert_eq!(header, "none=1");
+
+        // A script on another site, whatever the request says
+        let request = Request::get(url(BANK));
+        assert!(matches!(
+            Access::new(&request, Some(&evil())),
+            Access::CrossSite { .. }
+        ));
+        assert_eq!(Access::new(&request, Some(&own())), Access::SameSite);
+        // Scripts of the site itself have access to all of them.
+        assert_eq!(jar.script_cookies(&url(BANK)), all);
+    }
+
+    #[test]
+    fn other_sites_cannot_have_same_site_cookies_set() {
+        let jar = CookieJar::default();
+        let to = "https://bank.com/";
+        let evil = page("https://evil.com/");
+        let embedded = access(
+            RequestSource::Document([evil.clone()].into()),
+            Method::GET,
+            to,
+        );
+        for cookie in ["a=1", "a=1; SameSite=Lax", "a=1; SameSite=Strict"] {
+            respond_to(&jar, embedded.clone(), to, cookie);
+        }
+        assert_eq!(sent(&jar, to), "");
+        respond_to(&jar, embedded, to, "b=1; SameSite=None; Secure");
+        // The page has been opened, so it is no different from others.
+        let opened = access(RequestSource::Navigation(evil), Method::POST, to);
+        respond_to(&jar, opened, to, "c=1; SameSite=Strict");
+        assert_eq!(sent(&jar, to), "b=1; c=1");
+    }
+
+    #[test]
+    fn cache_keys() {
+        let (parts, ()) = blitz_traits::net::http::Request::get("https://cdn.com/a")
+            .body(())
+            .unwrap()
+            .into_parts();
+        let key = |source| {
+            let access = access(source, Method::GET, "https://cdn.com/a");
+            ACCESS.sync_scope(access, || cache_key(&parts))
+        };
+        let from = |at: &str| key(RequestSource::Document([page(at)].into()));
+        assert_eq!(key(RequestSource::User), "GET:https://cdn.com/a");
+        assert_eq!(from("https://www.cdn.com/"), "GET:https://cdn.com/a");
+        assert_eq!(from("https://a.com/"), from("https://www.a.com/"));
+        assert_ne!(from("https://a.com/"), from("https://b.com/"));
+        assert_ne!(from("https://a.com/"), key(RequestSource::User));
     }
 }

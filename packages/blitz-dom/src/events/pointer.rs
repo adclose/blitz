@@ -886,7 +886,9 @@ pub(crate) fn handle_click(
                                 doc.scroll_to_fragment(url.fragment().unwrap_or_default());
                             } else {
                                 doc.navigation_provider.navigate_to(
-                                    NavigationOptions::new(url, None, doc.id()).with_target(target),
+                                    NavigationOptions::new(url, None, doc.id())
+                                        .with_source(doc.navigation_source())
+                                        .with_target(target),
                                 );
                             }
                         } else {

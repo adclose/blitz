@@ -105,7 +105,9 @@ fn main() {
     // tab rather than the browser UI
     let config = dioxus_native::Config::new()
         .with_window_attributes(window_attributes)
-        .with_devtools_shortcuts([]);
+        .with_devtools_shortcuts([])
+        // The favicons
+        .with_foreign_resources();
 
     dioxus_native::launch_cfg(app, contexts, vec![Box::new(config)])
 }

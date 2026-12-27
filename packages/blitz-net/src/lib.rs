@@ -3,9 +3,11 @@
 //! Provides an implementation of the [`blitz_traits::net::NetProvider`] trait.
 
 use blitz_traits::net::{
-    AbortSignal, Body, Bytes, NetHandler, NetProvider, NetWaker, Request, Url,
+    AbortSignal, Body, Bytes, Method, NetHandler, NetProvider, NetWaker, Origin, Request,
+    RequestSource, Url,
 };
 use data_url::DataUrl;
+use redirect::{MAX_REDIRECTS, follow_redirect};
 use std::{
     collections::HashMap,
     marker::PhantomData,
@@ -19,6 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 mod cookies;
 #[cfg(feature = "cookies")]
 pub use cookies::CookieJar;
+mod redirect;
 #[cfg(not(target_arch = "wasm32"))]
 mod script;
 
@@ -105,6 +108,9 @@ fn with_cache(client: reqwest::Client, manager: CACacheManager) -> Client {
                     shared: false,
                     ..Default::default()
                 }),
+                // Responses for other sites can be different, as they don't have all cookies.
+                #[cfg(feature = "cookies")]
+                cache_key: Some(Arc::new(cookies::cache_key)),
                 ..Default::default()
             },
         }))
@@ -141,6 +147,36 @@ async fn host_permit(limits: &HostLimits, url: &Url) -> OwnedSemaphorePermit {
     permit.expect("per-host semaphore was closed")
 }
 
+/// Send a request. `source` tells which cookies it may have, as does the origin of the script that
+/// makes it, if there is one.
+#[cfg_attr(not(feature = "cookies"), allow(unused_variables))]
+async fn send(
+    builder: RequestBuilder,
+    request: &Request,
+    script_origin: Option<&Origin>,
+) -> Result<reqwest::Response, ProviderError> {
+    let response = builder.send();
+    #[cfg(feature = "cookies")]
+    let response = cookies::with_access(cookies::Access::new(request, script_origin), response);
+    Ok(response.await?)
+}
+
+/// The value of the `Origin` header of a request that a page causes, if it needs one. Servers can
+/// use it to refuse forms on other sites.
+fn origin_header(request: &Request, is_tainted: bool) -> Option<String> {
+    let RequestSource::Navigation(origin) = &request.source else {
+        return None;
+    };
+    if matches!(request.method, Method::GET | Method::HEAD) {
+        return None;
+    }
+    let is_downgrade = matches!(origin, Origin::Tuple(scheme, ..) if scheme == "https" && request.url.scheme() == "http");
+    Some(match is_tainted || is_downgrade {
+        true => "null".to_string(),
+        false => origin.ascii_serialization(),
+    })
+}
+
 pub struct Provider {
     client: Client,
     waker: Arc<dyn NetWaker>,
@@ -155,6 +191,8 @@ pub struct Provider {
 impl Provider {
     pub fn new(waker: Option<Arc<dyn NetWaker>>) -> Self {
         let builder = reqwest::Client::builder();
+        #[cfg(not(target_arch = "wasm32"))]
+        let builder = builder.redirect(reqwest::redirect::Policy::none());
         #[cfg(feature = "cookies")]
         let cookies = Arc::new(CookieJar::default());
         #[cfg(feature = "cookies")]
@@ -241,26 +279,43 @@ impl Provider {
 
     async fn fetch_http(
         client: Client,
-        request: Request,
+        mut request: Request,
         per_host_limits: HostLimits,
     ) -> Result<(String, Bytes), ProviderError> {
         // Acquire a per-host permit, held for the duration of the request, to
         // keep total in-flight requests per origin bounded.
-        let _permit = host_permit(&per_host_limits, &request.url).await;
+        let mut redirects = 0;
+        // Whether another site than the one which the request comes from has passed it on
+        let mut is_tainted = false;
+        let (response, _permit) = loop {
+            let permit = host_permit(&per_host_limits, &request.url).await;
+            let mut req = client
+                .request(request.method.clone(), request.url.clone())
+                .headers(request.headers.clone())
+                .header("User-Agent", USER_AGENT);
+            if let Some(content_type) = request.content_type.as_ref() {
+                req = req.header("Content-Type", content_type);
+            }
+            if let Some(origin) = origin_header(&request, is_tainted) {
+                req = req.header("Origin", origin);
+            }
 
-        let mut req = client
-            .request(request.method, request.url)
-            .headers(request.headers)
-            .header("User-Agent", USER_AGENT);
-
-        if let Some(content_type) = request.content_type.as_ref() {
-            req = req.header("Content-Type", content_type);
-        }
-
-        let req = req
-            .apply_body(request.body, request.content_type.as_deref())
-            .await;
-        let response = req.send().await?;
+            let req = req
+                .apply_body(request.body.clone(), request.content_type.as_deref())
+                .await;
+            let response = send(req, &request, None).await?;
+            let previous = request.url.origin();
+            if !follow_redirect(&mut request, response.status(), response.headers())? {
+                break (response, permit);
+            }
+            redirects += 1;
+            if redirects > MAX_REDIRECTS {
+                let reason = "there are too many redirects".to_string();
+                return Err(ProviderError::Blocked(reason));
+            }
+            is_tainted |= request.url.origin() != previous
+                && !matches!(&request.source, RequestSource::Navigation(o) if *o == previous);
+        };
         let status = response.status();
         let final_url = response.url().to_string();
 

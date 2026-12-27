@@ -19,7 +19,7 @@ use style::{
     values::{CssUrl, SourceLocation},
 };
 
-use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request};
+use blitz_traits::net::{AbortSignal, Bytes, NetHandler, NetProvider, Request, RequestSource};
 use blitz_traits::shell::ShellProvider;
 
 use parley::FontContext;
@@ -30,12 +30,22 @@ use crate::text::FaceDescriptors;
 pub use crate::text::FontFaceOverrides;
 use crate::{document::DocumentEvent, util::ImageType};
 
-pub(crate) fn stamped_request(url: Url, signal: Option<&AbortSignal>) -> Request {
-    let mut req = Request::get(url);
-    if let Some(sig) = signal {
-        req = req.signal(sig.clone());
+/// What all requests of a document have in common
+#[derive(Clone, Default)]
+pub struct RequestContext {
+    /// Aborts them along with the document
+    pub signal: Option<AbortSignal>,
+    pub source: RequestSource,
+}
+
+impl RequestContext {
+    pub(crate) fn request(&self, url: Url) -> Request {
+        let request = Request::get(url).with_source(self.source.clone());
+        match &self.signal {
+            Some(signal) => request.signal(signal.clone()),
+            None => request,
+        }
     }
-    req
 }
 
 pub(crate) fn stylesheet_request(mut request: Request) -> Request {
@@ -147,7 +157,7 @@ pub struct ResourceLoadResponse {
 pub struct StylesheetHandler {
     pub guard: SharedRwLock,
     pub net_provider: Arc<dyn NetProvider>,
-    pub abort_signal: Option<AbortSignal>,
+    pub request_context: RequestContext,
 }
 
 impl NetHandler for ResourceHandler<StylesheetHandler> {
@@ -172,7 +182,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
                 doc_id: self.doc_id,
                 net_provider: self.data.net_provider.clone(),
                 shell_provider: self.shell_provider.clone(),
-                abort_signal: self.data.abort_signal.clone(),
+                request_context: self.data.request_context.clone(),
                 import_depth: 0,
             }),
             None, // error_reporter
@@ -198,7 +208,7 @@ pub(crate) struct StylesheetLoader {
     pub(crate) doc_id: usize,
     pub(crate) net_provider: Arc<dyn NetProvider>,
     pub(crate) shell_provider: Arc<dyn ShellProvider>,
-    pub(crate) abort_signal: Option<AbortSignal>,
+    pub(crate) request_context: RequestContext,
     /// Depth of `@import` nesting for the stylesheet this loader is parsing
     /// (0 for a top-level stylesheet)
     pub(crate) import_depth: usize,
@@ -241,10 +251,7 @@ impl ServoStylesheetLoader for StylesheetLoader {
         let import = ServoArc::new(lock.wrap(import));
         self.net_provider.fetch(
             self.doc_id,
-            stylesheet_request(stamped_request(
-                url.as_ref().clone(),
-                self.abort_signal.as_ref(),
-            )),
+            stylesheet_request(self.request_context.request(url.as_ref().clone())),
             ResourceHandler::boxed(
                 self.tx.clone(),
                 self.doc_id,
@@ -303,7 +310,7 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
             &self.data.net_provider,
             &self.shell_provider,
             &self.data.lock.read(),
-            self.data.loader.abort_signal.as_ref(),
+            &self.data.loader.request_context,
         );
 
         let import_rule = self.data.import_rule.clone();
@@ -402,7 +409,7 @@ pub(crate) fn fetch_font_face(
     network_provider: &Arc<dyn NetProvider>,
     shell_provider: &Arc<dyn ShellProvider>,
     read_guard: &SharedRwLockReadGuard,
-    abort_signal: Option<&AbortSignal>,
+    request_context: &RequestContext,
 ) {
     fetch_font_face_rules(
         sheet.contents(read_guard).rules(read_guard).iter(),
@@ -412,7 +419,7 @@ pub(crate) fn fetch_font_face(
         network_provider,
         shell_provider,
         read_guard,
-        abort_signal,
+        request_context,
     )
 }
 
@@ -426,7 +433,7 @@ pub(crate) fn fetch_font_face_rules<'a>(
     network_provider: &Arc<dyn NetProvider>,
     shell_provider: &Arc<dyn ShellProvider>,
     read_guard: &SharedRwLockReadGuard,
-    abort_signal: Option<&AbortSignal>,
+    request_context: &RequestContext,
 ) {
     rules
         .filter_map(|rule| match rule {
@@ -449,7 +456,7 @@ pub(crate) fn fetch_font_face_rules<'a>(
             if let Some((url, format)) = preferred_font_source(source_list) {
                 network_provider.fetch(
                     doc_id,
-                    stamped_request(url.clone(), abort_signal),
+                    request_context.request(url.clone()),
                     ResourceHandler::boxed(
                         tx.clone(),
                         doc_id,
@@ -744,7 +751,7 @@ mod tests {
             doc_id: 0,
             net_provider: net.clone(),
             shell_provider: Arc::new(blitz_traits::shell::DummyShellProvider),
-            abort_signal: None,
+            request_context: RequestContext::default(),
             import_depth: 0,
         };
         let lock = SharedRwLock::new();

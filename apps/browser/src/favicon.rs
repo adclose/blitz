@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Arc, LazyLock, RwLock};
 
-use blitz_traits::net::{Request, Url};
+use blitz_traits::net::{Origin, Request, RequestSource, Url};
 
 use crate::StdNetProvider;
 
@@ -42,12 +42,14 @@ pub async fn probe_favicon_cached(
 }
 
 async fn probe_favicon(url: &Url, net_provider: &Arc<StdNetProvider>) -> Option<Url> {
+    // The page has chosen the URL, not the user. This is also how the UI loads it.
+    let source = RequestSource::Document([Origin::new_opaque()].into());
     // The net layer doesn't surface HTTP status or Content-Type, so we infer
     // success by attempting to actually decode the response body. Without
     // this, sites missing /favicon.ico would render a broken <img> in the
     // tab strip.
     let (_, bytes) = net_provider
-        .fetch_async(Request::get(url.clone()))
+        .fetch_async(Request::get(url.clone()).with_source(source))
         .await
         .ok()?;
     if bytes.is_empty() || !is_decodable_image(&bytes) {

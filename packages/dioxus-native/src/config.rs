@@ -12,6 +12,7 @@ pub struct Config {
     pub(crate) font_ctx: Option<FontContext>,
     pub(crate) alpha_mode: Option<CompositeAlphaMode>,
     pub(crate) base_color: Option<Color>,
+    pub(crate) has_foreign_resources: bool,
     #[cfg_attr(not(feature = "devtools"), allow(dead_code))]
     pub(crate) devtools_shortcuts: Vec<KeyboardShortcut>,
 }
@@ -42,6 +43,7 @@ impl Default for Config {
             font_ctx: None,
             alpha_mode: None,
             base_color: None,
+            has_foreign_resources: false,
             devtools_shortcuts: if cfg!(feature = "devtools") {
                 KeyboardShortcut::chrome_devtools().to_vec()
             } else {
@@ -85,6 +87,14 @@ impl Config {
     /// Set the base (background) color used to clear each frame.
     pub fn with_base_color(mut self, base_color: Color) -> Self {
         self.base_color = Some(base_color);
+        self
+    }
+
+    /// Load the images and other resources of the app like those that a website has on another one,
+    /// without `SameSite` cookies. This is for apps like browsers, in which websites decide what
+    /// some of the images are. Otherwise, these could make requests in the name of the user.
+    pub fn with_foreign_resources(mut self) -> Self {
+        self.has_foreign_resources = true;
         self
     }
 

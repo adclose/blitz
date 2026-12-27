@@ -4,7 +4,7 @@ use blitz_traits::devtools::DevtoolsProvider;
 use blitz_traits::time::Timestamp;
 use blitz_traits::{
     navigation::NavigationProvider,
-    net::{AbortSignal, NetProvider},
+    net::{AbortSignal, NetProvider, Origin},
     shell::{ShellProvider, Viewport},
 };
 use parley::FontContext;
@@ -66,6 +66,9 @@ pub struct DocumentConfig {
     /// document will carry this signal. Aborting it cancels every in-flight
     /// fetch tied to this document.
     pub abort_signal: Option<AbortSignal>,
+    /// The origins of the documents that this one is embedded in. If one of them belongs to another
+    /// site, requests don't get `SameSite` cookies.
+    pub ancestor_origins: Vec<Origin>,
     /// How deeply this document is nested within other documents
     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
     pub subdocument_depth: usize,
@@ -92,6 +95,7 @@ impl Default for DocumentConfig {
             style_threading: StyleThreading::default(),
             incremental: None,
             abort_signal: None,
+            ancestor_origins: Vec::new(),
             subdocument_depth: 0,
             time_origin: Timestamp::ZERO,
             #[cfg(feature = "devtools")]

@@ -69,7 +69,25 @@ pub struct Request {
     pub headers: HeaderMap,
     pub body: Body,
     pub signal: Option<AbortSignal>,
+    /// Where the request comes from, which decides about the cookies that it is sent with
+    pub source: RequestSource,
 }
+
+/// Who has caused a request. Providers need this for
+/// [`SameSite`](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html#name-same-site-and-cross-site-re)
+/// cookies.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum RequestSource {
+    /// The user, for example with an address bar, or the application itself
+    #[default]
+    User,
+    /// A document needs something, or a frame in it. This has the origins of the document and of
+    /// all that it is embedded in.
+    Document(Arc<[Origin]>),
+    /// A document of this origin opens a page, which replaces it or gets a window of its own.
+    Navigation(Origin),
+}
+
 impl Request {
     /// A get request to the specified Url and an empty body
     pub fn get(url: Url) -> Self {
@@ -80,7 +98,13 @@ impl Request {
             headers: HeaderMap::new(),
             body: Body::Empty,
             signal: None,
+            source: RequestSource::User,
         }
+    }
+
+    pub fn with_source(mut self, source: RequestSource) -> Self {
+        self.source = source;
+        self
     }
 
     pub fn signal(mut self, signal: AbortSignal) -> Self {

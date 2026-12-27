@@ -52,15 +52,17 @@ anything else, use upstream. The licenses are unchanged.
 - The scripts of a page know the size of the window from the start.
 - `document.cookie` shares its cookies with requests, without those that are `HttpOnly`. Cookies
   can't be set for public suffixes like `co.uk`, nor can insecure pages replace `Secure` ones, and
-  their number is limited. They are only kept in memory. `SameSite` isn't supported yet: requests
-  to other sites, like those for images and forms, have the cookies of these.
+  their number is limited. They are only kept in memory.
+- `SameSite` cookies, with `Lax` as the default. Each request tells which documents it is for or
+  which one has opened the page, and each redirect is decided on its own. Pages in frames of other
+  sites don't get such cookies. The cache keeps responses for other sites apart.
 - `matchMedia()`, whose listeners can have an abort signal.
 - International domain names.
 - Selectors like `svg[viewBox]` and `linearGradient` match SVG elements.
 - Setting a style property to the value that it already has doesn't restyle the element.
 - Responses larger than 256 MiB, after decompression, are refused.
 - `fetch()` and `XMLHttpRequest` work over the network, with `FormData` and abort signals. Other origins have to
-  allow access with CORS, which `blitz-net` checks. Cookies are never sent to other origins. Bodies
+  allow access with CORS, which `blitz-net` checks. Other sites only get cookies that allow this. Bodies
   can't be streamed, and permissions from preflight requests aren't remembered.
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`

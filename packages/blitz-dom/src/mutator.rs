@@ -1589,7 +1589,7 @@ impl<'doc> DocumentMutator<'doc> {
             StylesheetHandler {
                 guard: self.doc.guard.clone(),
                 net_provider: self.doc.net_provider.clone(),
-                abort_signal: self.doc.abort_signal.clone(),
+                request_context: self.doc.request_context(),
             },
         );
 
@@ -1723,7 +1723,7 @@ impl<'doc> DocumentMutator<'doc> {
             tracing::warn!("Not loading iframe: could not resolve url {raw_src}");
             return;
         };
-        self.doc.start_iframe_load(target_id, url);
+        self.doc.start_iframe_load(target_id, url, None);
     }
 
     fn load_custom_paint_src(&mut self, target_id: NodeId) {

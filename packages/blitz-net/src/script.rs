@@ -1,9 +1,8 @@
 //! Requests that scripts make, following the
 //! [CORS protocol](https://fetch.spec.whatwg.org/#http-cors-protocol).
 //!
-//! Redirects are followed here rather than by the HTTP client, because each of them has to be
-//! checked. Cookies are only ever sent to, and stored from, the origin of the document. The
-//! `include` mode doesn't change this, as `SameSite` cookies couldn't be told apart.
+//! Each redirect has to be checked again. Other sites only get cookies in the `include` mode, and
+//! only those with `SameSite=None`.
 
 use blitz_traits::net::{
     Body, Bytes, CredentialsMode, HeaderMap, Method, Origin, RedirectMode, RequestMode,
@@ -11,9 +10,8 @@ use blitz_traits::net::{
     http::{HeaderName, HeaderValue, header},
 };
 
-use crate::{Client, HostLimits, ProviderError, ReqwestExt as _, USER_AGENT, host_permit};
-
-const MAX_REDIRECTS: usize = 20;
+use crate::redirect::{MAX_REDIRECTS, follow_redirect, is_redirect};
+use crate::{Client, HostLimits, ProviderError, ReqwestExt as _, USER_AGENT, host_permit, send};
 
 /// Ports of services that could take an HTTP request for something else:
 /// <https://fetch.spec.whatwg.org/#port-blocking>
@@ -135,11 +133,11 @@ impl ScriptClients {
             }
 
             let is_read = matches!(request.method, Method::GET | Method::HEAD);
-            let client = if is_cross_origin || !has_credentials {
+            let client = if !has_credentials {
                 &self.anonymous
             } else {
                 #[cfg(feature = "cache")]
-                let client = if may_use_cache {
+                let client = if may_use_cache && !is_cross_origin {
                     &self.cached
                 } else {
                     &self.credentialed
@@ -166,32 +164,26 @@ impl ScriptClients {
                 builder = builder.header(header::CONTENT_LENGTH, "0");
             }
             let builder = builder.apply_body(request.body.clone(), None).await;
-            let response = builder.send().await?;
+            let response = send(builder, &request, Some(&origin)).await?;
             let status = response.status();
             if needs_permission {
                 check_access(response.headers(), &origin_header, has_credentials)?;
             }
 
-            let is_redirect = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308);
+            let is_redirect = is_redirect(status);
             if is_redirect && redirect == RedirectMode::Error {
                 return blocked("the response is a redirect");
             }
             if is_redirect && redirect == RedirectMode::Manual {
                 return Ok(opaque(ResponseKind::OpaqueRedirect));
             }
-            let location = response.headers().get(header::LOCATION);
-            if let (true, Some(location)) = (is_redirect, location) {
+            let previous = request.url.origin();
+            if follow_redirect(&mut request, status, response.headers())? {
                 redirects += 1;
                 if redirects > MAX_REDIRECTS {
                     return blocked("there are too many redirects");
                 }
-                let location = String::from_utf8_lossy(location.as_bytes());
-                let Ok(mut url) = request.url.join(&location) else {
-                    return blocked("the URL of a redirect is invalid");
-                };
-                if url.fragment().is_none() {
-                    url.set_fragment(request.url.fragment());
-                }
+                let url = &request.url;
                 let has_userinfo = !url.username().is_empty() || url.password().is_some();
                 if mode == RequestMode::Cors
                     && has_userinfo
@@ -199,29 +191,7 @@ impl ScriptClients {
                 {
                     return blocked("a redirect to another origin has credentials in its URL");
                 }
-
-                let becomes_get = match status.as_u16() {
-                    301 | 302 => request.method == Method::POST,
-                    303 => !is_read,
-                    _ => false,
-                };
-                if becomes_get {
-                    request.method = Method::GET;
-                    request.body = Body::Empty;
-                    for name in [
-                        header::CONTENT_ENCODING,
-                        header::CONTENT_LANGUAGE,
-                        header::CONTENT_LOCATION,
-                        header::CONTENT_TYPE,
-                    ] {
-                        request.headers.remove(name);
-                    }
-                }
-                if url.origin() != request.url.origin() {
-                    request.headers.remove(header::AUTHORIZATION);
-                    is_tainted |= !is_same_origin;
-                }
-                request.url = url;
+                is_tainted |= !is_same_origin && url.origin() != previous;
                 continue;
             }
 
@@ -476,4 +446,4 @@ fn visible_headers(headers: &HeaderMap, kind: ResponseKind, has_credentials: boo
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

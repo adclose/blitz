@@ -318,6 +318,7 @@ impl BaseDocument {
 
         let navigation_options =
             NavigationOptions::new(parsed_action, Some(enctype.to_string()), self.id())
+                .with_source(self.navigation_source())
                 .with_document_resource(post_resource)
                 .with_method(method);
 

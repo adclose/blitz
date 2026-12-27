@@ -335,7 +335,7 @@ impl BaseDocument {
             doc_id: self.id(),
             net_provider: self.net_provider.clone(),
             shell_provider: self.shell_provider.clone(),
-            abort_signal: self.abort_signal.clone(),
+            request_context: self.request_context(),
             import_depth: 0,
         }
     }
@@ -521,7 +521,7 @@ impl BaseDocument {
                 &self.net_provider,
                 &self.shell_provider,
                 &guard,
-                self.abort_signal.as_ref(),
+                &self.request_context(),
             );
         }
         let (change_kind, ancestors) = match &list {
