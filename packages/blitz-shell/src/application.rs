@@ -274,11 +274,13 @@ impl<Rend: WindowRenderer> ApplicationHandler for BlitzApplication<Rend> {
         let now = Instant::now();
         let mut next_deadline: Option<Instant> = None;
         for view in self.windows.values_mut() {
-            let Some(deadline) = view.wakeup_deadline else {
+            let deadlines = [view.wakeup_deadline, view.next_frame];
+            let Some(deadline) = deadlines.into_iter().flatten().min() else {
                 continue;
             };
             if deadline <= now {
                 view.wakeup_deadline = None;
+                view.next_frame = None;
                 view.window.request_redraw();
             } else {
                 next_deadline = Some(next_deadline.map_or(deadline, |next| next.min(deadline)));
