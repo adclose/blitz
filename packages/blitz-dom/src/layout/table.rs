@@ -84,6 +84,8 @@ impl TableTreeWrapper<'_, '_> {
             return None;
         }
         let mut columns: Vec<ColumnWidth> = Vec::with_capacity(n);
+        // The `min-width` of `<col>`s
+        let mut floors: Vec<f32> = Vec::with_capacity(n);
         for track in style.grid_template_columns.iter() {
             let taffy::GridTemplateComponent::Single(track) = track else {
                 return None;
@@ -93,6 +95,13 @@ impl TableTreeWrapper<'_, '_> {
                 taffy::CompactLength::LENGTH_TAG => ColumnWidth::Fixed(max.value()),
                 taffy::CompactLength::AUTO_TAG => ColumnWidth::Auto,
                 _ => return None,
+            });
+            let floor = track.min.into_raw();
+            floors.push(match floor.tag() {
+                taffy::CompactLength::LENGTH_TAG if max.tag() == taffy::CompactLength::AUTO_TAG => {
+                    floor.value()
+                }
+                _ => 0.0,
             });
         }
         let parent_width = inputs.parent_size.width;
@@ -161,38 +170,69 @@ impl TableTreeWrapper<'_, '_> {
                 .size
                 .width
             };
-            let cell_min = measure(taffy::AvailableSpace::MinContent);
-            let cell_max = measure(taffy::AvailableSpace::MaxContent).max(cell_min);
+            let content_min = measure(taffy::AvailableSpace::MinContent);
+            let content_max = measure(taffy::AvailableSpace::MaxContent);
+            let (floor, ceiling) = self.ctx.cells[index].width_limits();
+            let cell_min = content_min.min(ceiling).max(floor);
+            let cell_max = content_max.min(ceiling).max(cell_min);
             let colspan = colspan.min(n - column);
             if colspan == 1 {
                 min[column] = min[column].max(cell_min);
                 max[column] = max[column].max(cell_max);
                 columns[column] = columns[column].with_cell(width);
             } else {
+                let cell_max = match width {
+                    ColumnWidth::Fixed(width) => width.max(cell_min),
+                    _ => cell_max,
+                };
                 spanning.push((column, colspan, cell_min, cell_max));
             }
         }
-        // A spanning cell wider than its columns widens them in proportion to
-        // their widths (equally if they are empty).
-        let widen = |sizes: &mut [f32], wanted: f32, colspan: usize| {
-            let current: f32 = sizes.iter().sum::<f32>() + gap * (colspan - 1) as f32;
+        for ((min, max), &floor) in min.iter_mut().zip(&mut max).zip(&floors) {
+            *min = min.max(floor);
+            *max = max.max(floor);
+        }
+        // The width of a fixed column is its max-content width, whatever its content.
+        for ((max, &min), column) in max.iter_mut().zip(&min).zip(&columns) {
+            if let ColumnWidth::Fixed(width) = *column {
+                *max = min.max(width);
+            }
+        }
+        // A spanning cell wider than its columns widens those that `grows` selects, in
+        // proportion to their widths (equally if they are empty).
+        let widen = |sizes: &mut [f32], wanted: f32, grows: &dyn Fn(usize) -> bool| {
+            let current: f32 = sizes.iter().sum::<f32>() + gap * (sizes.len() - 1) as f32;
             let extra = wanted - current;
             if extra > 0.0 {
-                let total: f32 = sizes.iter().sum();
-                for size in sizes.iter_mut() {
-                    let share = if total > 0.0 {
-                        *size / total
-                    } else {
-                        1.0 / colspan as f32
-                    };
-                    *size += extra * share;
+                let growing = || (0..sizes.len()).filter(|&column| grows(column));
+                let total: f32 = growing().map(|column| sizes[column]).sum();
+                let count = growing().count() as f32;
+                for (column, size) in sizes.iter_mut().enumerate() {
+                    if grows(column) {
+                        *size += extra
+                            * if total > 0.0 {
+                                *size / total
+                            } else {
+                                1.0 / count
+                            };
+                    }
                 }
             }
         };
         for (column, colspan, cell_min, cell_max) in spanning {
             let range = column..column + colspan;
-            widen(&mut min[range.clone()], cell_min, colspan);
-            widen(&mut max[range], cell_max, colspan);
+            widen(&mut min[range.clone()], cell_min, &|_| true);
+            // Columns with a width of their own keep it if there are others to grow.
+            let columns = &mut columns[range.clone()];
+            let has_auto = columns.contains(&ColumnWidth::Auto);
+            widen(&mut max[range.clone()], cell_max, &|column| {
+                !has_auto || columns[column] == ColumnWidth::Auto
+            });
+            for (column, &max) in columns.iter_mut().zip(&max[range]) {
+                if let ColumnWidth::Fixed(width) = column {
+                    *width = width.max(max);
+                }
+            }
         }
         for ((max, &min), column) in max.iter_mut().zip(&min).zip(&columns) {
             *max = match *column {
@@ -216,6 +256,19 @@ impl TableTreeWrapper<'_, '_> {
             }
             (None, None) => (available_width - extras - gaps).min(wanted).max(sum_min),
         };
+        if specified.is_none() {
+            let min_width = self
+                .ctx
+                .style
+                .min_size
+                .width
+                .maybe_resolve(parent_width, resolve_calc_value)
+                .map_or(0.0, |min_width| match self.ctx.style.box_sizing {
+                    taffy::BoxSizing::ContentBox => min_width,
+                    taffy::BoxSizing::BorderBox => min_width - extras,
+                });
+            available = available.max(min_width - gaps);
+        }
         let mut style = self.ctx.style.clone();
         if available + 0.01 < sum_min {
             // Narrower than its columns' min-content widths: browsers widen
@@ -523,8 +576,37 @@ pub struct TableCell {
     pub colspan: u16,
     /// The cell's specified width (border-box lengths and percentages)
     pub width: ColumnWidth,
+    /// The width of the cell's own left and right borders, which its content is measured
+    /// with even if the table collapses them
+    border_width: f32,
     style: taffy::Style<Atom>,
 }
+
+impl TableCell {
+    /// The smallest and the largest border-box width that the cell's `min-width` and
+    /// `max-width` allow, if they are lengths
+    fn width_limits(&self) -> (f32, f32) {
+        let style = &self.style;
+        let padding = style.padding.resolve_or_zero(None, resolve_calc_value);
+        let extras = padding.left + padding.right + self.border_width;
+        let limit = |size: Option<f32>| {
+            size.map(|size| match style.box_sizing {
+                taffy::BoxSizing::ContentBox => size + extras,
+                taffy::BoxSizing::BorderBox => size.max(extras),
+            })
+        };
+        let min = style.min_size.width.maybe_resolve(None, resolve_calc_value);
+        let max = style.max_size.width.maybe_resolve(None, resolve_calc_value);
+        (
+            limit(min).unwrap_or(0.0),
+            limit(max).unwrap_or(f32::INFINITY),
+        )
+    }
+}
+
+/// The most columns that a cell or a `<col>` can span
+/// (<https://html.spec.whatwg.org/multipage/tables.html#attr-tdth-colspan>)
+const MAX_SPAN: u16 = 1000;
 
 /// Tracks the current column position while walking the table's cells, so that
 /// cells are assigned the same columns Taffy's dense auto-placement will give them
@@ -556,7 +638,7 @@ impl ColumnCursor {
     }
 
     fn place(&mut self, colspan: u16, rowspan: u16) {
-        let end = self.col + colspan;
+        let end = self.col.saturating_add(colspan);
         if self.rowspans.len() < end as usize {
             self.rowspans.resize(end as usize, 0);
         }
@@ -764,6 +846,9 @@ pub(crate) fn build_table_context(
     }
     let num_columns = cursor.num_columns.max(column_sizes.len() as u16);
     column_sizes.resize(num_columns as usize, remaining_column);
+    if !is_fixed {
+        merge_columns_without_cells(&mut cells, &mut columns, &mut column_sizes);
+    }
     if is_fixed {
         // In the fixed table layout algorithm, percentage column widths resolve against
         // the table's content width minus the horizontal border-spacing between columns,
@@ -892,6 +977,53 @@ pub(crate) fn build_table_context(
     )
 }
 
+/// Merges the columns that no cell starts in, and that have no size of their own, into the
+/// column before them. Otherwise they would take a share of the table's width.
+///
+/// See <https://drafts.csswg.org/css-tables-3/#track-merging>
+fn merge_columns_without_cells(
+    cells: &mut [TableCell],
+    columns: &mut Vec<TableColumn>,
+    column_sizes: &mut Vec<TrackSizingFunction>,
+) {
+    let mut is_kept: Vec<bool> = column_sizes
+        .iter()
+        .map(|size| *size != style_helpers::auto())
+        .collect();
+    if let Some(first) = is_kept.first_mut() {
+        *first = true;
+    }
+    for cell in cells.iter() {
+        if let Some(is_kept) = is_kept.get_mut(cell.column as usize) {
+            *is_kept = true;
+        }
+    }
+    if !is_kept.contains(&false) {
+        return;
+    }
+
+    // The new index of each column, and of the end of the last one
+    let mut indices: Vec<u16> = Vec::with_capacity(is_kept.len() + 1);
+    let mut index = 0;
+    for &is_kept in &is_kept {
+        indices.push(index);
+        index += u16::from(is_kept);
+    }
+    indices.push(index);
+
+    for cell in cells.iter_mut() {
+        let end = (cell.column as usize + cell.colspan as usize).min(is_kept.len());
+        let column = indices[cell.column as usize];
+        cell.colspan = indices[end].saturating_sub(column).max(1);
+        cell.column = column;
+        cell.style.grid_column.end = style_helpers::span(cell.colspan);
+    }
+    let mut kept = is_kept.iter();
+    column_sizes.retain(|_| *kept.next().unwrap_or(&true));
+    let mut kept = is_kept.iter();
+    columns.retain(|_| *kept.next().unwrap_or(&true));
+}
+
 /// Collect `<col>` elements (and `display: table-column` elements) along with their
 /// widths, which take precedence over cell widths in the fixed table layout algorithm.
 /// Columns without a specified width are recorded as `auto`.
@@ -935,7 +1067,7 @@ fn collect_columns(
             let span: u16 = node
                 .attr(local_name!("span"))
                 .and_then(|val| val.parse::<u16>().ok())
-                .map(|v| v.max(1))
+                .map(|v| v.clamp(1, MAX_SPAN))
                 .unwrap_or(1);
             let column: TrackSizingFunction = match style.size.width.tag() {
                 taffy::CompactLength::LENGTH_TAG => {
@@ -1091,7 +1223,8 @@ fn collect_table_cells(
             let stylo_style = &node.primary_styles().unwrap();
             let colspan: u16 = node
                 .attr(local_name!("colspan"))
-                .and_then(|val| val.parse().ok())
+                .and_then(|val| val.parse::<u16>().ok())
+                .map(|v| v.clamp(1, MAX_SPAN))
                 .unwrap_or(1);
             let rowspan: u16 = node
                 .attr(local_name!("rowspan"))
@@ -1100,6 +1233,9 @@ fn collect_table_cells(
                 .unwrap_or(1);
             let mut style = table_taffy_style(stylo_style, wm);
             let col = cursor.next_free();
+
+            let border = style.border.resolve_or_zero(None, resolve_calc_value);
+            let border_width = border.left + border.right;
 
             // In the collapsed borders model the borders are laid out as gutters between
             // the cells (see the table's `gap`) rather than as part of the cells
@@ -1121,7 +1257,9 @@ fn collect_table_cells(
             // Column widths from `<col>` elements take precedence over cell widths
             let col_needs_width =
                 (col as usize) >= columns.len() || columns[col as usize].max.is_auto();
-            if *row == 1 && col_needs_width {
+            // In the automatic layout, the width of a spanning cell is for all of its columns
+            // together (see `auto_layout_style`)
+            if *row == 1 && col_needs_width && (is_fixed || colspan == 1) {
                 let column: TrackSizingFunction = match style.size.width.tag() {
                     taffy::CompactLength::LENGTH_TAG => {
                         let len = style.size.width.value();
@@ -1215,6 +1353,7 @@ fn collect_table_cells(
                 column: col,
                 colspan: colspan.max(1),
                 width,
+                border_width,
                 style,
             });
 
