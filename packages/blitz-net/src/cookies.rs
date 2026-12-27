@@ -1,0 +1,442 @@
+//! The cookies of all requests, which scripts can have access to as well.
+//!
+//! This follows [RFC 6265bis](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html)
+//! where it protects cookies from other sites, insecure connections and scripts. Only `SameSite`
+//! isn't supported, because requests don't tell which site they come from.
+
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use blitz_traits::net::Url;
+use blitz_traits::net::http::HeaderValue;
+use cookie_store::{Cookie, CookieDomain, CookieStore, RawCookie};
+use url::Host;
+
+/// The most bytes that the name and value of a cookie can have together
+const MAX_COOKIE_SIZE: usize = 4096;
+/// The most bytes that the value of an attribute can have
+const MAX_ATTRIBUTE_SIZE: usize = 1024;
+/// The most cookies that the domains of a site can have together
+const MAX_COOKIES_PER_SITE: usize = 180;
+const MAX_COOKIES: usize = 3000;
+
+/// Who sets a cookie
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Response,
+    Script,
+}
+
+/// Keeps cookies in memory, for all requests of a [`Provider`](crate::Provider).
+#[derive(Default)]
+pub struct CookieJar(RwLock<CookieStore>);
+
+impl CookieJar {
+    /// The cookies that scripts of a page at `url` can read, like `a=1; b=2`. Those with
+    /// `HttpOnly` are left out.
+    pub fn script_cookies(&self, url: &Url) -> String {
+        self.cookies_for(url, Source::Script)
+    }
+
+    /// Set a cookie for a script of a page at `url`. Invalid ones are ignored, as are those that
+    /// a script may not set. `cookie` has the syntax of a `Set-Cookie` header.
+    pub fn set_script_cookie(&self, url: &Url, cookie: &str) {
+        self.set(url, cookie, Source::Script);
+    }
+
+    /// Forget all cookies.
+    pub fn clear(&self) {
+        self.write().clear();
+    }
+
+    fn read(&self) -> RwLockReadGuard<'_, CookieStore> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, CookieStore> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cookies_for(&self, url: &Url, source: Source) -> String {
+        if !matches!(url.scheme(), "http" | "https") {
+            return String::new();
+        }
+        let store = self.read();
+        let mut cookies = store.matches(url);
+        if source == Source::Script {
+            cookies.retain(|cookie| cookie.http_only() != Some(true));
+        }
+        // Those with longer paths have to come first. The names make the order predictable.
+        cookies.sort_by_key(|cookie| {
+            let path: &str = cookie.path.as_ref();
+            (std::cmp::Reverse(path.len()), cookie.name())
+        });
+        let pairs = cookies.iter().map(|cookie| cookie.name_value());
+        let pairs: Vec<String> = pairs
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        pairs.join("; ")
+    }
+
+    /// Returns `None` if the cookie is refused.
+    fn set(&self, url: &Url, cookie: &str, source: Source) -> Option<()> {
+        if !matches!(url.scheme(), "http" | "https") || cookie.contains(is_forbidden) {
+            return None;
+        }
+        let mut cookie = RawCookie::parse(cookie).ok()?.into_owned();
+        let is_too_long = |value: Option<&str>| value.is_some_and(|v| v.len() > MAX_ATTRIBUTE_SIZE);
+        if cookie.name().len() + cookie.value().len() > MAX_COOKIE_SIZE
+            || is_too_long(cookie.domain())
+            || is_too_long(cookie.path())
+        {
+            return None;
+        }
+        if source == Source::Script && cookie.http_only() == Some(true) {
+            return None;
+        }
+        // The library that decides what is sent takes these for secure, too.
+        let is_secure_url = url.scheme() == "https" || is_loopback(url);
+        let is_secure = cookie.secure() == Some(true);
+        if is_secure && !is_secure_url {
+            return None;
+        }
+
+        // Servers rely on these names to know that nobody else has set the cookie.
+        let name = cookie.name().to_ascii_lowercase();
+        let is_host_cookie = name.starts_with("__host-");
+        if (is_host_cookie || name.starts_with("__secure-")) && !is_secure
+            || is_host_cookie && (cookie.domain().is_some() || cookie.path() != Some("/"))
+        {
+            return None;
+        }
+
+        if let Some(domain) = cookie.domain().filter(|domain| !domain.is_empty()) {
+            let domain = Host::parse(domain.trim_start_matches('.'))
+                .ok()?
+                .to_string();
+            if is_public_suffix(&domain) {
+                // It would be sent to unrelated sites.
+                if url.host_str() != Some(&domain) {
+                    return None;
+                }
+                cookie.unset_domain();
+            } else {
+                cookie.set_domain(domain);
+            }
+        }
+
+        let cookie = Cookie::try_from_raw_cookie(&cookie, url).ok()?.into_owned();
+        let domain = domain_of(&cookie)?.to_string();
+        let path: &str = cookie.path.as_ref();
+        let mut store = self.write();
+        let is_new = match store.get_any(&domain, path, cookie.name()) {
+            Some(old) if source == Source::Script && old.http_only() == Some(true) => return None,
+            old => old.is_none(),
+        };
+        // An insecure page can't replace or hide what a secure one has set.
+        if !is_secure_url
+            && store.iter_unexpired().any(|old| {
+                old.secure() == Some(true)
+                    && old.name() == cookie.name()
+                    && domain_of(old).is_some_and(|old| is_related(old, &domain))
+                    && path_matches(path, old.path.as_ref())
+            })
+        {
+            return None;
+        }
+
+        if is_new && !make_room(&mut store, &domain) {
+            return None;
+        }
+        store.insert(cookie, url).ok()?;
+        Some(())
+    }
+}
+
+impl reqwest::cookie::CookieStore for CookieJar {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        for header in headers {
+            if let Ok(cookie) = std::str::from_utf8(header.as_bytes()) {
+                self.set(url, cookie, Source::Response);
+            }
+        }
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        let cookies = self.cookies_for(url, Source::Response);
+        let header = (!cookies.is_empty()).then(|| HeaderValue::try_from(cookies));
+        header.and_then(Result::ok)
+    }
+}
+
+/// Whether a cookie with this character is refused
+fn is_forbidden(c: char) -> bool {
+    c.is_ascii_control() && c != '\t'
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(domain)) => domain == "localhost",
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// Whether anyone can register names in this domain, like in `com` and `co.uk`
+fn is_public_suffix(domain: &str) -> bool {
+    !is_ip_address(domain) && psl::suffix_str(domain).is_none_or(|suffix| suffix == domain)
+}
+
+fn is_ip_address(host: &str) -> bool {
+    matches!(Host::parse(host), Ok(Host::Ipv4(_) | Host::Ipv6(_)))
+}
+
+/// The domain that someone has registered, which the given one belongs to
+fn site_of(domain: &str) -> &str {
+    if is_ip_address(domain) {
+        return domain;
+    }
+    psl::domain_str(domain).unwrap_or(domain)
+}
+
+fn domain_of<'a>(cookie: &'a Cookie<'_>) -> Option<&'a str> {
+    match &cookie.domain {
+        CookieDomain::HostOnly(domain) | CookieDomain::Suffix(domain) => Some(domain),
+        _ => None,
+    }
+}
+
+/// Whether one of the domains is the other one or in it
+fn is_related(a: &str, b: &str) -> bool {
+    let is_in = |a: &str, b: &str| a.strip_suffix(b).is_some_and(|rest| rest.ends_with('.'));
+    a == b || is_in(a, b) || is_in(b, a)
+}
+
+/// Whether a cookie with the path `cookie_path` is sent to `path`
+fn path_matches(path: &str, cookie_path: &str) -> bool {
+    path.strip_prefix(cookie_path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || cookie_path.ends_with('/'))
+}
+
+/// Make sure that there can be another cookie for `domain`. Returns `false` if its site has too
+/// many of them, none of which is removed: otherwise, any subdomain could get rid of the cookies
+/// of the others.
+fn make_room(store: &mut CookieStore, domain: &str) -> bool {
+    let count_of_site = |store: &CookieStore, site: &str| {
+        let domains = store.iter_any().filter_map(|cookie| domain_of(cookie));
+        domains.filter(|domain| site_of(domain) == site).count()
+    };
+    // Finding the site of a domain takes longer than counting.
+    let total = store.iter_any().count();
+    if total < MAX_COOKIES_PER_SITE {
+        return true;
+    }
+
+    let site = site_of(domain);
+    if total < MAX_COOKIES && count_of_site(store, site) < MAX_COOKIES_PER_SITE {
+        return true;
+    }
+    remove_cookies(store, |cookie| cookie.is_expired());
+    if count_of_site(store, site) >= MAX_COOKIES_PER_SITE {
+        return false;
+    }
+    if store.iter_any().count() >= MAX_COOKIES {
+        // Whoever has the most of them has to give way.
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        for domain in store.iter_any().filter_map(|cookie| domain_of(cookie)) {
+            *counts.entry(site_of(domain).to_string()).or_default() += 1;
+        }
+        let busiest = counts.into_iter().max_by_key(|(_, count)| *count);
+        if let Some((busiest, _)) = busiest {
+            remove_cookies(store, |cookie| {
+                domain_of(cookie).is_some_and(|domain| site_of(domain) == busiest)
+            });
+        }
+    }
+    true
+}
+
+fn remove_cookies(store: &mut CookieStore, should_remove: impl Fn(&Cookie<'_>) -> bool) {
+    let keys: Vec<_> = store
+        .iter_any()
+        .filter(|cookie| should_remove(cookie))
+        .filter_map(|cookie| {
+            let path: &str = cookie.path.as_ref();
+            let name = cookie.name().to_string();
+            Some((domain_of(cookie)?.to_string(), path.to_string(), name))
+        })
+        .collect();
+    for (domain, path, name) in keys {
+        store.remove(&domain, &path, &name);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::cookie::CookieStore as _;
+
+    fn url(url: &str) -> Url {
+        url.parse().unwrap()
+    }
+
+    fn respond(jar: &CookieJar, from: &str, cookie: &str) {
+        let header = HeaderValue::from_bytes(cookie.as_bytes()).unwrap();
+        jar.set_cookies(&mut [&header].into_iter(), &url(from));
+    }
+
+    fn sent(jar: &CookieJar, to: &str) -> String {
+        let header = jar.cookies(&url(to));
+        header.map_or(String::new(), |header| header.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn scripts_and_requests_share_cookies() {
+        let jar = CookieJar::default();
+        let page = url("https://shop.example.com/cart/view");
+        respond(&jar, page.as_str(), "session=1; Path=/; HttpOnly; Secure");
+        respond(
+            &jar,
+            page.as_str(),
+            "theme=dark; Path=/; Domain=example.com",
+        );
+        jar.set_script_cookie(&page, "seen=yes");
+        assert_eq!(jar.script_cookies(&page), "seen=yes; theme=dark");
+        let all = "seen=yes; session=1; theme=dark";
+        assert_eq!(sent(&jar, page.as_str()), all);
+        assert_eq!(
+            sent(&jar, "https://shop.example.com/"),
+            "session=1; theme=dark"
+        );
+        assert_eq!(sent(&jar, "https://example.com/"), "theme=dark");
+        assert_eq!(sent(&jar, "https://example.org/"), "");
+        assert_eq!(sent(&jar, "https://notexample.com/"), "");
+
+        jar.set_script_cookie(&page, "theme=; Path=/; Domain=example.com; Max-Age=0");
+        assert_eq!(jar.script_cookies(&page), "seen=yes");
+        assert_eq!(jar.script_cookies(&url("file:///page")), "");
+        jar.clear();
+        assert_eq!(sent(&jar, page.as_str()), "");
+    }
+
+    #[test]
+    fn scripts_cannot_touch_http_only_cookies() {
+        let jar = CookieJar::default();
+        let page = url("https://example.com/");
+        respond(&jar, page.as_str(), "session=1; HttpOnly");
+        jar.set_script_cookie(&page, "session=stolen");
+        jar.set_script_cookie(&page, "session=; Max-Age=0");
+        jar.set_script_cookie(&page, "own=1; HttpOnly");
+        assert_eq!(jar.script_cookies(&page), "");
+        assert_eq!(sent(&jar, page.as_str()), "session=1");
+    }
+
+    #[test]
+    fn cookies_are_not_for_public_suffixes() {
+        let jar = CookieJar::default();
+        for (page, domain) in [
+            ("https://evil.co.uk/", "co.uk"),
+            ("https://evil.com/", ".com"),
+            ("https://evil.github.io/", "github.io"),
+            ("https://evil.com/", "example.com"),
+            ("https://evil.com/", "deeper.evil.com"),
+            ("https://127.0.0.1/", "0.0.1"),
+        ] {
+            respond(&jar, page, &format!("a=1; Domain={domain}"));
+            jar.set_script_cookie(&url(page), &format!("a=1; Domain={domain}"));
+            assert_eq!(sent(&jar, page), "", "{page} {domain}");
+        }
+        // A host that is a suffix itself can have cookies of its own.
+        respond(&jar, "https://github.io/", "a=1; Domain=github.io");
+        assert_eq!(sent(&jar, "https://github.io/"), "a=1");
+        assert_eq!(sent(&jar, "https://evil.github.io/"), "");
+        respond(&jar, "http://localhost/", "b=1; Domain=localhost");
+        assert_eq!(sent(&jar, "http://localhost:8080/"), "b=1");
+        respond(
+            &jar,
+            "https://www.bücher.example/",
+            "c=1; Domain=bücher.example",
+        );
+        assert_eq!(sent(&jar, "https://xn--bcher-kva.example/"), "c=1");
+        respond(&jar, "http://192.168.0.1/", "d=1; Domain=192.168.0.1");
+        assert_eq!(sent(&jar, "http://192.168.0.1/"), "d=1");
+    }
+
+    #[test]
+    fn insecure_pages_cannot_replace_secure_cookies() {
+        let jar = CookieJar::default();
+        let secure = "https://www.example.com/";
+        respond(&jar, secure, "session=1; Secure; Path=/account");
+        for cookie in [
+            "session=2; Path=/account",
+            "session=2; Path=/account/deep",
+            "session=2; Path=/account; Domain=example.com",
+            "other=1; Secure",
+            "__Secure-a=1",
+        ] {
+            respond(&jar, "http://www.example.com/", cookie);
+            jar.set_script_cookie(&url("http://www.example.com/"), cookie);
+        }
+        assert_eq!(
+            sent(&jar, "https://www.example.com/account/deep"),
+            "session=1"
+        );
+        assert_eq!(sent(&jar, "http://www.example.com/account/deep"), "");
+        // This one isn't sent along with the other.
+        respond(&jar, "http://www.example.com/", "session=2; Path=/accounts");
+        assert_eq!(sent(&jar, "http://www.example.com/accounts"), "session=2");
+    }
+
+    #[test]
+    fn prefixes_are_checked() {
+        let jar = CookieJar::default();
+        let page = "https://www.example.com/";
+        for cookie in [
+            "__Host-a=1; Path=/",
+            "__Host-a=1; Secure",
+            "__host-a=1; Secure; Path=/; Domain=example.com",
+            "__Secure-a=1",
+        ] {
+            respond(&jar, page, cookie);
+        }
+        assert_eq!(sent(&jar, page), "");
+        respond(&jar, page, "__Host-a=1; Secure; Path=/");
+        respond(&jar, page, "__Secure-b=1; Secure; Domain=example.com");
+        assert_eq!(sent(&jar, page), "__Host-a=1; __Secure-b=1");
+    }
+
+    #[test]
+    fn invalid_and_excessive_cookies_are_ignored() {
+        let jar = CookieJar::default();
+        let page = url("https://a.example.com/");
+        jar.set_script_cookie(&page, "a=1\r\nX-Injected: 1");
+        jar.set_script_cookie(&page, "a=\0");
+        jar.set_script_cookie(&page, "");
+        jar.set_script_cookie(&page, "=nameless");
+        jar.set_script_cookie(&page, &format!("a={}", "x".repeat(MAX_COOKIE_SIZE)));
+        assert_eq!(sent(&jar, page.as_str()), "");
+
+        respond(&jar, "https://b.example.com/", "session=1; HttpOnly");
+        for i in 0..2 * MAX_COOKIES_PER_SITE {
+            jar.set_script_cookie(&page, &format!("a{i}=1; Domain=example.com"));
+        }
+        assert_eq!(jar.read().iter_any().count(), MAX_COOKIES_PER_SITE);
+        let sent_to_b = sent(&jar, "https://b.example.com/");
+        assert!(sent_to_b.contains("session=1"));
+        // Those that exist can still be changed, and others take the place of expired ones.
+        jar.set_script_cookie(&page, "a0=2; Domain=example.com");
+        assert!(jar.script_cookies(&page).contains("a0=2"));
+        jar.set_script_cookie(&page, "a0=; Domain=example.com; Max-Age=0");
+        jar.set_script_cookie(&page, "new=1");
+        assert!(jar.script_cookies(&page).contains("new=1"));
+
+        for site in 0..MAX_COOKIES {
+            respond(&jar, &format!("https://site{site}.com/"), "a=1");
+        }
+        assert!(jar.read().iter_any().count() <= MAX_COOKIES);
+        assert_eq!(
+            sent(&jar, &format!("https://site{}.com/", MAX_COOKIES - 1)),
+            "a=1"
+        );
+    }
+}

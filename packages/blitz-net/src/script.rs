@@ -51,7 +51,7 @@ pub(crate) struct ScriptClients {
 }
 
 impl ScriptClients {
-    pub fn new(#[cfg(feature = "cookies")] cookies: std::sync::Arc<reqwest::cookie::Jar>) -> Self {
+    pub fn new(#[cfg(feature = "cookies")] cookies: std::sync::Arc<crate::CookieJar>) -> Self {
         let builder = || reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
         let anonymous = builder().build().unwrap();
         let credentialed = builder();

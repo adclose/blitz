@@ -17,7 +17,7 @@ aws-lc = ["reqwest/rustls"]
 http2 = ["reqwest/http2"]
 # Compressed responses. The decoders are written in Rust, which is why Zstandard is missing.
 compression = ["reqwest/gzip", "reqwest/deflate", "reqwest/brotli"]
-cookies = ["reqwest/cookies"]
+cookies = ["reqwest/cookies", "dep:cookie_store", "dep:psl"]
 multipart = ["reqwest/multipart", "reqwest/stream", "reqwest-middleware?/multipart"]
 cache = ["dep:reqwest-middleware", "dep:http-cache-reqwest", "dep:directories", "dep:http-cache"]
 tracing = ["dep:tracing"]
@@ -31,6 +31,10 @@ tokio = { workspace = true, features = ["sync", "time"] }
 reqwest = { workspace = true, features = ["charset", "form"] }
 data-url = { workspace = true }
 url = { workspace = true }
+
+# Cookies
+cookie_store = { workspace = true, optional = true }
+psl = { workspace = true, optional = true }
 
 # Caching
 reqwest-middleware = { workspace = true, optional = true, features = ["form"]}

@@ -15,6 +15,10 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+#[cfg(feature = "cookies")]
+mod cookies;
+#[cfg(feature = "cookies")]
+pub use cookies::CookieJar;
 #[cfg(not(target_arch = "wasm32"))]
 mod script;
 
@@ -145,12 +149,14 @@ pub struct Provider {
     cache_manager: CACacheManager,
     #[cfg(not(target_arch = "wasm32"))]
     script_clients: script::ScriptClients,
+    #[cfg(feature = "cookies")]
+    cookies: Arc<CookieJar>,
 }
 impl Provider {
     pub fn new(waker: Option<Arc<dyn NetWaker>>) -> Self {
         let builder = reqwest::Client::builder();
         #[cfg(feature = "cookies")]
-        let cookies = Arc::new(reqwest::cookie::Jar::default());
+        let cookies = Arc::new(CookieJar::default());
         #[cfg(feature = "cookies")]
         let builder = builder.cookie_provider(cookies.clone());
         let client = builder.build().unwrap();
@@ -171,12 +177,19 @@ impl Provider {
             #[cfg(not(target_arch = "wasm32"))]
             script_clients: script::ScriptClients::new(
                 #[cfg(feature = "cookies")]
-                cookies,
+                cookies.clone(),
             ),
+            #[cfg(feature = "cookies")]
+            cookies,
         }
     }
     pub fn shared(waker: Option<Arc<dyn NetWaker>>) -> Arc<dyn NetProvider> {
         Arc::new(Self::new(waker))
+    }
+    /// The cookies that requests are sent with
+    #[cfg(feature = "cookies")]
+    pub fn cookies(&self) -> &Arc<CookieJar> {
+        &self.cookies
     }
     pub fn is_empty(&self) -> bool {
         Arc::strong_count(&self.waker) == 1
@@ -690,7 +703,9 @@ mod tests {
             let head = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{head}\r\n");
             let response = [head.into_bytes(), body].concat();
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/", listener.local_addr().unwrap());
+            // The port may have been used before, which the cache on the disk would remember.
+            let time = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+            let url = format!("http://{}/{time}", listener.local_addr().unwrap());
             std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
                 let _ = stream.read(&mut [0; 4096]);

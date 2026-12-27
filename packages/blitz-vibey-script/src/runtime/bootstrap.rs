@@ -82,6 +82,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
             js_string!("Mozilla/5.0 (compatible; Blitz)"),
             Attribute::all(),
         )
+        .property(js_string!("cookieEnabled"), true, Attribute::all())
         .build();
     register_global(context, "navigator", navigator.into());
 

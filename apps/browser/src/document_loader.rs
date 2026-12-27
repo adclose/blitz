@@ -243,7 +243,10 @@ async fn build_page_document(
     // sources asynchronously and serve them from memory.
     let scripts = fetch_scripts(document.external_script_urls(), net_provider, signal).await;
 
-    let mut document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
+    let document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
+    #[cfg(feature = "cookies")]
+    let document = document.with_cookie_provider(PageCookies(Arc::clone(net_provider.cookies())));
+    let mut document = document;
     document.execute_scripts();
     for error in document.take_js_errors() {
         tracing::error!("blitz-vibey-script: {error}");
@@ -289,6 +292,22 @@ async fn fetch_scripts(
         }
     }
     scripts
+}
+
+/// Gives scripts access to the cookies that requests are sent with, except for those which are
+/// `HttpOnly`.
+#[cfg(all(feature = "javascript", feature = "cookies"))]
+struct PageCookies(Arc<blitz_net::CookieJar>);
+
+#[cfg(all(feature = "javascript", feature = "cookies"))]
+impl blitz_vibey_script::CookieProvider for PageCookies {
+    fn cookies(&self, url: &Url) -> String {
+        self.0.script_cookies(url)
+    }
+
+    fn set_cookie(&mut self, url: &Url, cookie: &str) {
+        self.0.set_script_cookie(url, cookie);
+    }
 }
 
 /// A [`blitz_vibey_script::ScriptFetcher`] which serves prefetched script sources from

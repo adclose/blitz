@@ -50,6 +50,12 @@ anything else, use upstream. The licenses are unchanged.
   editing of text nodes, `TreeWalker`, and `Range`, whose boundaries follow the changes of the DOM.
   `getSelection()` accepts ranges but doesn't return any. There is no `NodeIterator`.
 - The scripts of a page know the size of the window from the start.
+- `document.cookie` shares its cookies with requests, without those that are `HttpOnly`. Cookies
+  can't be set for public suffixes like `co.uk`, nor can insecure pages replace `Secure` ones, and
+  their number is limited. They are only kept in memory. `SameSite` isn't supported yet: requests
+  to other sites, like those for images and forms, have the cookies of these.
+- `matchMedia()`, whose listeners can have an abort signal.
+- International domain names.
 - Selectors like `svg[viewBox]` and `linearGradient` match SVG elements.
 - Setting a style property to the value that it already has doesn't restyle the element.
 - Responses larger than 256 MiB, after decompression, are refused.
@@ -99,6 +105,8 @@ Their commits are merged with the original authorship. Thank you!
 | [#1519](https://github.com/DioxusLabs/blitz/pull/1519) | Respect readonly and password in text inputs | Nico Burns |
 | [#1567](https://github.com/DioxusLabs/blitz/pull/1567) | Implement :focus-visible modality tracking and FocusOptions | GoCoder |
 | [#1997](https://github.com/DioxusLabs/blitz/pull/1997), [#1998](https://github.com/DioxusLabs/blitz/pull/1998) | Open popovers in the top layer and support CSS anchor positioning | Phoenix |
+| [#2076](https://github.com/DioxusLabs/blitz/pull/2076) | Implement document.cookie | Rothy |
+| [#2077](https://github.com/DioxusLabs/blitz/pull/2077) | Implement matchMedia | Rothy |
 | [#2082](https://github.com/DioxusLabs/blitz/pull/2082) | Add document.implementation.createHTMLDocument | Rothy |
 | [#2056](https://github.com/DioxusLabs/blitz/pull/2056) | Run a script inserted by script when it is first connected | Matthew Hall |
 | [#1221](https://github.com/DioxusLabs/blitz/pull/1221) | Drop cached images that no node shows any more | Till0196 |

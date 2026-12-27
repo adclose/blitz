@@ -61,10 +61,10 @@ fn header_of(request: &str, name: &str) -> Option<String> {
 fn clients() -> ScriptClients {
     // The cache would be on disk, and `may_use_cache` is false here.
     #[cfg(feature = "cookies")]
-    let jar = Arc::new(reqwest::cookie::Jar::default());
+    let jar = Arc::new(crate::CookieJar::default());
     // Cookies don't depend on the port.
     #[cfg(feature = "cookies")]
-    jar.add_cookie_str("session=1", &"http://127.0.0.1/".parse().unwrap());
+    jar.set_script_cookie(&"http://127.0.0.1/".parse().unwrap(), "session=1");
     ScriptClients::new(
         #[cfg(feature = "cookies")]
         jar,
