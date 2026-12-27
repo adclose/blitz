@@ -56,7 +56,7 @@ dioxus-native = { workspace = true, features = [
 ] }
 blitz-traits = { workspace = true }
 blitz-dom = { workspace = true, features = ["woff", "parallel-construct", "floats", "text-transform-icu"] }
-blitz-net = { workspace = true, features = ["http2"] }
+blitz-net = { workspace = true, features = ["http2", "compression"] }
 blitz-html = { workspace = true }
 blitz-vibey-script = { workspace = true, optional = true }
 browser-persistence = { workspace = true }

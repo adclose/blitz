@@ -543,4 +543,52 @@ mod tests {
         assert!(error.contains("404"), "{error}");
         server.join().unwrap();
     }
+
+    /// Handlers get what was compressed.
+    #[cfg(feature = "compression")]
+    #[test]
+    fn compressed_responses() {
+        let text = "body{color:red}\n".repeat(20);
+        let compressed: &[(&str, &[u8])] = &[
+            (
+                "gzip",
+                &[
+                    31, 139, 8, 0, 0, 0, 0, 0, 0, 3, 75, 202, 79, 169, 172, 78, 206, 207, 201, 47,
+                    178, 42, 74, 77, 169, 229, 74, 26, 229, 147, 196, 7, 0, 81, 4, 243, 44, 64, 1,
+                    0, 0,
+                ],
+            ),
+            (
+                "deflate",
+                &[
+                    120, 156, 75, 202, 79, 169, 172, 78, 206, 207, 201, 47, 178, 42, 74, 77, 169,
+                    229, 74, 26, 229, 147, 196, 7, 0, 211, 246, 125, 81,
+                ],
+            ),
+            (
+                "br",
+                &[
+                    27, 63, 1, 248, 141, 147, 76, 253, 29, 7, 186, 177, 218, 109, 81, 111, 19, 6,
+                    111, 34, 134, 66, 44, 24, 3, 168, 78, 180, 87, 12, 14, 183, 30,
+                ],
+            ),
+        ];
+        for &(encoding, body) in compressed {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let len = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..len]).to_lowercase();
+                let accepted = request.lines().find(|l| l.starts_with("accept-encoding:"));
+                assert!(accepted.unwrap().contains(encoding), "{request}");
+                let len = body.len();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Encoding: {encoding}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n").unwrap();
+                stream.write_all(body).unwrap();
+            });
+            assert_eq!(fetch(&url).unwrap(), text);
+            server.join().unwrap();
+        }
+    }
 }
