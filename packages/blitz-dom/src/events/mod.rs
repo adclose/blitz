@@ -133,7 +133,12 @@ fn map_dom_event_to_ui_event(
         DomEventData::Blur(_) => None,
         DomEventData::FocusIn(_) => None,
         DomEventData::FocusOut(_) => None,
-        DomEventData::Submit(_) | DomEventData::Reset(_) => None,
+        DomEventData::Submit(_)
+        | DomEventData::Reset(_)
+        | DomEventData::BeforeToggle(_)
+        | DomEventData::Toggle(_)
+        | DomEventData::Cancel
+        | DomEventData::Close => None,
         DomEventData::Load | DomEventData::Error => None,
 
         // `dragenter` will be recreated by the sub-document's event driver from
@@ -442,7 +447,12 @@ pub(crate) fn handle_dom_event(
             // Do nothing (no default action)
         }
         DomEventData::Submit(data) => {
-            doc.submit_form(target_node_id, data.submitter.unwrap_or(target_node_id));
+            let submitter = data.submitter.unwrap_or(target_node_id);
+            if doc.is_dialog_form(target_node_id, submitter) {
+                doc.submit_to_dialog(target_node_id, submitter, timestamp);
+            } else {
+                doc.submit_form(target_node_id, submitter);
+            }
         }
         DomEventData::SelectStart => {
             if event.is_trusted()
@@ -455,6 +465,13 @@ pub(crate) fn handle_dom_event(
         }
         DomEventData::Reset(_) => {
             doc.reset_form(target_node_id);
+        }
+        DomEventData::BeforeToggle(event) => {
+            doc.toggle_popover(target_node_id, event.is_open, timestamp);
+        }
+        DomEventData::Cancel => doc.close_dialog(target_node_id, timestamp),
+        DomEventData::Toggle(_) | DomEventData::Close => {
+            // Do nothing (no default action)
         }
         DomEventData::DragEnter(_) => {
             // Do nothing (no default action)

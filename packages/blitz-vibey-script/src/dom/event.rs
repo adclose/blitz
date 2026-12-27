@@ -570,6 +570,17 @@ pub(crate) fn create_event_for_dom_event(
             set_event_interface(&event, "SubmitEvent", context);
         }
 
+        DomEventData::BeforeToggle(toggle) | DomEventData::Toggle(toggle) => {
+            let states = if toggle.is_open {
+                ["closed", "open"]
+            } else {
+                ["open", "closed"]
+            };
+            define_value(&event, "oldState", js_str(states[0]), context);
+            define_value(&event, "newState", js_str(states[1]), context);
+            set_event_interface(&event, "ToggleEvent", context);
+        }
+
         DomEventData::SelectionChange | DomEventData::Load | DomEventData::Error => {
             set_event_interface(&event, "Event", context)
         }

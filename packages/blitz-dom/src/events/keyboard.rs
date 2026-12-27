@@ -27,6 +27,10 @@ pub(crate) fn handle_key_or_input_event(
         if event.is_composing {
             return;
         }
+        if event.key == Key::Named(NamedKey::Escape) && doc.close_topmost(timestamp) {
+            return;
+        }
+
         if event.key == Key::Named(NamedKey::Tab)
             && !event
                 .modifiers

@@ -273,6 +273,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         self.render_element(scene, root_id, root_transform, viewport_clip_rect);
         for id in self.dom.as_ref().visible_layer_roots() {
+            if let Some(color) = self.dom.as_ref().backdrop_color(id) {
+                let window = Rect::new(0.0, 0.0, self.width as f64, self.height as f64);
+                scene.fill(
+                    Fill::NonZero,
+                    Affine::translate((self.initial_x, self.initial_y)),
+                    color.as_srgb_color(),
+                    None,
+                    &window,
+                    AntiAliasing::Enabled,
+                );
+            }
             let node = &self.dom.as_ref().tree()[id];
             let transform = if node.position()
                 == style::properties::generated::longhands::position::computed_value::T::Fixed

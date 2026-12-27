@@ -1585,3 +1585,35 @@ fn scripts_dispatch_events() {
          window-capture1 capture1 target2 true true true y 2 true true 3 true"
     );
 }
+
+#[test]
+fn popovers_and_dialogs() {
+    let doc = doc_from_html(
+        r#"
+        <html><body>
+            <div id="p" popover>p</div><dialog id="d">d</dialog><div id="out"></div>
+            <script>
+                const [p, d] = ["p", "d"].map((id) => document.getElementById(id));
+                const out = [p.popover, d.popover];
+                p.addEventListener("beforetoggle", (e) => out.push(e.oldState + ">" + e.newState));
+                p.showPopover();
+                out.push(p.matches(":popover-open"), p.togglePopover());
+                p.addEventListener("beforetoggle", (e) => e.preventDefault(), { once: true });
+                out.push(p.togglePopover());
+                d.showModal();
+                out.push(d.open, d.matches(":modal"));
+                d.addEventListener("cancel", (e) => e.preventDefault(), { once: true });
+                d.requestClose();
+                out.push(d.open);
+                d.close("done");
+                out.push(d.open, d.matches(":modal"), d.returnValue);
+                document.getElementById("out").textContent = out.join(" ");
+            </script>
+        </body></html>
+        "#,
+    );
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        "auto  closed>open open>closed true false closed>open false true true true false false done"
+    );
+}

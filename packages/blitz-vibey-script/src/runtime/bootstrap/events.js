@@ -290,6 +290,83 @@
 
         const elementProto = globalThis.Element?.prototype;
         if (elementProto) {
+            // Popovers and dialogs
+            const setPopoverOpen = elementProto.__setPopoverOpen;
+            const showDialog = elementProto.__showDialog;
+            delete elementProto.__setPopoverOpen;
+            delete elementProto.__showDialog;
+            const checkPopover = (el) => {
+                if (el.popover === null) {
+                    throw new DOMException("The element is not a popover", "NotSupportedError");
+                }
+            };
+            Object.defineProperty(elementProto, "popover", {
+                configurable: true,
+                get() {
+                    const value = this.getAttribute("popover")?.toLowerCase();
+                    if (value === undefined) return null;
+                    return { "": "auto", auto: "auto", hint: "hint" }[value] ?? "manual";
+                },
+                set(value) {
+                    if (value === null || value === undefined) this.removeAttribute("popover");
+                    else this.setAttribute("popover", value);
+                },
+            });
+            elementProto.showPopover = function (options) {
+                checkPopover(this);
+                if (!this.isConnected) {
+                    throw new DOMException("The popover is not connected", "InvalidStateError");
+                }
+                if (this.matches(":popover-open")) return;
+                const event = new ToggleEvent("beforetoggle", {
+                    cancelable: true, oldState: "closed", newState: "open",
+                });
+                if (this.dispatchEvent(event)) setPopoverOpen.call(this, true, options?.source);
+            };
+            elementProto.hidePopover = function () {
+                checkPopover(this);
+                if (!this.matches(":popover-open")) return;
+                this.dispatchEvent(new ToggleEvent("beforetoggle", {
+                    oldState: "open", newState: "closed",
+                }));
+                setPopoverOpen.call(this, false);
+            };
+            elementProto.togglePopover = function (options) {
+                const force = typeof options === "object" ? options?.force : options;
+                const isOpen = this.matches(":popover-open");
+                if (isOpen && force !== true) this.hidePopover();
+                else if (!isOpen && force !== false) this.showPopover(options);
+                return this.matches(":popover-open");
+            };
+            elementProto.show = function () {
+                showDialog.call(this, false);
+            };
+            elementProto.showModal = function () {
+                if (this.hasAttribute("open")) {
+                    if (this.matches(":modal")) return;
+                    throw new DOMException("The dialog is already open", "InvalidStateError");
+                }
+                if (!this.isConnected) {
+                    throw new DOMException("The dialog is not connected", "InvalidStateError");
+                }
+                showDialog.call(this, true);
+            };
+            elementProto.requestClose = function (value) {
+                if (!this.hasAttribute("open")) return;
+                if (this.dispatchEvent(new Event("cancel", { cancelable: true }))) {
+                    this.close(value);
+                }
+            };
+            Object.defineProperty(elementProto, "open", {
+                configurable: true,
+                get() {
+                    return this.hasAttribute("open");
+                },
+                set(value) {
+                    this.toggleAttribute("open", Boolean(value));
+                },
+            });
+
             elementProto.click = function () {
                 if (this.disabled) return;
                 this.dispatchEvent(new PointerEvent("click", {

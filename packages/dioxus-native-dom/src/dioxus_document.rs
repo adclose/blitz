@@ -410,6 +410,12 @@ impl EventHandler for DioxusEventHandler<'_> {
                 Some(wrap_event_data(NativeSelectionData(selection)))
             }
 
+            // TODO: pass these on to Dioxus
+            DomEventData::BeforeToggle(_)
+            | DomEventData::Toggle(_)
+            | DomEventData::Cancel
+            | DomEventData::Close => None,
+
             DomEventData::Submit(_) | DomEventData::Reset(_) => {
                 let submitter = match &event.data {
                     DomEventData::Submit(data) => data.submitter,

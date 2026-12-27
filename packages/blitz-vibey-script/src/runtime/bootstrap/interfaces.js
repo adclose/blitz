@@ -114,6 +114,14 @@
             },
         });
 
+        elementProto.toggleAttribute = function (name, force) {
+            const has = this.hasAttribute(name);
+            const wanted = force === undefined ? !has : Boolean(force);
+            if (wanted && !has) this.setAttribute(name, "");
+            if (!wanted && has) this.removeAttribute(name);
+            return wanted;
+        };
+
         // Constraint validation
         const checkValidity = (el, onInvalid) => {
             const controls = el.localName === "form"

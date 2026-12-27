@@ -330,7 +330,7 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Default => false,
 
             NonTSPseudoClass::InRange => self.element_state().contains(ElementState::INRANGE),
-            NonTSPseudoClass::Modal => false,
+            NonTSPseudoClass::Modal => self.element_state().contains(ElementState::MODAL),
             NonTSPseudoClass::MozTopmostModal => false,
             NonTSPseudoClass::MozInert => self.element_state().contains(ElementState::INERT),
             NonTSPseudoClass::Open => self.element_state().contains(ElementState::OPEN),

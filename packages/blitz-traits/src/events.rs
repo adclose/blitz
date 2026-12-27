@@ -256,6 +256,10 @@ pub enum DomEventKind {
     Cut,
     Paste,
     Reset,
+    BeforeToggle,
+    Toggle,
+    Cancel,
+    Close,
     CompositionStart,
     CompositionUpdate,
     CompositionEnd,
@@ -353,6 +357,10 @@ impl FromStr for DomEventKind {
 
             "submit" => Ok(Self::Submit),
             "reset" => Ok(Self::Reset),
+            "beforetoggle" => Ok(Self::BeforeToggle),
+            "toggle" => Ok(Self::Toggle),
+            "cancel" => Ok(Self::Cancel),
+            "close" => Ok(Self::Close),
             "load" => Ok(Self::Load),
             "error" => Ok(Self::Error),
             _ => Err(()),
@@ -437,6 +445,14 @@ pub enum DomEventData {
     Cut(BlitzClipboardEvent),
     Paste(BlitzClipboardEvent),
     Reset(BlitzResetEvent),
+    /// A popover is about to open or close
+    BeforeToggle(BlitzToggleEvent),
+    /// A popover has opened or closed
+    Toggle(BlitzToggleEvent),
+    /// The user asked to close a dialog
+    Cancel,
+    /// A dialog was closed
+    Close,
     CompositionStart(BlitzCompositionEvent),
     CompositionUpdate(BlitzCompositionEvent),
     CompositionEnd(BlitzCompositionEvent),
@@ -536,6 +552,10 @@ impl DomEventData {
 
             Self::Submit { .. } => "submit",
             Self::Reset { .. } => "reset",
+            Self::BeforeToggle { .. } => "beforetoggle",
+            Self::Toggle { .. } => "toggle",
+            Self::Cancel => "cancel",
+            Self::Close => "close",
             Self::Load => "load",
             Self::Error => "error",
 
@@ -621,6 +641,10 @@ impl DomEventData {
 
             Self::Submit { .. } => DomEventKind::Submit,
             Self::Reset { .. } => DomEventKind::Reset,
+            Self::BeforeToggle { .. } => DomEventKind::BeforeToggle,
+            Self::Toggle { .. } => DomEventKind::Toggle,
+            Self::Cancel => DomEventKind::Cancel,
+            Self::Close => DomEventKind::Close,
             Self::Load => DomEventKind::Load,
             Self::Error => DomEventKind::Error,
 
@@ -701,6 +725,9 @@ impl DomEventData {
 
             Self::Submit { .. } => true,
             Self::Reset { .. } => true,
+            Self::BeforeToggle(event) => event.is_open,
+            Self::Cancel => true,
+            Self::Toggle(_) | Self::Close => false,
             Self::Load | Self::Error => false,
 
             Self::AppleStandardKeybinding { .. } => true,
@@ -781,6 +808,7 @@ impl DomEventData {
 
             Self::Submit { .. } => true,
             Self::Reset { .. } => true,
+            Self::BeforeToggle(_) | Self::Toggle(_) | Self::Cancel | Self::Close => false,
             Self::Load | Self::Error => false,
 
             Self::AppleStandardKeybinding { .. } => false,
@@ -1494,6 +1522,12 @@ pub struct BlitzSubmitEvent {
 
 #[derive(Clone, Debug)]
 pub struct BlitzResetEvent;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlitzToggleEvent {
+    /// Whether the popover opens, rather than closes
+    pub is_open: bool,
+}
 
 #[derive(Clone, Debug)]
 pub struct BlitzFocusEvent;

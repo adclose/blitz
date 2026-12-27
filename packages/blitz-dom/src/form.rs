@@ -88,6 +88,21 @@ impl BaseDocument {
         );
     }
 
+    /// Whether submitting a form closes the dialog that it is in.
+    pub(crate) fn is_dialog_form(&self, form_id: NodeId, submitter_id: NodeId) -> bool {
+        let form = self.get_node(form_id).and_then(|node| node.element_data());
+        form.and_then(|form| {
+            get_form_attr(
+                self,
+                form,
+                local_name!("method"),
+                submitter_id,
+                local_name!("formmethod"),
+            )
+        })
+        .is_some_and(|method| method.eq_ignore_ascii_case("dialog"))
+    }
+
     pub(crate) fn queue_reset_form(&mut self, form_id: NodeId, timestamp: Timestamp) {
         self.queue_ua_event(form_id, DomEventData::Reset(BlitzResetEvent), timestamp);
     }

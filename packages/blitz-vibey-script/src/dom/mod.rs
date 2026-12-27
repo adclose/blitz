@@ -377,6 +377,11 @@ pub(crate) const ON_EVENT_TYPES: &[&str] = &[
     "scrollend",
     "wheel",
     "load",
+    "beforetoggle",
+    "toggle",
+    "cancel",
+    "close",
+    "invalid",
 ];
 
 /// Initialise the DOM prototype objects and store them in the runtime state

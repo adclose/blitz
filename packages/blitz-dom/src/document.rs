@@ -56,6 +56,7 @@ use std::time::Duration;
 use style::Atom;
 use style::animation::{AnimationSetKey, DocumentAnimationSet};
 use style::attr::{AttrIdentifier, AttrValue};
+use style::color::AbsoluteColor;
 use style::computed_value_flags::ComputedValueFlags;
 use style::data::{ElementData as StyloElementData, ElementStyles};
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -281,9 +282,13 @@ pub(crate) struct ResizeObserverEntry {
     pub(crate) last_size: Option<BlitzResizeEvent>,
 }
 
+/// A popover or modal dialog that is open
 pub(crate) struct TopLayerEntry {
-    node: NodeId,
-    invoker: NodeId,
+    pub(crate) node: NodeId,
+    /// The button that opened a popover, or what had the focus before a dialog
+    pub(crate) invoker: Option<NodeId>,
+    /// The color that covers what is below it
+    pub(crate) backdrop: Option<AbsoluteColor>,
 }
 
 pub struct BaseDocument {
@@ -334,6 +339,9 @@ pub struct BaseDocument {
     /// The id of the root node (a Document node)
     pub(crate) root_node_id: NodeId,
     pub(crate) top_layer: Vec<TopLayerEntry>,
+    /// The button for the popover whose `beforetoggle` event was queued
+    pub(crate) pending_popover_invoker: Option<(NodeId, NodeId)>,
+    pub(crate) dialog_return_values: HashMap<NodeId, String>,
 
     // Stylo
     /// The Stylo engine
@@ -605,6 +613,8 @@ impl BaseDocument {
             nodes,
             root_node_id: NodeId::default(),
             top_layer: Vec::new(),
+            pending_popover_invoker: None,
+            dialog_return_values: HashMap::new(),
             stylist,
             animations: DocumentAnimationSet::default(),
             snapshots,
@@ -2261,36 +2271,13 @@ impl BaseDocument {
         }
     }
 
-    /// Open a popover from its invoker, or close it when passed None.
-    pub(crate) fn set_popover_open(&mut self, id: NodeId, invoker: Option<NodeId>) {
-        use crate::node::NodeFlags;
-        let active = invoker.is_some();
-        self.top_layer.retain(|entry| entry.node != id);
-        if let Some(invoker) = invoker {
-            self.top_layer.push(TopLayerEntry { node: id, invoker });
-        }
-        self.snapshot_node_and(id, ElementState::POPOVER_OPEN, |node| {
-            node.flags.set(NodeFlags::TOP_LAYER, active);
-            if let Some(element) = node.element_data_mut() {
-                element
-                    .element_state
-                    .set(ElementState::POPOVER_OPEN, active);
-            }
-            node.mark_ancestors_dirty();
-            node.insert_damage(ALL_DAMAGE);
-        });
-        if let Some(parent) = self.nodes[id].parent {
-            self.nodes[parent].insert_damage(ALL_DAMAGE);
-        }
-    }
-
     /// The button that opened this popover, if it is still in the document.
     pub fn popover_invoker(&self, id: NodeId) -> Option<NodeId> {
         let invoker = self
             .top_layer
             .iter()
             .find(|entry| entry.node == id)?
-            .invoker;
+            .invoker?;
         self.get_node(invoker)?
             .flags
             .is_in_document()
@@ -2556,7 +2543,9 @@ impl BaseDocument {
 
     pub(crate) fn focus_next_node_at(&mut self, timestamp: Timestamp) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id().unwrap_or(self.root_node_id);
-        let id = self.next_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
+        let id = self.next_node(&self.nodes[focussed_node_id], |node| {
+            node.is_focussable() && !self.is_blocked_by_modal(node.id)
+        })?;
         self.set_focus_to_with_source_at(id, FocusSource::Keyboard, timestamp);
         Some(id)
     }
@@ -2568,7 +2557,9 @@ impl BaseDocument {
 
     pub(crate) fn focus_prev_node_at(&mut self, timestamp: Timestamp) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id().unwrap_or(self.root_node_id);
-        let id = self.prev_node(&self.nodes[focussed_node_id], |node| node.is_focussable())?;
+        let id = self.prev_node(&self.nodes[focussed_node_id], |node| {
+            node.is_focussable() && !self.is_blocked_by_modal(node.id)
+        })?;
         self.set_focus_to_with_source_at(id, FocusSource::Keyboard, timestamp);
         Some(id)
     }
@@ -2946,6 +2937,9 @@ impl BaseDocument {
             };
             if let Some(hit) = node.hit_inner(layer_x, layer_y, scale, &mut scrollbar) {
                 return (Some(hit), scrollbar);
+            }
+            if self.is_modal(id) {
+                return (None, scrollbar);
             }
         }
         let hit = self

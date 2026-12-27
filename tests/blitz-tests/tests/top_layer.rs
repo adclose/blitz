@@ -1,6 +1,8 @@
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::{BaseDocument, DocumentConfig, LocalName, QualName, ns};
+use blitz_dom::{
+    BaseDocument, DocumentConfig, EventDriver, LocalName, NoopEventHandler, QualName, ns,
+};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
 use blitz_traits::{
@@ -17,6 +19,7 @@ fn click(doc: &mut BaseDocument, name: &str) {
         .synthetic_click_event(Default::default());
     let mut event = DomEvent::new(id, data, EventDispatchSource::UserAgent, Timestamp::ZERO);
     doc.handle_dom_event(&mut event, false);
+    EventDriver::new(doc, NoopEventHandler).flush_pending_events();
     doc.resolve_at_frame_time();
 }
 

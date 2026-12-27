@@ -65,9 +65,10 @@ mod stylo;
 mod stylo_to_cursor_icon;
 mod stylo_to_kurbo;
 pub mod text;
+/// Versioned storage for the nodes of the DOM tree.
+mod top_layer;
 /// White space collapsing and offset mapping for inline layout text.
 pub mod traversal;
-/// Versioned storage for the nodes of the DOM tree.
 mod tree;
 
 mod url;

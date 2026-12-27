@@ -151,6 +151,7 @@ impl BaseDocument {
         // after layout and transforms so that stacking-context roots created by
         // this frame's transforms are picked up, and before damage is cleared.
         self.build_paint_tree(root_node_id);
+        self.resolve_backdrops();
         for index in 0..self.top_layer.len() {
             if let Some(id) = self.visible_layer_root(index) {
                 self.resolve_transforms(id, resolve_all);

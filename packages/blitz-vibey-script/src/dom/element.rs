@@ -12,6 +12,7 @@ mod geometry;
 mod markup;
 mod scrolling;
 mod selectors;
+mod top_layer;
 
 pub(crate) use attributes::{attr_name, read_attr, write_attr};
 pub(crate) use scrolling::parse_scroll_to_args;
@@ -363,6 +364,22 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         context,
     );
     define_method(proto, "focus", 0, form_controls::focus, context);
+    define_method(
+        proto,
+        "__setPopoverOpen",
+        2,
+        top_layer::set_popover_open,
+        context,
+    );
+    define_method(proto, "__showDialog", 1, top_layer::show_dialog, context);
+    define_method(proto, "close", 1, top_layer::close_dialog, context);
+    define_accessor(
+        proto,
+        "returnValue",
+        Some(top_layer::get_return_value),
+        Some(top_layer::set_return_value),
+        context,
+    );
     define_method(proto, "blur", 0, form_controls::blur, context);
     define_method(
         proto,

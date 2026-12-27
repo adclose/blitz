@@ -507,9 +507,11 @@ impl DocumentMutator<'_> {
     }
 
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
-        if self.doc.nodes[node_id].is_layer_root() && name.ns == ns!() && &*name.local == "popover"
+        if self.doc.nodes[node_id].is_layer_root()
+            && name.ns == ns!()
+            && matches!(&*name.local, "popover" | "open")
         {
-            self.doc.set_popover_open(node_id, None);
+            self.doc.drop_from_top_layer(node_id);
         }
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
@@ -1417,7 +1419,7 @@ impl<'doc> DocumentMutator<'doc> {
                 }
             }
             if doc.nodes[node_id].is_layer_root() {
-                doc.set_popover_open(node_id, None);
+                doc.drop_from_top_layer(node_id);
             }
             doc.nodes[node_id]
                 .flags
