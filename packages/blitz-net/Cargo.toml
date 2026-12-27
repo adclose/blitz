@@ -10,11 +10,13 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["aws-lc"]
+default = ["aws-lc", "compression"]
 # Use aws-lc (C/asm) as the TLS crypto provider. Without this feature the application must install a
 # process-wide `rustls::crypto::CryptoProvider` before creating a `Provider`.
 aws-lc = ["reqwest/rustls"]
 http2 = ["reqwest/http2"]
+# Compressed responses. The decoders are written in Rust, which is why Zstandard is missing.
+compression = ["reqwest/gzip", "reqwest/deflate", "reqwest/brotli"]
 cookies = ["reqwest/cookies"]
 multipart = ["reqwest/multipart", "reqwest/stream", "reqwest-middleware?/multipart"]
 cache = ["dep:reqwest-middleware", "dep:http-cache-reqwest", "dep:directories", "dep:http-cache"]
