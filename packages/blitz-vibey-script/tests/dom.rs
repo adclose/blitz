@@ -1500,3 +1500,60 @@ fn range_input_value() {
     );
     assert_eq!(text_of_selector(&doc, "#out"), "5|7|4|10|5");
 }
+
+#[test]
+fn scripts_dispatch_events() {
+    let doc = doc_from_html(
+        r#"
+        <html><body>
+            <div id="outer"><b id="inner"></b></div><input id="check" type="checkbox">
+            <div id="out"></div>
+            <script>
+                const [outer, inner, check] = ["outer", "inner", "check"]
+                    .map((id) => document.getElementById(id));
+                const out = [];
+                const log = (name) => (event) => out.push(name + event.eventPhase);
+                window.addEventListener("x", log("window-capture"), true);
+                window.addEventListener("x", log("window"));
+                outer.addEventListener("x", log("capture"), { capture: true });
+                outer.addEventListener("x", log("bubble"));
+                inner.addEventListener("x", { handleEvent: log("target") });
+                inner.addEventListener("x", (event) => event.preventDefault(), { once: true });
+                const init = { bubbles: true, cancelable: true, detail: 5 };
+                const event = new CustomEvent("x", init);
+                out.push(inner.dispatchEvent(event), event.detail, event.defaultPrevented);
+                out.push(inner.dispatchEvent(new Event("x")));
+
+                // Clicks toggle the checkbox
+                check.click();
+                out.push(check.checked);
+                check.addEventListener("click", (event) => event.preventDefault());
+                check.click();
+                out.push(check.checked);
+
+                const controller = new AbortController();
+                const target = new EventTarget();
+                target.addEventListener("y", () => out.push("y"), { signal: controller.signal });
+                target.dispatchEvent(new Event("y"));
+                controller.abort();
+                target.dispatchEvent(new Event("y"));
+
+                class Mine extends Event {
+                    constructor() { super("mine"); this.extra = 1; }
+                    get double() { return this.extra * 2; }
+                }
+                const mine = new Mine();
+                out.push(mine.double, mine instanceof Mine, mine instanceof Event);
+                out.push(new MouseEvent("click", { clientX: 3 }).clientX);
+                out.push(outer instanceof EventTarget);
+                document.getElementById("out").textContent = out.join(" ");
+            </script>
+        </body></html>
+        "#,
+    );
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        "window-capture1 capture1 target2 bubble3 window3 false 5 true \
+         window-capture1 capture1 target2 true true true y 2 true true 3 true"
+    );
+}
