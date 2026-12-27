@@ -26,6 +26,7 @@ mod events;
 pub(crate) use events::dispatch_event;
 mod fetch;
 pub(crate) use fetch::NetworkRequests;
+mod media;
 mod modules;
 pub(crate) mod scripts;
 mod timers;

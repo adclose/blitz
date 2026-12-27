@@ -134,6 +134,7 @@
         defineEvent("HashChangeEvent", event, { oldURL: "", newURL: "" });
         defineEvent("PromiseRejectionEvent", event, { promise: null, reason: undefined });
         defineEvent("ToggleEvent", event, { oldState: "", newState: "" });
+        defineEvent("MediaQueryListEvent", event, { media: "", matches: false });
         defineEvent("ProgressEvent", event, { lengthComputable: false, loaded: 0, total: 0 });
 
         Object.getPrototypeOf(document).createEvent = function (name) {

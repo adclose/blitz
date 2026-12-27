@@ -15,6 +15,16 @@ fn doc_from_html(html: &str) -> ScriptDocument {
     doc
 }
 
+fn doc_with_viewport(width: u32, html: &str) -> ScriptDocument {
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(width, 600, 1.0, ColorScheme::Light)),
+        ..Default::default()
+    };
+    let mut doc = ScriptDocument::from_html(html, config);
+    doc.execute_scripts();
+    doc
+}
+
 fn text_of_selector(doc: &ScriptDocument, selector: &str) -> String {
     let inner = doc.inner();
     let node_id = inner
@@ -1988,4 +1998,132 @@ fn document_cookie_uses_the_embedders_provider() {
         .with_cookie_provider(Recorder(vec!["first".to_string()]));
     doc.eval("document.cookie = 'a=1'; __blitz_send_message(document.cookie)");
     assert_eq!(doc.take_messages(), ["https://example.com/ first,a=1"]);
+}
+
+#[test]
+fn match_media_evaluates_and_serializes() {
+    let mut doc = doc_from_html(
+        r#"
+        <html><body><div id="out"></div><script>
+            const list = matchMedia("(max-width: 1px), ALL and (min-width:1px)");
+            document.getElementById("out").textContent = [
+                list.media,
+                list.matches,
+                matchMedia("").matches,
+                matchMedia("::").media,
+                matchMedia("::").matches,
+                list instanceof MediaQueryList,
+            ].join("|");
+        </script></body></html>
+        "#,
+    );
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        "(max-width: 1px), (min-width: 1px)|true|true|not all|false|true"
+    );
+    assert!(doc.take_js_errors().is_empty());
+}
+
+#[test]
+fn media_query_list_fires_change_events() {
+    let mut doc = doc_with_viewport(
+        800,
+        r#"
+        <html><body><script>
+            const log = (text) => __blitz_send_message(text);
+            const wide = matchMedia("(min-width: 700px)");
+            const alsoWide = matchMedia("(min-width: 700px)");
+            const dark = matchMedia("(prefers-color-scheme: dark)");
+            const removed = () => log("removed");
+            // Added in reverse: events fire in the order the lists were created
+            alsoWide.addEventListener("change", { handleEvent(e) { log(`object ${e.matches}`); } });
+            wide.addListener((e) => log(`wide ${e.matches} ${wide.matches === alsoWide.matches} ${e.media}`));
+            wide.addEventListener("change", () => log("once"), { once: true });
+            wide.addEventListener("change", removed);
+            wide.removeListener(removed);
+            dark.onchange = (e) => log(`dark ${e.matches} ${e instanceof MediaQueryListEvent}`);
+        </script></body></html>
+        "#,
+    );
+    doc.inner_mut().viewport_mut().window_size = (750, 600);
+    doc.poll(None);
+    assert!(doc.take_messages().is_empty());
+
+    doc.inner_mut().viewport_mut().window_size = (600, 600);
+    doc.poll(None);
+    assert_eq!(
+        doc.take_messages(),
+        ["wide false true (min-width: 700px)", "once", "object false"]
+    );
+
+    doc.inner_mut().viewport_mut().window_size = (800, 600);
+    doc.poll(None);
+    assert_eq!(
+        doc.take_messages(),
+        ["wide true true (min-width: 700px)", "object true"]
+    );
+
+    doc.inner_mut().viewport_mut().color_scheme = ColorScheme::Dark;
+    doc.poll(None);
+    doc.poll(None);
+    assert_eq!(doc.take_messages(), ["dark true true"]);
+
+    doc.eval("dark.onchange = null");
+    doc.inner_mut().viewport_mut().color_scheme = ColorScheme::Light;
+    doc.poll(None);
+    assert!(doc.take_messages().is_empty());
+    assert!(doc.take_js_errors().is_empty());
+}
+
+#[test]
+fn media_query_list_reports_listener_exceptions() {
+    let mut doc = doc_with_viewport(
+        800,
+        r#"
+        <html><body><script>
+            const wide = matchMedia("(min-width: 700px)");
+            wide.addListener(() => { throw new Error("first"); });
+            wide.addListener(() => __blitz_send_message("second"));
+        </script></body></html>
+        "#,
+    );
+    doc.inner_mut().viewport_mut().window_size = (600, 600);
+    doc.poll(None);
+    assert_eq!(doc.take_messages(), ["second"]);
+    let errors = doc.take_js_errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("first"), "{errors:?}");
+}
+
+#[test]
+fn media_query_list_is_an_event_target() {
+    let mut doc = doc_with_viewport(800, "<html><body></body></html>");
+    doc.eval(
+        r#"
+        const log = (...values) => __blitz_send_message(values.join(" "));
+        const wide = matchMedia("(min-width: 700px)");
+        const controller = new AbortController();
+        const listener = (e) => log("listener", e.type, e.matches, e.target === wide);
+        wide.addEventListener("change", listener, { signal: controller.signal });
+        wide.addEventListener("change", (e) => e.stopImmediatePropagation());
+        wide.addEventListener("change", () => log("never"));
+        const event = new MediaQueryListEvent("change", { matches: true, media: "x", cancelable: true });
+        event.preventDefault();
+        log(event instanceof Event, event.media, event.defaultPrevented, wide instanceof EventTarget);
+        log(wide.dispatchEvent(event), wide.dispatchEvent(new Event("other")));
+        controller.abort();
+        wide.addEventListener("change", listener, { signal: controller.signal });
+        "#,
+    );
+    doc.inner_mut().viewport_mut().window_size = (600, 600);
+    doc.poll(None);
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(
+        doc.take_messages(),
+        [
+            "true x true true",
+            "listener change true true",
+            "false true"
+        ]
+    );
 }
