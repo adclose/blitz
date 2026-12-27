@@ -301,7 +301,10 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::PlaceholderShown => false,
             NonTSPseudoClass::ReadWrite => false,
             NonTSPseudoClass::ReadOnly => false,
-            NonTSPseudoClass::MozTableBorderNonzero => false,
+            NonTSPseudoClass::MozTableBorderNonzero => self
+                .element_data()
+                .and_then(super::presentational_hints::table_border_width)
+                .is_some_and(|width| width != 0),
             NonTSPseudoClass::Target => false,
             NonTSPseudoClass::Visited => false,
             NonTSPseudoClass::Autofill => false,
