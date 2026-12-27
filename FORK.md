@@ -26,7 +26,20 @@ anything else, use upstream. The licenses are unchanged.
   [#1844](https://github.com/DioxusLabs/blitz/issues/1844),
   [#1935](https://github.com/DioxusLabs/blitz/issues/1935),
   [#1936](https://github.com/DioxusLabs/blitz/issues/1936)). This builds on #1700 below.
-- JavaScript runs on [adclose/boa](https://github.com/adclose/boa).
+- `perf/frame-pacing`: animations draw no more frames than the display can show.
+- `feat/partial-redraw` ([#1497](https://github.com/DioxusLabs/blitz/issues/1497)): the CPU renderer
+  only redraws the parts of the window that changed.
+- `feat/script-events`: scripts can create and dispatch events, and call `click()`.
+- `feat/animated-images` ([#192](https://github.com/DioxusLabs/blitz/issues/192)): animated GIF, WebP
+  and PNG images play.
+- Form controls match `:valid`, `:invalid`, `:required`, `:placeholder-shown`, `:in-range`,
+  `:read-only` and the like, and scripts can use their validation API. Submitting an invalid form
+  isn't prevented yet.
+- `<dialog>`, and popovers that close when clicking elsewhere or pressing Escape
+  ([#196](https://github.com/DioxusLabs/blitz/issues/196)). This builds on #1998 below.
+- JavaScript runs on [adclose/boa](https://github.com/adclose/boa), with WebAssembly.
+- `fetch()` can load anything from the origin of the document, but nothing from other origins, as
+  there is no support for CORS.
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
 
@@ -66,6 +79,11 @@ Their commits are merged with the original authorship. Thank you!
 | [#1234](https://github.com/DioxusLabs/blitz/pull/1234) | Clear stale layout children when an element becomes inline | Dietmar Maurer |
 | [#1725](https://github.com/DioxusLabs/blitz/pull/1725) | Support decimal-leading-zero list markers | zhangzhaohong-dev |
 | [#1700](https://github.com/DioxusLabs/blitz/pull/1700) | Size auto-layout table columns as Chromium does | Bahadır |
+| [#2006](https://github.com/DioxusLabs/blitz/pull/2006) | Support the indeterminate state on native checkboxes | zhangzhaohong-dev |
+| [#1519](https://github.com/DioxusLabs/blitz/pull/1519) | Respect readonly and password in text inputs | Nico Burns |
+| [#1567](https://github.com/DioxusLabs/blitz/pull/1567) | Implement :focus-visible modality tracking and FocusOptions | GoCoder |
+| [#1997](https://github.com/DioxusLabs/blitz/pull/1997), [#1998](https://github.com/DioxusLabs/blitz/pull/1998) | Open popovers in the top layer and support CSS anchor positioning | Phoenix |
+| [#1221](https://github.com/DioxusLabs/blitz/pull/1221) | Drop cached images that no node shows any more | Till0196 |
 
 ## Reviewed but not merged
 
