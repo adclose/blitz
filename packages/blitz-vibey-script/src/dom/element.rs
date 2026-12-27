@@ -327,6 +327,41 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         None,
         context,
     );
+    define_accessor(
+        proto,
+        "validity",
+        Some(form_controls::get_validity),
+        None,
+        context,
+    );
+    define_accessor(
+        proto,
+        "willValidate",
+        Some(form_controls::get_will_validate),
+        None,
+        context,
+    );
+    define_accessor(
+        proto,
+        "validationMessage",
+        Some(form_controls::get_validation_message),
+        None,
+        context,
+    );
+    define_method(
+        proto,
+        "setCustomValidity",
+        1,
+        form_controls::set_custom_validity,
+        context,
+    );
+    define_accessor(
+        proto,
+        "indeterminate",
+        Some(form_controls::get_indeterminate),
+        Some(form_controls::set_indeterminate),
+        context,
+    );
     define_method(proto, "focus", 0, form_controls::focus, context);
     define_method(proto, "blur", 0, form_controls::blur, context);
     define_method(

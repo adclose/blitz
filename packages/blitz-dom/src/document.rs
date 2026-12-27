@@ -431,6 +431,12 @@ pub struct BaseDocument {
     pub(crate) stylesheet_generation: u64,
     /// Map from form control node ID's to their associated forms node ID's
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
+    /// What has happened to the form controls that the user or a script did something to
+    pub(crate) form_control_statuses: HashMap<NodeId, crate::validity::FormControlStatus>,
+    /// The form controls, forms and fieldsets whose states may be outdated
+    pub(crate) dirty_form_states: HashSet<NodeId>,
+    /// The element that matches `:target`
+    pub(crate) fragment_target: Option<NodeId>,
     /// Nodes that contain sub documents
     pub(crate) sub_document_nodes: HashSet<NodeId>,
     /// Load state (abort controller and in-flight request id) for each
@@ -645,6 +651,9 @@ impl BaseDocument {
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
             controls_to_form: HashMap::new(),
+            form_control_statuses: HashMap::new(),
+            dirty_form_states: HashSet::new(),
+            fragment_target: None,
             net_provider,
             navigation_provider,
             shell_provider,
@@ -960,6 +969,7 @@ impl BaseDocument {
         data: DomEventData,
         timestamp: Timestamp,
     ) {
+        self.note_form_control_event(target, &data);
         self.queue_event(DomEvent::new(
             target,
             data,
@@ -2225,6 +2235,7 @@ impl BaseDocument {
         if disabled != node.element_state().contains(ElementState::DISABLED) {
             let state = ElementState::DISABLED | ElementState::ENABLED;
             self.snapshot_node_and(node_id, state, |node| node.set_disabled(disabled));
+            self.mark_form_state_dirty(node_id);
         }
     }
 

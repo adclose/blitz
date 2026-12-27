@@ -42,7 +42,10 @@ impl BaseDocument {
     /// <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#reset-the-form-owner>
     pub fn reset_form_owner(&mut self, node_id: NodeId) {
         let node = &self.nodes[node_id];
-        let Some(element) = node.element_data() else {
+        let Some(element) = node
+            .element_data()
+            .filter(|element| element.name.local != local_name!("form"))
+        else {
             return;
         };
 
@@ -105,6 +108,7 @@ impl BaseDocument {
             .collect();
         let mut changed = false;
         for id in controls {
+            self.reset_form_control_status(id);
             let Some(node) = self.get_node(id).filter(|node| node.flags.is_in_document()) else {
                 continue;
             };

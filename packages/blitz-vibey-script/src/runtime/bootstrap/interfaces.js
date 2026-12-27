@@ -114,6 +114,41 @@
             },
         });
 
+        // Constraint validation
+        const checkValidity = (el, onInvalid) => {
+            const controls = el.localName === "form"
+                ? [...el.querySelectorAll("input, select, textarea, button")]
+                : [el];
+            let valid = true;
+            for (const control of controls) {
+                if (!control.willValidate || control.validity.valid) continue;
+                valid = false;
+                const event = new Event("invalid", { cancelable: true });
+                if (control.dispatchEvent(event)) onInvalid?.(control);
+            }
+            return valid;
+        };
+        elementProto.checkValidity = function () {
+            return checkValidity(this);
+        };
+        elementProto.reportValidity = function () {
+            let first = null;
+            const valid = checkValidity(this, (control) => { first ??= control; });
+            first?.focus();
+            return valid;
+        };
+        for (const [property, attribute] of [["required", "required"], ["readOnly", "readonly"]]) {
+            Object.defineProperty(elementProto, property, {
+                configurable: true,
+                get() {
+                    return this.hasAttribute(attribute);
+                },
+                set(value) {
+                    this.toggleAttribute(attribute, Boolean(value));
+                },
+            });
+        }
+
         // `dataset` (DOMStringMap), backed by `data-*` attributes
         Object.defineProperty(elementProto, "dataset", {
             configurable: true,

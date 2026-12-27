@@ -324,6 +324,7 @@ impl DocumentMutator<'_> {
             self.doc.snapshot_node(node_id, &name.local);
 
             self.restyle_for_attribute_change(node_id, &name.local);
+            self.doc.mark_form_state_dirty(node_id);
         }
 
         if name.expanded() == nsname!("id") && node_is_in_document {
@@ -511,6 +512,7 @@ impl DocumentMutator<'_> {
             self.doc.snapshot_node(node_id, &name.local);
 
             self.restyle_for_attribute_change(node_id, &name.local);
+            self.doc.mark_form_state_dirty(node_id);
         }
 
         if name.expanded() == nsname!("id") && node_is_in_document {
@@ -1257,8 +1259,10 @@ impl<'doc> DocumentMutator<'doc> {
         for id in self.form_nodes.drain() {
             if self.doc.get_node(id).is_some() {
                 self.doc.reset_form_owner(id);
+                self.doc.form_control_changed(id);
             }
         }
+        self.doc.flush_form_states();
 
         #[cfg(feature = "autofocus")]
         if let Some(node_id) = self.node_to_autofocus.take() {
@@ -1336,6 +1340,9 @@ impl<'doc> DocumentMutator<'doc> {
             let tag = element.name.local.as_ref();
             match tag {
                 "title" => self.title_node = Some(node_id),
+                "form" => {
+                    self.form_nodes.insert(node_id);
+                }
                 "style" => {
                     self.style_nodes.insert(node_id);
                 }
@@ -1406,6 +1413,8 @@ impl<'doc> DocumentMutator<'doc> {
             // the usual teardown steps (unhover/unactive the surviving
             // ancestor chain, IME disable on blur of a focused input).
             doc.clear_interaction_state_for_removed_node(node_id);
+
+            doc.form_control_changed(node_id);
 
             let node = &mut doc.nodes[node_id];
 

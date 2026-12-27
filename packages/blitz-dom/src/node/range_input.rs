@@ -20,7 +20,7 @@ struct RangeLimits {
 }
 
 /// Parse a [valid floating-point number](https://html.spec.whatwg.org/#valid-floating-point-number).
-fn parse_number(value: &str) -> Option<f64> {
+pub(crate) fn parse_number(value: &str) -> Option<f64> {
     // Rust also accepts "inf", "nan" and a leading "+".
     let is_valid = value
         .bytes()

@@ -3,8 +3,10 @@
 use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, write_attr};
 use crate::dom::js_str;
 use crate::dom::{dom_ctx, this_node_id, to_rust_string};
-use blitz_dom::NodeId;
-use boa_engine::{Context, JsResult, JsValue};
+use blitz_dom::{FocusOptions, FocusSource, NodeId};
+use boa_engine::object::ObjectInitializer;
+use boa_engine::property::Attribute;
+use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
 
 pub(super) fn get_placeholder(
     this: &JsValue,
@@ -301,12 +303,129 @@ pub(super) fn set_selection_range(
     Ok(JsValue::undefined())
 }
 
-// === Focus ===
+// === Constraint validation ===
 
-pub(super) fn focus(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+pub(super) fn get_validity(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    ctx.doc.borrow_mut().set_focus_to(node_id);
+    let validity = ctx.doc.borrow().validity(node_id).unwrap_or_default();
+    let mut object = ObjectInitializer::new(context);
+    for (name, value) in [
+        ("valueMissing", validity.value_missing),
+        ("typeMismatch", validity.type_mismatch),
+        ("patternMismatch", validity.pattern_mismatch),
+        ("tooLong", validity.too_long),
+        ("tooShort", validity.too_short),
+        ("rangeUnderflow", validity.range_underflow),
+        ("rangeOverflow", validity.range_overflow),
+        ("stepMismatch", validity.step_mismatch),
+        ("badInput", validity.bad_input),
+        ("customError", validity.custom_error),
+        ("valid", validity.is_valid()),
+    ] {
+        object.property(JsString::from(name), value, Attribute::all());
+    }
+    Ok(object.build().into())
+}
+
+pub(super) fn get_will_validate(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let will_validate = ctx.doc.borrow().validity(node_id).is_some();
+    Ok(will_validate.into())
+}
+
+pub(super) fn get_validation_message(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let doc = ctx.doc.borrow();
+    let Some(validity) = doc.validity(node_id) else {
+        return Ok(js_str(""));
+    };
+    let message = match doc.custom_validity(node_id) {
+        Some(message) => message,
+        None if validity.is_valid() => "",
+        None if validity.value_missing => "Please fill out this field.",
+        None if validity.bad_input => "Please enter a number.",
+        None if validity.type_mismatch => "Please enter a valid value of this type.",
+        None if validity.pattern_mismatch => "Please match the requested format.",
+        None if validity.too_long => "Please shorten this text.",
+        None if validity.too_short => "Please lengthen this text.",
+        None if validity.range_underflow => "Please select a higher value.",
+        None if validity.range_overflow => "Please select a lower value.",
+        None => "Please select a valid value.",
+    };
+    Ok(js_str(message))
+}
+
+pub(super) fn set_custom_validity(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let message = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    ctx.doc.borrow_mut().set_custom_validity(node_id, message);
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn get_indeterminate(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let doc = ctx.doc.borrow();
+    let element = doc.get_node(node_id).and_then(|node| node.element_data());
+    Ok(element
+        .is_some_and(|element| element.checkbox_indeterminate())
+        .into())
+}
+
+pub(super) fn set_indeterminate(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let value = args.first().is_some_and(JsValue::to_boolean);
+    ctx.doc
+        .borrow_mut()
+        .set_checkbox_indeterminate(node_id, value);
+    Ok(JsValue::undefined())
+}
+
+// === Focus ===
+
+pub(super) fn focus(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let mut options = FocusOptions::default();
+    if let Some(object) = args.first().and_then(JsValue::as_object) {
+        options.prevent_scroll = object
+            .get(js_string!("preventScroll"), context)?
+            .to_boolean();
+        let focus_visible = object.get(js_string!("focusVisible"), context)?;
+        options.focus_visible = (!focus_visible.is_undefined()).then(|| focus_visible.to_boolean());
+    }
+    ctx.doc
+        .borrow_mut()
+        .set_focus_to_with_options(node_id, FocusSource::Script, options);
     Ok(JsValue::undefined())
 }
 

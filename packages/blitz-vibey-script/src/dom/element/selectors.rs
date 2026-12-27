@@ -25,7 +25,11 @@ pub(super) fn query_selector(
     let node_id = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    let result = ctx.doc.borrow().query_selector_in(node_id, &selector);
+    let result = ctx
+        .doc
+        .borrow_mut()
+        .up_to_date_form_states()
+        .query_selector_in(node_id, &selector);
     let result = match result {
         Ok(result) => result,
         Err(_) => return Err(invalid_selector_error(context, &selector)),
@@ -42,7 +46,11 @@ pub(super) fn query_selector_all(
     let node_id = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    let matches = ctx.doc.borrow().query_selector_all_in(node_id, &selector);
+    let matches = ctx
+        .doc
+        .borrow_mut()
+        .up_to_date_form_states()
+        .query_selector_all_in(node_id, &selector);
     let matches = match matches {
         Ok(matches) => matches,
         Err(_) => return Err(invalid_selector_error(context, &selector)),
@@ -63,7 +71,12 @@ pub(super) fn matches(
     let node_id = this_node_id(this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
 
-    match ctx.doc.borrow().matches_selector(node_id, &selector) {
+    match ctx
+        .doc
+        .borrow_mut()
+        .up_to_date_form_states()
+        .matches_selector(node_id, &selector)
+    {
         Ok(matches) => Ok(JsValue::from(matches)),
         Err(_) => Err(invalid_selector_error(context, &selector)),
     }

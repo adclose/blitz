@@ -8,6 +8,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::time::Timestamp;
 use style::properties::generated::longhands::position::computed_value::T as Position;
 use style::values::computed::Overflow;
+use style_dom::ElementState;
 use stylo_taffy::CopyStyleGetters;
 
 use crate::events::{DragMode, WheelGesture};
@@ -978,12 +979,36 @@ impl BaseDocument {
         decoded.eq_ignore_ascii_case("top").then_some(None)
     }
 
+    /// Set the element that matches `:target`.
+    fn set_fragment_target(&mut self, target: Option<NodeId>) {
+        let previous = std::mem::replace(&mut self.fragment_target, target);
+        if previous == target {
+            return;
+        }
+        for (node_id, is_target) in [(previous, false), (target, true)] {
+            let Some(node_id) = node_id.filter(|&id| self.get_node(id).is_some()) else {
+                continue;
+            };
+            self.snapshot_node_and(node_id, ElementState::URLTARGET, |node| {
+                if let Some(element) = node.element_data_mut() {
+                    element
+                        .element_state
+                        .set(ElementState::URLTARGET, is_target);
+                }
+                node.mark_ancestors_dirty();
+            });
+        }
+        self.shell_provider.request_redraw();
+    }
+
     fn scroll_to_fragment_with_behavior(
         &mut self,
         fragment: &str,
         behavior: ScrollBehavior,
     ) -> bool {
-        match self.resolve_fragment_scroll_target(fragment) {
+        let target = self.resolve_fragment_scroll_target(fragment);
+        self.set_fragment_target(target.flatten());
+        match target {
             Some(Some(node_id)) => {
                 self.scroll_into_view(
                     node_id,

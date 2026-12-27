@@ -1502,6 +1502,34 @@ fn range_input_value() {
 }
 
 #[test]
+fn constraint_validation() {
+    let doc = doc_from_html(
+        r#"
+        <html><body>
+            <form id="form"><input id="field" required></form>
+            <div id="out"></div>
+            <script>
+                const form = document.getElementById("form");
+                const field = document.getElementById("field");
+                let events = 0;
+                field.addEventListener("invalid", () => events++);
+                const out = [field.validity.valueMissing, form.checkValidity(), field.matches(":invalid")];
+                field.value = "a";
+                out.push(form.checkValidity(), field.matches(":invalid"));
+                field.setCustomValidity("No.");
+                out.push(field.checkValidity(), field.validationMessage, events);
+                document.getElementById("out").textContent = out.join("|");
+            </script>
+        </body></html>
+        "#,
+    );
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        "true|false|true|true|false|false|No.|2"
+    );
+}
+
+#[test]
 fn scripts_dispatch_events() {
     let doc = doc_from_html(
         r#"

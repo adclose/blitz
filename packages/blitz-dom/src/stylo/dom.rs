@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use crate::layout::damage::compute_layout_damage;
 use crate::node::Node;
 use crate::node::NodeData;
-use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name};
+use markup5ever::{LocalName, LocalNameStaticSet, Namespace, NamespaceStaticSet, local_name, ns};
 use selectors::bloom::BLOOM_HASH_MASK;
 use selectors::{
     OpaqueElement,
@@ -22,6 +22,7 @@ use style::data::{ElementDataMut, ElementDataRef};
 use style::properties::ComputedValues;
 use style::selector_parser::PseudoElement;
 use style::selector_parser::RestyleDamage;
+use style::servo::selector_parser::extended_filtering;
 use style::stylesheets::scope_rule::ImplicitScopeRoot;
 use style::values::AtomString;
 use style::{
@@ -282,9 +283,12 @@ impl selectors::Element for BlitzNode<'_> {
                 .element_state()
                 .intersects(ElementState::VISITED_OR_UNVISITED),
             NonTSPseudoClass::Checked => self.element_state().contains(ElementState::CHECKED),
-            NonTSPseudoClass::Valid => false,
-            NonTSPseudoClass::Invalid => false,
-            NonTSPseudoClass::Defined => false,
+            NonTSPseudoClass::Valid => self.element_state().contains(ElementState::VALID),
+            NonTSPseudoClass::Invalid => self.element_state().contains(ElementState::INVALID),
+            // Custom elements, whose names have a dash, can't be defined yet.
+            NonTSPseudoClass::Defined => self.element_data().is_some_and(|element| {
+                element.name.ns != ns!(html) || !element.name.local.contains('-')
+            }),
             NonTSPseudoClass::Disabled => self.element_state().contains(ElementState::DISABLED),
             NonTSPseudoClass::Enabled => self.element_state().contains(ElementState::ENABLED),
             NonTSPseudoClass::Focus => self.element_state().contains(ElementState::FOCUS),
@@ -299,32 +303,45 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Indeterminate => self
                 .element_data()
                 .is_some_and(|el| el.checkbox_indeterminate()),
-            NonTSPseudoClass::Lang(_) => false,
+            NonTSPseudoClass::Lang(ref range) => {
+                let mut node = Some(self.0);
+                while let Some(current) = node {
+                    if let Some(lang) = current.attr(local_name!("lang")) {
+                        return extended_filtering(lang, range);
+                    }
+                    node = current.parent.map(|parent| current.with(parent));
+                }
+                false
+            }
             NonTSPseudoClass::CustomState(_) => false,
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
-            NonTSPseudoClass::PlaceholderShown => false,
+            NonTSPseudoClass::PlaceholderShown => self
+                .element_state()
+                .contains(ElementState::PLACEHOLDER_SHOWN),
             NonTSPseudoClass::ReadWrite => self.element_state().contains(ElementState::READWRITE),
             NonTSPseudoClass::ReadOnly => self.element_state().contains(ElementState::READONLY),
             NonTSPseudoClass::MozTableBorderNonzero => self
                 .element_data()
                 .and_then(super::presentational_hints::table_border_width)
                 .is_some_and(|width| width != 0),
-            NonTSPseudoClass::Target => false,
+            NonTSPseudoClass::Target => self.element_state().contains(ElementState::URLTARGET),
             NonTSPseudoClass::Visited => false,
             NonTSPseudoClass::Autofill => false,
             NonTSPseudoClass::Default => false,
 
-            NonTSPseudoClass::InRange => false,
+            NonTSPseudoClass::InRange => self.element_state().contains(ElementState::INRANGE),
             NonTSPseudoClass::Modal => false,
             NonTSPseudoClass::MozTopmostModal => false,
             NonTSPseudoClass::MozInert => self.element_state().contains(ElementState::INERT),
             NonTSPseudoClass::Open => self.element_state().contains(ElementState::OPEN),
             NonTSPseudoClass::Optional => self.element_state().contains(ElementState::OPTIONAL_),
-            NonTSPseudoClass::OutOfRange => false,
+            NonTSPseudoClass::OutOfRange => self.element_state().contains(ElementState::OUTOFRANGE),
             NonTSPseudoClass::PopoverOpen => false,
             NonTSPseudoClass::Required => self.element_state().contains(ElementState::REQUIRED),
-            NonTSPseudoClass::UserInvalid => false,
-            NonTSPseudoClass::UserValid => false,
+            NonTSPseudoClass::UserInvalid => {
+                self.element_state().contains(ElementState::USER_INVALID)
+            }
+            NonTSPseudoClass::UserValid => self.element_state().contains(ElementState::USER_VALID),
             NonTSPseudoClass::MozMeterOptimum => false,
             NonTSPseudoClass::MozMeterSubOptimum => false,
             NonTSPseudoClass::MozMeterSubSubOptimum => false,

@@ -87,6 +87,7 @@ impl BaseDocument {
             return;
         }
 
+        self.flush_form_states();
         self.resolve_scroll_animation();
         self.wheel_gesture.resolve_end(self.frame_time);
 

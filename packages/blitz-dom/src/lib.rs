@@ -70,6 +70,8 @@ pub mod traversal;
 mod tree;
 
 mod url;
+mod validity;
+pub use validity::ValidityState;
 
 pub use cssom::{CssRuleInfo, CssomError};
 pub use resolved_style::{

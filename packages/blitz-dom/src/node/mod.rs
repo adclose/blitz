@@ -28,6 +28,7 @@ pub use element::{
 };
 pub use node::*;
 pub use parley_web::Affinity;
+pub(crate) use range_input::parse_number;
 pub use scrollbar::{ScrollbarColor, ScrollbarRef, ScrollbarWidth};
 pub use stylo_data::ComputedStyleRef;
 #[cfg(feature = "svg")]
