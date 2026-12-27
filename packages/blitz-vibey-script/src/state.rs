@@ -2,7 +2,7 @@
 //! JavaScript side (native functions registered with the Boa `Context`).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use blitz_dom::{BaseDocument, NodeId};
@@ -140,6 +140,9 @@ pub(crate) struct RuntimeState {
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
     /// The requests that `fetch()` has made over the network
     pub network_requests: NetworkRequests,
+    /// `<script>` elements that have run (or been claimed to run): the HTML spec's "already started" flag. A
+    /// script inserted into the document by JS runs once, when it is first connected.
+    pub started_scripts: HashSet<NodeId>,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between
