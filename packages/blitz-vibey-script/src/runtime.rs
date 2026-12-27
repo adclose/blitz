@@ -23,6 +23,7 @@ mod css;
 mod events;
 pub(crate) use events::dispatch_event;
 mod fetch;
+pub(crate) use fetch::NetworkRequests;
 mod modules;
 mod timers;
 pub(crate) use timers::FRAME_INTERVAL;
@@ -88,7 +89,7 @@ impl ScriptRuntime {
             .expect("failed to register console");
 
         // Register boa_runtime's web-API extensions: atob/btoa, TextEncoder/
-        // TextDecoder, structuredClone, queueMicrotask and URL.
+        // TextDecoder, structuredClone, queueMicrotask, URL and WebAssembly.
         //
         // Deliberately NOT registered:
         // - TimeoutExtension: blitz-vibey-script has its own setTimeout/setInterval/
@@ -103,6 +104,7 @@ impl ScriptRuntime {
                 boa_runtime::extensions::StructuredCloneExtension,
                 boa_runtime::extensions::MicrotaskExtension,
                 boa_runtime::extensions::UrlExtension,
+                boa_runtime::extensions::WebAssemblyExtension,
             ),
             None,
             &mut context,

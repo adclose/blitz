@@ -1,6 +1,6 @@
-    // `fetch()`: a minimal Fetch API on top of the synchronous `__blitz_fetch_sync`
-    // native (which goes through the document's ScriptFetcher). Bodies are
-    // text-only; `Headers` is a simple case-insensitive map.
+    // `fetch()`: a minimal Fetch API on top of the `__blitz_fetch` native (which goes
+    // through the document's ScriptFetcher and network provider). `Headers` is a simple
+    // case-insensitive map.
     if (typeof globalThis.fetch !== "function") {
         class Headers {
             #map = new Map();
@@ -29,11 +29,21 @@
             [Symbol.iterator]() { return this.entries(); }
         }
 
+        // The bytes of a body, which nothing else refers to
+        const bytesOf = (body) => {
+            if (body === null || body === undefined) return new Uint8Array();
+            if (body instanceof ArrayBuffer) return new Uint8Array(body.slice(0));
+            if (ArrayBuffer.isView(body)) {
+                return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+            }
+            return new TextEncoder().encode(String(body));
+        };
+
         class Response {
             #body;
             #bodyUsed = false;
             constructor(body = null, init = {}) {
-                this.#body = body === null || body === undefined ? "" : String(body);
+                this.#body = bytesOf(body);
                 const status = init.status === undefined ? 200 : Number(init.status);
                 if (!Number.isInteger(status) || status < 200 || status > 599) {
                     throw new RangeError("The status provided (" + status + ") is outside the range [200, 599].");
@@ -56,9 +66,10 @@
                 this.#bodyUsed = true;
                 return Promise.resolve(this.#body);
             }
-            text() { return this.#consume(); }
-            json() { return this.#consume().then((text) => JSON.parse(text)); }
-            arrayBuffer() { return this.#consume().then((text) => new TextEncoder().encode(text).buffer); }
+            text() { return this.#consume().then((bytes) => new TextDecoder().decode(bytes)); }
+            json() { return this.text().then((text) => JSON.parse(text)); }
+            arrayBuffer() { return this.#consume().then((bytes) => bytes.buffer); }
+            bytes() { return this.#consume(); }
             clone() {
                 if (this.#bodyUsed) throw new TypeError("Response body is already used");
                 return new Response(this.#body, {
@@ -83,13 +94,20 @@
                     reject(new TypeError("fetch: only GET and HEAD requests are supported"));
                     return;
                 }
-                try {
-                    const [status, resolvedUrl, text] = __blitz_fetch_sync(url);
-                    resolve(new Response(method === "HEAD" ? "" : text, {
+                const complete = ([status, resolvedUrl, body]) => {
+                    resolve(new Response(method === "HEAD" ? null : body, {
                         status,
                         statusText: status === 200 ? "OK" : status === 404 ? "Not Found" : "",
                         url: resolvedUrl,
                     }));
+                };
+                try {
+                    const response = __blitz_fetch(url, (response, error) => {
+                        if (response) complete(response);
+                        else reject(error);
+                    });
+                    // Otherwise it is on its way.
+                    if (response) complete(response);
                 } catch (e) {
                     reject(e);
                 }

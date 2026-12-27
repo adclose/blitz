@@ -986,6 +986,101 @@ fn fetch_via_script_fetcher() {
     );
 }
 
+/// Requests to a server that tests answer themselves
+#[derive(Default)]
+struct TestServer(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
+
+impl blitz_traits::net::NetProvider for TestServer {
+    fn fetch(
+        &self,
+        _doc_id: usize,
+        request: blitz_traits::net::Request,
+        handler: Box<dyn blitz_traits::net::NetHandler>,
+    ) {
+        let mut requests = self.0.lock().unwrap();
+        requests.push((request.url.to_string(), handler));
+    }
+}
+
+#[test]
+fn fetch_over_the_network() {
+    let server = std::sync::Arc::new(TestServer::default());
+    let mut doc = ScriptDocument::from_html(
+        r#"
+        <html><body>
+            <div id="out"></div>
+            <script>
+                const log = (text) => { document.getElementById("out").textContent += text + ";"; };
+                const get = (url) => fetch(url)
+                    .then(async (r) => log(r.status + " " + new Uint8Array(await r.arrayBuffer()).join()))
+                    .catch((e) => log(e.name));
+                get("binary");
+                get("missing");
+                get("offline");
+                get("redirected");
+                get("http://other.test/");
+            </script>
+        </body></html>
+        "#,
+        DocumentConfig {
+            base_url: Some("http://example.test/dir/page.html".to_string()),
+            net_provider: Some(server.clone()),
+            ..Default::default()
+        },
+    );
+    doc.execute_scripts();
+    assert_eq!(text_of_selector(&doc, "#out"), "TypeError;");
+
+    let requests = std::mem::take(&mut *server.0.lock().unwrap());
+    let urls: Vec<&str> = requests.iter().map(|(url, _)| url.as_str()).collect();
+    let expected = ["binary", "missing", "offline", "redirected"]
+        .map(|name| format!("http://example.test/dir/{name}"));
+    assert_eq!(urls, expected);
+    for (url, handler) in requests {
+        match url.rsplit('/').next().unwrap() {
+            "binary" => handler.bytes(url, vec![0, 255, 128, 10].into()),
+            "missing" => handler.http_error(url, 404, "missing".to_string()),
+            "offline" => handler.error(url, "offline".to_string()),
+            _ => handler.bytes("http://other.test/secret".to_string(), vec![1].into()),
+        }
+    }
+    assert!(doc.poll(None));
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        "TypeError;TypeError;TypeError;200 0,255,128,10;404 ;"
+    );
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+}
+
+#[test]
+fn web_assembly() {
+    let mut doc = ScriptDocument::from_html(
+        r#"
+        <html><body>
+            <div id="out"></div>
+            <script>
+                // (module (import "env" "log" (func $log (param i32)))
+                //   (func (export "add") (param i32 i32) (result i32)
+                //     local.get 0 local.get 1 i32.add
+                //     i32.const 7 call $log))
+                const url = "data:application/wasm;base64,"
+                    + "AGFzbQEAAAABCwJgAX8AYAJ/fwF/AgsBA2VudgNsb2cAAAMCAQEHBwEDYWRkAAEKDQELACAAIAFqQQcQAAs=";
+                const out = document.getElementById("out");
+                const env = { log: (value) => { out.textContent += "log " + value + ";"; } };
+                WebAssembly.instantiateStreaming(fetch(url), { env }).then(({ instance }) => {
+                    const sum = instance.exports.add(2, 3);
+                    out.textContent += sum;
+                });
+            </script>
+        </body></html>
+        "#,
+        DocumentConfig::default(),
+    );
+    doc.execute_scripts();
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(text_of_selector(&doc, "#out"), "log 7;5");
+}
+
 #[test]
 fn uncaught_errors_fire_window_error_event() {
     let mut doc = doc_from_html(

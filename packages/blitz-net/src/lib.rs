@@ -310,7 +310,13 @@ impl NetProvider for Provider {
                 Err(e) => {
                     #[cfg(feature = "tracing")]
                     tracing::error!(url = url.as_str(), error = ?e, "Error fetching");
-                    handler.error(url, e.to_string());
+                    let message = e.to_string();
+                    match e {
+                        ProviderError::HttpStatus { status, url } => {
+                            handler.http_error(url, status.as_u16(), message);
+                        }
+                        _ => handler.error(url, message),
+                    }
                 }
             };
             waker.wake(doc_id);

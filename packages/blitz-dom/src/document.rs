@@ -821,9 +821,11 @@ impl BaseDocument {
         self.id
     }
 
-    /// Wrapper around [`crate::net::stamped_request`]. Use the free function
-    /// when `&self` would conflict with a held `&mut` borrow on a field.
-    pub(crate) fn build_request(&self, url: url::Url) -> Request {
+    /// A request that is aborted along with the document.
+    ///
+    /// Within this crate, use `crate::net::stamped_request` when `&self` would conflict with a
+    /// held `&mut` borrow on a field.
+    pub fn build_request(&self, url: url::Url) -> Request {
         crate::net::stamped_request(url, self.abort_signal.as_ref())
     }
 

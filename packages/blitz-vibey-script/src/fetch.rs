@@ -35,6 +35,11 @@ impl std::error::Error for FetchError {}
 /// scripts to execute in document order, blocking parsing.
 pub trait ScriptFetcher: 'static {
     fn fetch(&self, url: &Url) -> Result<String, FetchError>;
+
+    /// Like [`fetch`](Self::fetch), for data that may not be text
+    fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
+        self.fetch(url).map(String::into_bytes)
+    }
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,
@@ -45,17 +50,33 @@ pub fn document_may_load(document_url: Option<&Url>, url: &Url) -> bool {
         || document_url.is_some_and(|document_url| document_url.scheme() == "file")
 }
 
+/// Whether a script of the document at `document_url` may read `url`. As there is no support
+/// for CORS, this excludes everything that is on another origin.
+pub(crate) fn document_may_read(document_url: Option<&Url>, url: &Url) -> bool {
+    match url.scheme() {
+        "http" | "https" => {
+            document_url.is_some_and(|document_url| document_url.origin() == url.origin())
+        }
+        _ => document_may_load(document_url, url),
+    }
+}
+
 /// The default [`ScriptFetcher`]: supports `file:` and `data:` URLs.
 pub struct DefaultScriptFetcher;
 
 impl ScriptFetcher for DefaultScriptFetcher {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
+        String::from_utf8(self.fetch_bytes(url)?)
+            .map_err(|err| FetchError::InvalidData(format!("{err:?}")))
+    }
+
+    fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
         match url.scheme() {
             "file" => {
                 let path = url
                     .to_file_path()
                     .map_err(|_| FetchError::InvalidData(format!("invalid file URL: {url}")))?;
-                std::fs::read_to_string(path).map_err(FetchError::Io)
+                std::fs::read(path).map_err(FetchError::Io)
             }
             "data" => {
                 let data_url = data_url::DataUrl::process(url.as_str())
@@ -63,7 +84,7 @@ impl ScriptFetcher for DefaultScriptFetcher {
                 let (bytes, _) = data_url
                     .decode_to_vec()
                     .map_err(|err| FetchError::InvalidData(format!("{err:?}")))?;
-                String::from_utf8(bytes).map_err(|err| FetchError::InvalidData(format!("{err:?}")))
+                Ok(bytes)
             }
             scheme => Err(FetchError::UnsupportedScheme(scheme.to_string())),
         }

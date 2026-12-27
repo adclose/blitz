@@ -15,7 +15,7 @@ use web_time::Instant;
 
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
-use crate::runtime::{FRAME_INTERVAL, ScriptRuntime};
+use crate::runtime::{FRAME_INTERVAL, NetworkRequests, ScriptRuntime};
 
 /// A `<script>` element found in the document
 struct PendingScript {
@@ -107,13 +107,16 @@ impl ScriptDocument {
             Rc::new(RefCell::new(Box::new(DefaultScriptFetcher)));
         let runtime = ScriptRuntime::new(Rc::clone(&inner), base_url.as_ref(), Rc::clone(&fetcher));
 
+        let waker = Arc::new(Mutex::new(None));
+        runtime.ctx.state.borrow_mut().network_requests = NetworkRequests::new(Arc::clone(&waker));
+
         Self {
             inner,
             runtime,
             base_url,
             fetcher,
             scripts_executed: false,
-            waker: Arc::new(Mutex::new(None)),
+            waker,
             timer_thread: None,
             timer_thread_enabled: true,
         }
@@ -516,6 +519,10 @@ impl Document for ScriptDocument {
 
         ran |= self.flush_pending_dom_events();
         if self.runtime.run_due_timers() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.deliver_responses() {
             ran = true;
             ran |= self.flush_pending_dom_events();
         }

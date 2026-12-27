@@ -36,6 +36,12 @@ pub trait NetHandler: Send + Sync + 'static {
 
     /// Called when fetching fails, including HTTP error statuses and cancellation.
     fn error(self: Box<Self>, _url: String, _error: String) {}
+
+    /// Called instead of [`error`](Self::error), which this does by default, when the server
+    /// responded with an HTTP error status.
+    fn http_error(self: Box<Self>, url: String, _status: u16, error: String) {
+        self.error(url, error);
+    }
 }
 
 /// A callback which gets called every time a network request completes

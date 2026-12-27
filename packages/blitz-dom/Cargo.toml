@@ -48,7 +48,7 @@ log-phase-times = ["debug_timer/enable"]
 devtools = []
 
 [dependencies]
-regress = { version = "0.12", optional = true }
+regress = { workspace = true, optional = true }
 # Blitz dependencies
 blitz-traits = { workspace = true }
 stylo_taffy = { workspace = true, features = ["default"] }

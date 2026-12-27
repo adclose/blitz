@@ -272,4 +272,11 @@ impl blitz_vibey_script::ScriptFetcher for PrefetchedScriptFetcher {
         }
         blitz_vibey_script::DefaultScriptFetcher.fetch(url)
     }
+
+    fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, blitz_vibey_script::FetchError> {
+        if let Some(source) = self.scripts.get(url) {
+            return Ok(source.clone().into_bytes());
+        }
+        blitz_vibey_script::DefaultScriptFetcher.fetch_bytes(url)
+    }
 }

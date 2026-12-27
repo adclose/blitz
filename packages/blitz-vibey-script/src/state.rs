@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::clock::ScriptClock;
 use crate::fetch::ScriptFetcher;
+use crate::runtime::NetworkRequests;
 use crate::timers::TimerQueue;
 
 /// Prototype objects for the DOM wrapper classes
@@ -137,6 +138,8 @@ pub(crate) struct RuntimeState {
     pub base_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
+    /// The requests that `fetch()` has made over the network
+    pub network_requests: NetworkRequests,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between
