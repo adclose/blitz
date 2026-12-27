@@ -4,21 +4,24 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
-use blitz_traits::net::{Bytes, NetHandler};
+use blitz_traits::net::http::{HeaderName, HeaderValue, header};
+use blitz_traits::net::{
+    Body, CredentialsMode, HeaderMap, Method, RedirectMode, RequestMode, ResponseKind,
+    ScriptRequest, ScriptResponse,
+};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::{AlignedVec, JsArray, JsArrayBuffer};
-use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue};
+use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsString, JsValue};
 use url::Url;
 
 use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
-use crate::fetch::{FetchError, document_may_read};
+use crate::fetch::{FetchError, document_may_load};
 
 /// What a request over the network has resulted in
 struct Completed {
     id: u64,
-    url: String,
-    result: Result<(u16, Bytes), String>,
+    result: Result<ScriptResponse, String>,
 }
 
 /// What requests share with the threads that they complete on
@@ -50,62 +53,186 @@ impl NetworkRequests {
     }
 }
 
-struct FetchHandler {
-    id: u64,
-    shared: Arc<Shared>,
-}
-
-impl FetchHandler {
-    fn complete(&self, url: String, result: Result<(u16, Bytes), String>) {
-        let id = self.id;
-        let completed = Completed { id, url, result };
-        self.shared.completed.lock().unwrap().push(completed);
-        if let Some(waker) = self.shared.waker.lock().unwrap().as_ref() {
+impl Shared {
+    fn complete(&self, id: u64, result: Result<ScriptResponse, String>) {
+        let completed = Completed { id, result };
+        self.completed.lock().unwrap().push(completed);
+        if let Some(waker) = self.waker.lock().unwrap().as_ref() {
             waker.wake_by_ref();
         }
     }
 }
 
-impl NetHandler for FetchHandler {
-    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        self.complete(resolved_url, Ok((200, bytes)));
-    }
+/// `[status, url, body, type, redirected, [name, value, …]]`, as `bootstrap/fetch.js` expects it
+fn to_js(response: &ScriptResponse, context: &mut Context) -> JsResult<JsValue> {
+    let kind = match response.kind {
+        ResponseKind::Basic => "basic",
+        ResponseKind::Cors => "cors",
+        ResponseKind::Opaque => "opaque",
+        ResponseKind::OpaqueRedirect => "opaqueredirect",
+    };
+    let headers: Vec<JsValue> = response
+        .headers
+        .iter()
+        .flat_map(|(name, value)| [name.as_str().into(), value.as_bytes().escape_latin1()])
+        .map(|text: std::borrow::Cow<'_, str>| JsString::from(&*text).into())
+        .collect();
+    let body = AlignedVec::from_slice(0, &response.body);
+    let parts = [
+        response.status.into(),
+        JsString::from(response.url.as_str()).into(),
+        JsArrayBuffer::from_byte_block(body, context)?.into(),
+        JsString::from(kind).into(),
+        response.redirected.into(),
+        JsArray::from_iter(headers, context).into(),
+    ];
+    Ok(JsArray::from_iter(parts, context).into())
+}
 
-    fn error(self: Box<Self>, url: String, error: String) {
-        self.complete(url, Err(error));
-    }
+trait Latin1 {
+    fn escape_latin1(&self) -> std::borrow::Cow<'_, str>;
+}
 
-    fn http_error(self: Box<Self>, url: String, status: u16, _error: String) {
-        self.complete(url, Ok((status, Bytes::new())));
+impl Latin1 for [u8] {
+    /// Each byte as the character with this code, which is how scripts see headers
+    fn escape_latin1(&self) -> std::borrow::Cow<'_, str> {
+        match std::str::from_utf8(self) {
+            Ok(text) if text.is_ascii() => text.into(),
+            _ => self.iter().map(|byte| char::from(*byte)).collect(),
+        }
     }
 }
 
-/// `[status, url, body]`, as `bootstrap/fetch.js` expects it
-fn response(status: u16, url: &str, body: &[u8], context: &mut Context) -> JsResult<JsValue> {
-    let body = JsArrayBuffer::from_byte_block(AlignedVec::from_slice(0, body), context)?;
-    let parts = [status.into(), JsString::from(url).into(), body.into()];
-    Ok(JsArray::from_iter(parts, context).into())
+/// A response for something that wasn't requested over the network
+fn local_response(status: u16, url: &Url, body: Vec<u8>) -> ScriptResponse {
+    ScriptResponse {
+        kind: ResponseKind::Basic,
+        url: url.to_string(),
+        redirected: false,
+        status,
+        headers: HeaderMap::new(),
+        body: body.into(),
+    }
 }
 
 fn network_error(url: &str, error: &str) -> JsNativeError {
     JsNativeError::typ().with_message(format!("Failed to fetch {url}: {error}"))
 }
 
-/// `__blitz_fetch(url, callback)`: resolve `url` against the document base URL and
-/// fetch it via the document's [`ScriptFetcher`](crate::fetch::ScriptFetcher) if the
-/// document may read it ([`document_may_read`]). Returns `[status, url, body]`:
-/// a missing resource yields a 404 (like an HTTP server would), any other
-/// failure throws a `TypeError` (a network error, in `fetch()` terms).
+/// Whether only the browser itself may set a header
+/// <https://fetch.spec.whatwg.org/#forbidden-request-header>
+fn is_forbidden_header(name: &HeaderName, value: &[u8]) -> bool {
+    let name = name.as_str();
+    if matches!(
+        name,
+        "x-http-method" | "x-http-method-override" | "x-method-override"
+    ) {
+        return value
+            .split(|byte| *byte == b',')
+            .any(|method| is_forbidden_method(method.trim_ascii()));
+    }
+    name.starts_with("proxy-")
+        || name.starts_with("sec-")
+        || matches!(
+            name,
+            "accept-charset"
+                | "accept-encoding"
+                | "access-control-request-headers"
+                | "access-control-request-method"
+                | "access-control-request-private-network"
+                | "connection"
+                | "content-length"
+                | "cookie"
+                | "cookie2"
+                | "date"
+                | "dnt"
+                | "expect"
+                | "host"
+                | "keep-alive"
+                | "origin"
+                | "referer"
+                | "set-cookie"
+                | "te"
+                | "trailer"
+                | "transfer-encoding"
+                | "upgrade"
+                | "user-agent"
+                | "via"
+        )
+}
+
+fn is_forbidden_method(method: &[u8]) -> bool {
+    [&b"CONNECT"[..], b"TRACE", b"TRACK"]
+        .iter()
+        .any(|forbidden| method.eq_ignore_ascii_case(forbidden))
+}
+
+fn header_map(headers: &JsValue, mode: RequestMode, context: &mut Context) -> JsResult<HeaderMap> {
+    let headers = JsArray::from_object(headers.to_object(context)?)?;
+    let mut map = HeaderMap::new();
+    for index in 0..headers.length(context)? / 2 {
+        let name = headers.get(index * 2, context)?.to_string(context)?;
+        let value = headers.get(index * 2 + 1, context)?.to_string(context)?;
+        // The characters of a value are its bytes.
+        let bytes: Option<Vec<u8>> = value.iter().map(|unit| u8::try_from(unit).ok()).collect();
+        let name = HeaderName::from_bytes(name.to_std_string_lossy().as_bytes()).ok();
+        let value = bytes.and_then(|bytes| HeaderValue::from_bytes(&bytes).ok());
+        let (Some(name), Some(value)) = (name, value) else {
+            return Err(JsNativeError::typ().with_message("invalid header").into());
+        };
+        let is_simple = [
+            header::ACCEPT,
+            header::ACCEPT_LANGUAGE,
+            header::CONTENT_LANGUAGE,
+            header::CONTENT_TYPE,
+        ]
+        .contains(&name);
+        if !is_forbidden_header(&name, value.as_bytes())
+            && (is_simple || mode != RequestMode::NoCors)
+        {
+            map.append(name, value);
+        }
+    }
+    map.entry(header::ACCEPT)
+        .or_insert(HeaderValue::from_static("*/*"));
+    Ok(map)
+}
+
+/// `__blitz_fetch(url, method, headers, body, [mode, credentials, redirect, cache], callback)`:
+/// resolve `url` against the document base URL and get it from the document's
+/// [`ScriptFetcher`](crate::fetch::ScriptFetcher), or else request it over the network.
 ///
-/// What that doesn't support is requested over the network. This returns `undefined`, and
-/// calls `callback` with the same array or with `undefined` and an error later.
+/// This returns a response (see [`to_js`]), or `undefined` if `callback` will be called later
+/// with a response, or with `undefined` and an error. Errors are network errors in `fetch()`
+/// terms, but a missing file yields a 404 like it would from an HTTP server.
 pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let input = args
-        .first()
-        .unwrap_or(&JsValue::undefined())
-        .to_string(context)?
-        .to_std_string_lossy();
+    let mut text = |value: &JsValue| -> JsResult<String> {
+        Ok(value.to_string(context)?.to_std_string_lossy())
+    };
+    let input = text(args.get_or_undefined(0))?;
+    let method = text(args.get_or_undefined(1))?;
+    let options = args.get_or_undefined(4).to_object(context)?;
+    let mut option = |index: u32| -> JsResult<String> {
+        let value = options.get(index, context)?;
+        Ok(value.to_string(context)?.to_std_string_lossy())
+    };
+    let mode = match option(0)?.as_str() {
+        "no-cors" => RequestMode::NoCors,
+        "same-origin" => RequestMode::SameOrigin,
+        _ => RequestMode::Cors,
+    };
+    let credentials = match option(1)?.as_str() {
+        "omit" => CredentialsMode::Omit,
+        "include" => CredentialsMode::Include,
+        _ => CredentialsMode::SameOrigin,
+    };
+    let redirect = match option(2)?.as_str() {
+        "error" => RedirectMode::Error,
+        "manual" => RedirectMode::Manual,
+        _ => RedirectMode::Follow,
+    };
+    let may_use_cache = !matches!(option(3)?.as_str(), "no-store" | "reload" | "no-cache");
 
     let (base_url, fetcher) = {
         let state = ctx.state.borrow();
@@ -116,41 +243,75 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         None => Url::parse(&input),
     }
     .map_err(|_| JsNativeError::typ().with_message(format!("Failed to parse URL from {input}")))?;
-    let fetcher =
-        fetcher.ok_or_else(|| JsNativeError::typ().with_message("fetch is unavailable"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(JsNativeError::typ()
+            .with_message("the URL has credentials")
+            .into());
+    }
 
-    let result = if document_may_read(base_url.as_ref(), &url) {
-        fetcher.borrow().fetch_bytes(&url)
+    let is_http = matches!(url.scheme(), "http" | "https");
+    let may_use_fetcher = if is_http {
+        let origin = base_url.as_ref().map(Url::origin);
+        matches!(method.as_str(), "GET" | "HEAD") && origin == Some(url.origin())
     } else {
-        Err(FetchError::Forbidden(url.clone()))
+        document_may_load(base_url.as_ref(), &url)
+    };
+    let result = match fetcher {
+        Some(fetcher) if may_use_fetcher => fetcher.borrow().fetch_bytes(&url),
+        _ if is_http => Err(FetchError::UnsupportedScheme(url.scheme().to_string())),
+        _ => Err(FetchError::Forbidden(url.clone())),
     };
     match result {
-        Ok(body) => response(200, url.as_str(), &body, context),
+        Ok(body) => return to_js(&local_response(200, &url, body), context),
         Err(FetchError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            response(404, url.as_str(), &[], context)
+            return to_js(&local_response(404, &url, Vec::new()), context);
         }
         Err(FetchError::UnsupportedScheme(_))
-            if matches!(url.scheme(), "http" | "https")
-                && !ctx.doc.borrow().net_provider.is_noop() =>
-        {
-            let callback = args.get(1).and_then(JsValue::as_object);
-            let callback = callback.ok_or_else(JsNativeError::typ)?;
-            let handler = {
-                let mut state = ctx.state.borrow_mut();
-                let requests = &mut state.network_requests;
-                let id = requests.next_id;
-                requests.next_id += 1;
-                requests.callbacks.insert(id, callback);
-                let shared = Arc::clone(&requests.shared);
-                FetchHandler { id, shared }
-            };
-            let doc = ctx.doc.borrow();
-            let request = doc.build_request(url);
-            doc.net_provider.fetch(doc.id(), request, Box::new(handler));
-            Ok(JsValue::undefined())
-        }
-        Err(error) => Err(network_error(url.as_str(), &error.to_string()).into()),
+            if is_http && !ctx.doc.borrow().net_provider.is_noop() => {}
+        Err(error) => return Err(network_error(url.as_str(), &error.to_string()).into()),
     }
+
+    let method = Method::from_bytes(method.as_bytes())
+        .ok()
+        .filter(|method| !is_forbidden_method(method.as_str().as_bytes()))
+        .ok_or_else(|| JsNativeError::typ().with_message("the method isn't allowed"))?;
+    let headers = header_map(args.get_or_undefined(2), mode, context)?;
+    let body = match args.get_or_undefined(3).as_object() {
+        Some(body) => {
+            let bytes = JsArrayBuffer::from_object(body)?.to_vec();
+            Body::Bytes(bytes.unwrap_or_default().into())
+        }
+        None => Body::Empty,
+    };
+    let callback = args.get_or_undefined(5).as_object();
+    let callback = callback.ok_or_else(JsNativeError::typ)?;
+
+    let (id, shared) = {
+        let mut state = ctx.state.borrow_mut();
+        let requests = &mut state.network_requests;
+        let id = requests.next_id;
+        requests.next_id += 1;
+        requests.callbacks.insert(id, callback);
+        (id, Arc::clone(&requests.shared))
+    };
+    let doc = ctx.doc.borrow();
+    let mut request = doc.build_request(url);
+    request.method = method;
+    request.headers = headers;
+    request.body = body;
+    let request = ScriptRequest {
+        request,
+        // A document without a URL has an origin that no other has.
+        origin: base_url.map_or_else(url::Origin::new_opaque, |url| url.origin()),
+        mode,
+        credentials,
+        redirect,
+        may_use_cache,
+    };
+    let complete = Box::new(move |result| shared.complete(id, result));
+    doc.net_provider
+        .fetch_for_script(doc.id(), request, complete);
+    Ok(JsValue::undefined())
 }
 
 impl ScriptRuntime {
@@ -161,23 +322,18 @@ impl ScriptRuntime {
         if completed.is_empty() {
             return false;
         }
-        let base_url = self.ctx.state.borrow().base_url.clone();
-        for Completed { id, url, result } in completed {
+        for Completed { id, result } in completed {
             let mut state = self.ctx.state.borrow_mut();
             let callback = state.network_requests.callbacks.remove(&id);
             drop(state);
             let Some(callback) = callback else { continue };
 
-            // A redirect may have led to another origin.
-            let may_read =
-                Url::parse(&url).is_ok_and(|url| document_may_read(base_url.as_ref(), &url));
             let context = &mut self.context;
             let args = match result {
-                Ok((status, body)) if may_read => {
-                    response(status, &url, &body, context).map(|response| vec![response])
-                }
-                Ok(_) => Err(network_error(&url, "it is on another origin").into()),
-                Err(error) => Err(network_error(&url, &error).into()),
+                Ok(response) => to_js(&response, context).map(|response| vec![response]),
+                Err(error) => Err(JsNativeError::typ()
+                    .with_message(format!("Failed to fetch: {error}"))
+                    .into()),
             };
             let args = args.or_else(|error| {
                 let error = error.into_opaque(context)?;

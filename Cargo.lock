@@ -875,6 +875,7 @@ dependencies = [
  "reqwest-middleware",
  "tokio",
  "tracing",
+ "url",
  "wasm-bindgen-futures",
 ]
 

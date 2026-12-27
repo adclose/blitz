@@ -117,7 +117,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global_fn(context, "__blitz_send_message", 1, window::send_message);
 
     // Resource fetch backing the bootstrap's `fetch()`
-    register_global_fn(context, "__blitz_fetch", 2, fetch::fetch);
+    register_global_fn(context, "__blitz_fetch", 6, fetch::fetch);
 
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(

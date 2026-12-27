@@ -28,6 +28,7 @@ blitz-traits = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 reqwest = { workspace = true, features = ["charset", "form"] }
 data-url = { workspace = true }
+url = { workspace = true }
 
 # Caching
 reqwest-middleware = { workspace = true, optional = true, features = ["form"]}

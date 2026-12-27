@@ -11,13 +11,22 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::{ops::Deref, path::PathBuf};
-pub use url::Url;
+pub use url::{Origin, Url};
 
 /// A type that fetches resources for a Document.
 ///
 /// This may be over the network via http(s), via the filesystem, or some other method.
 pub trait NetProvider: Send + Sync + 'static {
     fn fetch(&self, doc_id: usize, request: Request, handler: Box<dyn NetHandler>);
+
+    /// Make a request on behalf of a script, following the protocol for
+    /// [CORS](https://fetch.spec.whatwg.org/#http-cors-protocol). The provider has to make sure
+    /// that `callback` only gets what a script of `request.origin` may see.
+    ///
+    /// Not supported by default.
+    fn fetch_for_script(&self, _doc_id: usize, _request: ScriptRequest, callback: ScriptCallback) {
+        callback(Err("requests of scripts are not supported".to_string()));
+    }
 
     /// Whether this provider is a no-op (e.g. `DummyNetProvider`) that will never
     /// deliver resources. When true, callers must NOT register resources as
@@ -36,12 +45,6 @@ pub trait NetHandler: Send + Sync + 'static {
 
     /// Called when fetching fails, including HTTP error statuses and cancellation.
     fn error(self: Box<Self>, _url: String, _error: String) {}
-
-    /// Called instead of [`error`](Self::error), which this does by default, when the server
-    /// responded with an HTTP error status.
-    fn http_error(self: Box<Self>, url: String, _status: u16, error: String) {
-        self.error(url, error);
-    }
 }
 
 /// A callback which gets called every time a network request completes
@@ -84,6 +87,74 @@ impl Request {
         self.signal = Some(signal);
         self
     }
+}
+
+/// What gets the result of [`NetProvider::fetch_for_script`]
+pub type ScriptCallback = Box<dyn FnOnce(Result<ScriptResponse, String>) + Send + Sync + 'static>;
+
+/// A request that a script makes, for example with `fetch()`
+#[derive(Debug, Clone)]
+pub struct ScriptRequest {
+    pub request: Request,
+    /// The origin of the document that the script belongs to
+    pub origin: Origin,
+    pub mode: RequestMode,
+    pub credentials: CredentialsMode,
+    pub redirect: RedirectMode,
+    /// Whether the response may come from a cache
+    pub may_use_cache: bool,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-request-mode>
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RequestMode {
+    /// Only responses that another origin allows to read
+    #[default]
+    Cors,
+    /// Nothing from other origins
+    SameOrigin,
+    /// Requests that need no permission, whose response can't be read
+    NoCors,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-request-credentials-mode>
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CredentialsMode {
+    Omit,
+    #[default]
+    SameOrigin,
+    Include,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-request-redirect-mode>
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RedirectMode {
+    #[default]
+    Follow,
+    Error,
+    Manual,
+}
+
+/// The part of a response that a script may see
+#[derive(Debug, Clone)]
+pub struct ScriptResponse {
+    pub kind: ResponseKind,
+    /// Empty if the response is opaque
+    pub url: String,
+    pub redirected: bool,
+    /// Zero if the response is opaque
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Bytes,
+}
+
+/// <https://fetch.spec.whatwg.org/#concept-response-type>
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseKind {
+    Basic,
+    Cors,
+    Opaque,
+    OpaqueRedirect,
 }
 
 #[derive(Debug, Clone)]

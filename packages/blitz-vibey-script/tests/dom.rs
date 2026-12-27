@@ -986,24 +986,38 @@ fn fetch_via_script_fetcher() {
     );
 }
 
+type ScriptRequests = Vec<(
+    blitz_traits::net::ScriptRequest,
+    blitz_traits::net::ScriptCallback,
+)>;
+
 /// Requests to a server that tests answer themselves
 #[derive(Default)]
-struct TestServer(std::sync::Mutex<Vec<(String, Box<dyn blitz_traits::net::NetHandler>)>>);
+struct TestServer(std::sync::Mutex<ScriptRequests>);
 
 impl blitz_traits::net::NetProvider for TestServer {
     fn fetch(
         &self,
         _doc_id: usize,
-        request: blitz_traits::net::Request,
-        handler: Box<dyn blitz_traits::net::NetHandler>,
+        _request: blitz_traits::net::Request,
+        _handler: Box<dyn blitz_traits::net::NetHandler>,
     ) {
-        let mut requests = self.0.lock().unwrap();
-        requests.push((request.url.to_string(), handler));
+    }
+
+    fn fetch_for_script(
+        &self,
+        _doc_id: usize,
+        request: blitz_traits::net::ScriptRequest,
+        callback: blitz_traits::net::ScriptCallback,
+    ) {
+        self.0.lock().unwrap().push((request, callback));
     }
 }
 
 #[test]
 fn fetch_over_the_network() {
+    use blitz_traits::net::{Body, CredentialsMode, RequestMode, ResponseKind, ScriptResponse};
+
     let server = std::sync::Arc::new(TestServer::default());
     let mut doc = ScriptDocument::from_html(
         r#"
@@ -1011,14 +1025,27 @@ fn fetch_over_the_network() {
             <div id="out"></div>
             <script>
                 const log = (text) => { document.getElementById("out").textContent += text + ";"; };
-                const get = (url) => fetch(url)
-                    .then(async (r) => log(r.status + " " + new Uint8Array(await r.arrayBuffer()).join()))
+                const get = (url, init) => fetch(url, init)
+                    .then(async (r) => log([
+                        r.type, r.status, r.ok, r.redirected, r.url, r.headers.get("X-A"),
+                        new Uint8Array(await r.arrayBuffer()).join("."),
+                    ].join()))
                     .catch((e) => log(e.name));
                 get("binary");
-                get("missing");
-                get("offline");
-                get("redirected");
-                get("http://other.test/");
+                get("http://other.test/", {
+                    method: "post", body: new URLSearchParams({ a: "1 2" }), credentials: "include",
+                    headers: { "X-A": "b", Cookie: "c", Host: "d", "Sec-Fetch-Site": "e" },
+                });
+                get("offline", { mode: "no-cors", headers: { "X-A": "b" } });
+                const controller = new AbortController();
+                get("aborted", { signal: controller.signal });
+                controller.abort();
+                get("binary", { body: "x" });
+                get("binary", { method: "TRACE" });
+                get("binary", { headers: { "a b": "x" } });
+                get("binary", { headers: { a: "x\r\ny" } });
+                get("http://user:password@example.test/");
+                get("file:///etc/passwd");
             </script>
         </body></html>
         "#,
@@ -1029,26 +1056,70 @@ fn fetch_over_the_network() {
         },
     );
     doc.execute_scripts();
-    assert_eq!(text_of_selector(&doc, "#out"), "TypeError;");
+    let errors = text_of_selector(&doc, "#out");
+    assert_eq!(errors.matches("TypeError;").count(), 6, "{errors}");
+    assert_eq!(errors.matches("AbortError;").count(), 1, "{errors}");
 
-    let requests = std::mem::take(&mut *server.0.lock().unwrap());
-    let urls: Vec<&str> = requests.iter().map(|(url, _)| url.as_str()).collect();
-    let expected = ["binary", "missing", "offline", "redirected"]
-        .map(|name| format!("http://example.test/dir/{name}"));
-    assert_eq!(urls, expected);
-    for (url, handler) in requests {
-        match url.rsplit('/').next().unwrap() {
-            "binary" => handler.bytes(url, vec![0, 255, 128, 10].into()),
-            "missing" => handler.http_error(url, 404, "missing".to_string()),
-            "offline" => handler.error(url, "offline".to_string()),
-            _ => handler.bytes("http://other.test/secret".to_string(), vec![1].into()),
-        }
-    }
-    assert!(doc.poll(None));
+    let mut requests = std::mem::take(&mut *server.0.lock().unwrap()).into_iter();
+    let names = |request: &blitz_traits::net::ScriptRequest| {
+        let headers = &request.request.headers;
+        let mut names: Vec<_> = headers.keys().map(|name| name.to_string()).collect();
+        names.sort();
+        names.join(",")
+    };
+    let (request, complete) = requests.next().unwrap();
     assert_eq!(
-        text_of_selector(&doc, "#out"),
-        "TypeError;TypeError;TypeError;200 0,255,128,10;404 ;"
+        request.request.url.as_str(),
+        "http://example.test/dir/binary"
     );
+    assert_eq!(request.origin.ascii_serialization(), "http://example.test");
+    assert_eq!(request.mode, RequestMode::Cors);
+    assert_eq!(request.credentials, CredentialsMode::SameOrigin);
+    let mut headers = blitz_traits::net::HeaderMap::new();
+    headers.insert("x-a", "1".parse().unwrap());
+    complete(Ok(ScriptResponse {
+        kind: ResponseKind::Cors,
+        url: "http://other.test/moved".to_string(),
+        redirected: true,
+        status: 404,
+        headers,
+        body: vec![0, 255, 128].into(),
+    }));
+
+    let (request, complete) = requests.next().unwrap();
+    assert_eq!(request.request.method, "POST");
+    assert_eq!(names(&request), "accept,content-type,x-a");
+    assert_eq!(request.credentials, CredentialsMode::Include);
+    assert!(matches!(request.request.body, Body::Bytes(body) if body == "a=1+2"));
+    complete(Err("it is not allowed".to_string()));
+
+    let (request, complete) = requests.next().unwrap();
+    assert_eq!(request.mode, RequestMode::NoCors);
+    assert_eq!(names(&request), "accept");
+    complete(Ok(ScriptResponse {
+        kind: ResponseKind::Opaque,
+        url: String::new(),
+        redirected: false,
+        status: 0,
+        headers: Default::default(),
+        body: Default::default(),
+    }));
+
+    // Too late
+    let (_, complete) = requests.next().unwrap();
+    complete(Err("offline".to_string()));
+    assert!(requests.next().is_none());
+
+    assert!(doc.poll(None));
+    let out = text_of_selector(&doc, "#out");
+    let mut out: Vec<&str> = out[errors.len()..].split_terminator(';').collect();
+    out.sort();
+    let expected = [
+        "TypeError",
+        "cors,404,false,true,http://other.test/moved,1,0.255.128",
+        "opaque,0,false,false,,,",
+    ];
+    assert_eq!(out, expected);
     assert_eq!(doc.take_js_errors(), Vec::<String>::new());
 }
 

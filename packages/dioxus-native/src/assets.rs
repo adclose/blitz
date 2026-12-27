@@ -1,7 +1,7 @@
 use blitz_shell::BlitzShellProxy;
 use std::sync::Arc;
 
-use blitz_traits::net::{NetHandler, NetProvider, Request};
+use blitz_traits::net::{NetHandler, NetProvider, Request, ScriptCallback, ScriptRequest};
 
 pub struct DioxusNativeNetProvider {
     inner_net_provider: Option<Arc<dyn NetProvider + 'static>>,
@@ -60,6 +60,13 @@ impl NetProvider for DioxusNativeNetProvider {
         } else {
             #[cfg(feature = "tracing")]
             tracing::warn!("net feature not enabled, cannot fetch {request:#?}");
+        }
+    }
+
+    fn fetch_for_script(&self, doc_id: usize, request: ScriptRequest, callback: ScriptCallback) {
+        match &self.inner_net_provider {
+            Some(inner) => inner.fetch_for_script(doc_id, request, callback),
+            None => callback(Err("the net feature is not enabled".to_string())),
         }
     }
 }

@@ -50,17 +50,6 @@ pub fn document_may_load(document_url: Option<&Url>, url: &Url) -> bool {
         || document_url.is_some_and(|document_url| document_url.scheme() == "file")
 }
 
-/// Whether a script of the document at `document_url` may read `url`. As there is no support
-/// for CORS, this excludes everything that is on another origin.
-pub(crate) fn document_may_read(document_url: Option<&Url>, url: &Url) -> bool {
-    match url.scheme() {
-        "http" | "https" => {
-            document_url.is_some_and(|document_url| document_url.origin() == url.origin())
-        }
-        _ => document_may_load(document_url, url),
-    }
-}
-
 /// The default [`ScriptFetcher`]: supports `file:` and `data:` URLs.
 pub struct DefaultScriptFetcher;
 

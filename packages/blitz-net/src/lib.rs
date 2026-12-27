@@ -2,7 +2,9 @@
 //!
 //! Provides an implementation of the [`blitz_traits::net::NetProvider`] trait.
 
-use blitz_traits::net::{AbortSignal, Body, Bytes, NetHandler, NetProvider, NetWaker, Request};
+use blitz_traits::net::{
+    AbortSignal, Body, Bytes, NetHandler, NetProvider, NetWaker, Request, Url,
+};
 use data_url::DataUrl;
 use std::{
     collections::HashMap,
@@ -11,7 +13,10 @@ use std::{
     sync::{Arc, Mutex},
     task::Poll,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod script;
 
 #[cfg(feature = "cache")]
 use http_cache_reqwest::{
@@ -59,6 +64,31 @@ fn get_cache_path() -> std::path::PathBuf {
     path
 }
 
+#[cfg(feature = "cache")]
+fn with_cache(client: reqwest::Client, manager: CACacheManager) -> Client {
+    reqwest_middleware::ClientBuilder::new(client)
+        .with(Cache(HttpCache {
+            mode: CacheMode::Default,
+            manager,
+            options: HttpCacheOptions {
+                // Evaluate cache policy as a single-user (private) cache, like a
+                // real browser, rather than a shared/proxy cache. The default
+                // (`shared: true`) treats any response carrying `Set-Cookie` without
+                // an explicit `Cache-Control: public`/`immutable` as immediately
+                // stale, forcing a revalidation request to the server on every load.
+                // Many CDNs (e.g. Wikimedia image hosts) serve images this way, so
+                // the shared-cache default defeats disk caching and gets us rate
+                // limited. A private cache honours heuristic freshness instead.
+                cache_options: Some(CacheOptions {
+                    shared: false,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        }))
+        .build()
+}
+
 #[cfg(target_arch = "wasm32")]
 fn spawn(fut: impl Future + 'static) {
     wasm_bindgen_futures::spawn_local(async move {
@@ -75,45 +105,41 @@ where
     tokio::spawn(fut);
 }
 
+async fn host_permit(limits: &HostLimits, url: &Url) -> OwnedSemaphorePermit {
+    let host_key = url.host_str().map(str::to_owned).unwrap_or_default();
+    let semaphore = {
+        let mut map = limits.lock().unwrap();
+        map.entry(host_key)
+            .or_insert_with(|| Arc::new(Semaphore::new(PER_HOST_MAX_CONCURRENT)))
+            .clone()
+    };
+    let permit = semaphore.acquire_owned().await;
+    permit.expect("per-host semaphore was closed")
+}
+
 pub struct Provider {
     client: Client,
     waker: Arc<dyn NetWaker>,
     per_host_limits: HostLimits,
     #[cfg(feature = "cache")]
     cache_manager: CACacheManager,
+    #[cfg(not(target_arch = "wasm32"))]
+    script_clients: script::ScriptClients,
 }
 impl Provider {
     pub fn new(waker: Option<Arc<dyn NetWaker>>) -> Self {
         let builder = reqwest::Client::builder();
         #[cfg(feature = "cookies")]
-        let builder = builder.cookie_store(true);
+        let cookies = Arc::new(reqwest::cookie::Jar::default());
+        #[cfg(feature = "cookies")]
+        let builder = builder.cookie_provider(cookies.clone());
         let client = builder.build().unwrap();
 
         #[cfg(feature = "cache")]
         let cache_manager = CACacheManager::new(get_cache_path(), true);
 
         #[cfg(feature = "cache")]
-        let client = reqwest_middleware::ClientBuilder::new(client)
-            .with(Cache(HttpCache {
-                mode: CacheMode::Default,
-                manager: cache_manager.clone(),
-                options: HttpCacheOptions {
-                    // Evaluate cache policy as a single-user (private) cache, like a
-                    // real browser, rather than a shared/proxy cache. The default
-                    // (`shared: true`) treats any response carrying `Set-Cookie` without
-                    // an explicit `Cache-Control: public`/`immutable` as immediately
-                    // stale, forcing a revalidation request to the server on every load.
-                    // Many CDNs (e.g. Wikimedia image hosts) serve images this way, so
-                    // the shared-cache default defeats disk caching and gets us rate
-                    // limited. A private cache honours heuristic freshness instead.
-                    cache_options: Some(CacheOptions {
-                        shared: false,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            }))
-            .build();
+        let client = with_cache(client, cache_manager.clone());
 
         let waker = waker.unwrap_or(Arc::new(DummyNetWaker));
         Self {
@@ -122,6 +148,11 @@ impl Provider {
             per_host_limits: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(feature = "cache")]
             cache_manager,
+            #[cfg(not(target_arch = "wasm32"))]
+            script_clients: script::ScriptClients::new(
+                #[cfg(feature = "cookies")]
+                cookies,
+            ),
         }
     }
     pub fn shared(waker: Option<Arc<dyn NetWaker>>) -> Arc<dyn NetProvider> {
@@ -142,6 +173,8 @@ impl Provider {
             #[cfg(not(feature = "tracing"))]
             let _ = e;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.script_clients.clear_cache().await;
     }
 }
 impl Provider {
@@ -180,21 +213,7 @@ impl Provider {
     ) -> Result<(String, Bytes), ProviderError> {
         // Acquire a per-host permit, held for the duration of the request, to
         // keep total in-flight requests per origin bounded.
-        let host_key = request
-            .url
-            .host_str()
-            .map(str::to_owned)
-            .unwrap_or_default();
-        let semaphore = {
-            let mut map = per_host_limits.lock().unwrap();
-            map.entry(host_key)
-                .or_insert_with(|| Arc::new(Semaphore::new(PER_HOST_MAX_CONCURRENT)))
-                .clone()
-        };
-        let _permit = semaphore
-            .acquire()
-            .await
-            .expect("per-host semaphore was closed");
+        let _permit = host_permit(&per_host_limits, &request.url).await;
 
         let mut req = client
             .request(request.method, request.url)
@@ -310,15 +329,31 @@ impl NetProvider for Provider {
                 Err(e) => {
                     #[cfg(feature = "tracing")]
                     tracing::error!(url = url.as_str(), error = ?e, "Error fetching");
-                    let message = e.to_string();
-                    match e {
-                        ProviderError::HttpStatus { status, url } => {
-                            handler.http_error(url, status.as_u16(), message);
-                        }
-                        _ => handler.error(url, message),
-                    }
+                    handler.error(url, e.to_string());
                 }
             };
+            waker.wake(doc_id);
+        });
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn fetch_for_script(
+        &self,
+        doc_id: usize,
+        mut request: blitz_traits::net::ScriptRequest,
+        callback: blitz_traits::net::ScriptCallback,
+    ) {
+        let clients = self.script_clients.clone();
+        let limits = self.per_host_limits.clone();
+        let waker = self.waker.clone();
+        let signal = request.request.signal.take().unwrap_or_default();
+        spawn(async move {
+            let response = Box::pin(clients.fetch(request, limits));
+            callback(
+                AbortFetch::new(signal, response)
+                    .await
+                    .map_err(|error| error.to_string()),
+            );
             waker.wake(doc_id);
         });
     }
@@ -376,6 +411,8 @@ pub enum ProviderError {
         status: reqwest::StatusCode,
         url: String,
     },
+    /// A script isn't allowed to make a request, or to see its response.
+    Blocked(String),
 }
 
 impl std::fmt::Display for ProviderError {
@@ -388,6 +425,7 @@ impl std::fmt::Display for ProviderError {
             Self::ReqwestError(e) => write!(f, "reqwest error: {e}"),
             #[cfg(feature = "cache")]
             Self::ReqwestMiddlewareError(e) => write!(f, "reqwest middleware error: {e}"),
+            Self::Blocked(reason) => write!(f, "{reason}"),
             Self::HttpStatus { status, url } => write!(f, "HTTP {status} for {url}"),
         }
     }

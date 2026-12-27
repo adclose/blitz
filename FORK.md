@@ -38,8 +38,9 @@ anything else, use upstream. The licenses are unchanged.
 - `<dialog>`, and popovers that close when clicking elsewhere or pressing Escape
   ([#196](https://github.com/DioxusLabs/blitz/issues/196)). This builds on #1998 below.
 - JavaScript runs on [adclose/boa](https://github.com/adclose/boa), with WebAssembly.
-- `fetch()` can load anything from the origin of the document, but nothing from other origins, as
-  there is no support for CORS.
+- `fetch()` works over the network, with `Request`, `Headers` and abort signals. Other origins have to
+  allow access with CORS, which `blitz-net` checks. Cookies are never sent to other origins. Bodies
+  can't be streamed, and permissions from preflight requests aren't remembered.
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
 
