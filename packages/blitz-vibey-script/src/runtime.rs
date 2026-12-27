@@ -85,6 +85,7 @@ impl ScriptRuntime {
             state.base_url = base_url.cloned();
             state.fetcher = Some(fetcher);
             state.sources = Some(sources);
+            state.cookies = Some(Box::new(crate::cookies::MemoryCookieProvider::default()));
         }
         // Share the runtime's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers

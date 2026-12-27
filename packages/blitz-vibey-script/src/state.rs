@@ -13,6 +13,7 @@ use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string}
 use url::Url;
 
 use crate::clock::ScriptClock;
+use crate::cookies::CookieProvider;
 use crate::fetch::ScriptFetcher;
 use crate::runtime::NetworkRequests;
 use crate::runtime::scripts::{ScriptQueue, Sources};
@@ -161,6 +162,8 @@ pub(crate) struct RuntimeState {
     pub current_script: Option<NodeId>,
     /// Wakes the event loop, so that it polls the document
     pub waker: Arc<Mutex<Option<Waker>>>,
+    /// Storage behind `document.cookie`
+    pub cookies: Option<Box<dyn CookieProvider>>,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between

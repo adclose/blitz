@@ -13,6 +13,7 @@ use blitz_traits::time::Timestamp;
 use url::Url;
 use web_time::Instant;
 
+use crate::cookies::CookieProvider;
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
 use crate::runtime::scripts::{Order, Phase, ScriptElement};
@@ -200,6 +201,13 @@ impl ScriptDocument {
             };
             ctx.queue_script(script, order);
         }
+    }
+
+    /// Override the [`CookieProvider`] behind `document.cookie`. The default keeps
+    /// cookies in memory for this document only.
+    pub fn with_cookie_provider(self, provider: impl CookieProvider) -> Self {
+        self.runtime.ctx.state.borrow_mut().cookies = Some(Box::new(provider));
+        self
     }
 
     /// Execute the document's `<script>` elements, then fire the `DOMContentLoaded` and `load`
