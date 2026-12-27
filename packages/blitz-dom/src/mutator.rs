@@ -402,6 +402,8 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("value") {
+            // As for text inputs, this also changes a value that was changed before
+            element.reset_range_input_value();
             if let Some(input_data) = element.text_input_data_mut() {
                 // Update text input value
                 if input_data.editor.raw_text() != value {
@@ -1357,6 +1359,7 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::TableRoot(_) => {}
                 SpecialElementData::TextInput(_) => {}
                 SpecialElementData::CheckboxInput(_) => {}
+                SpecialElementData::RangeInput(_) => {}
                 #[cfg(feature = "file-input")]
                 SpecialElementData::FileInput(_) => {}
                 SpecialElementData::None => {}

@@ -378,6 +378,17 @@ impl LayoutPassState<'_> {
 
                 if *element_data.name.local == *"input" {
                     match element_data.attr(local_name!("type")) {
+                        _ if element_data.is_range_input() => {
+                            return compute_leaf_layout(
+                                inputs,
+                                &node.layout_style(),
+                                resolve_calc_value,
+                                |_known_size, _available_space| taffy::Size {
+                                    width: 129.0,
+                                    height: 16.0,
+                                },
+                            );
+                        }
                         // if the input type is hidden, hide it
                         Some("hidden") => {
                             return taffy::LayoutOutput::HIDDEN;

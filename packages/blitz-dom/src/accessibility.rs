@@ -168,6 +168,17 @@ impl BaseDocument {
                 builder.set_level(default_level);
             }
 
+            if let Some((min, max, step)) = element_data.range_input_limits() {
+                builder.set_min_numeric_value(min);
+                builder.set_max_numeric_value(max);
+                if let Some(step) = step {
+                    builder.set_numeric_value_step(step);
+                }
+                if let Some(value) = element_data.range_input_value() {
+                    builder.set_numeric_value(value);
+                }
+            }
+
             builder.set_html_tag(name);
         } else if node.is_text_node() {
             builder.set_role(Role::TextRun);

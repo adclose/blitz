@@ -77,6 +77,13 @@ pub(crate) fn handle_key_or_input_event(
             return;
         };
 
+        if let KeyboardOrTextInputEvent::KeyDown(event) = &event
+            && element_data.is_range_input()
+        {
+            doc.handle_range_input_key(node_id, event, timestamp);
+            return;
+        }
+
         if let Some(input_data) = element_data.text_input_data_mut() {
             let previous_selection = input_data.selection_endpoints();
             let generated_event = match event {

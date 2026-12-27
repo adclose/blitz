@@ -71,6 +71,12 @@ pub(crate) enum DragMode {
     Panning(PanState),
     /// We are currently dragging a scrollbar thumb
     ScrollbarDrag(ScrollbarDragState),
+    /// We are currently dragging the thumb of an `<input type="range">`
+    RangeInput {
+        node_id: NodeId,
+        /// The value before the drag
+        initial_value: f64,
+    },
 }
 
 impl DragMode {
@@ -301,6 +307,10 @@ pub(crate) fn handle_pointermove(
         return has_changed;
     }
 
+    if let DragMode::RangeInput { node_id, .. } = doc.drag_mode {
+        return doc.drag_range_input_to(node_id, x, timestamp) | changed;
+    }
+
     let Some(hit) = doc.hit(x, y) else {
         return changed;
     };
@@ -472,6 +482,7 @@ pub(crate) fn handle_pointerdown(
             scroll: taffy::Point<f32>,
         },
         Disabled,
+        RangeInput(f64),
         SelectableText,
     }
 
@@ -503,6 +514,8 @@ pub(crate) fn handle_pointerdown(
                         content_box_offset,
                         scroll,
                     }
+                } else if let Some(value) = el.range_input_value() {
+                    ClickTarget::RangeInput(value)
                 } else {
                     ClickTarget::SelectableText
                 }
@@ -513,6 +526,17 @@ pub(crate) fn handle_pointerdown(
 
     match click_target {
         ClickTarget::Disabled => (),
+        ClickTarget::RangeInput(initial_value) => {
+            doc.clear_text_selection();
+            if button == MouseEventButton::Main {
+                doc.set_focus_to_at(actual_target, timestamp);
+                doc.drag_mode = DragMode::RangeInput {
+                    node_id: actual_target,
+                    initial_value,
+                };
+                doc.drag_range_input_to(actual_target, x, timestamp);
+            }
+        }
         ClickTarget::SelectableText => {
             // Handle text selection for non-input elements
             if let Some((inline_root_id, byte_offset)) = doc.find_text_position(x, y) {
@@ -597,7 +621,16 @@ pub(crate) fn handle_pointerup(
     // Don't dispatch click if we were doing a text selection drag or panning
     // the document with a touch. Nor for a prevented touch or pen: that may be a
     // prevented `touchend`, which does suppress the click.
-    let do_click = drag_mode == DragMode::None && (!default_prevented || event.is_mouse());
+    let do_click = matches!(drag_mode, DragMode::None | DragMode::RangeInput { .. })
+        && (!default_prevented || event.is_mouse());
+
+    if let DragMode::RangeInput {
+        node_id,
+        initial_value,
+    } = drag_mode
+    {
+        doc.end_range_input_drag(node_id, initial_value, timestamp);
+    }
 
     // Repaint so a dragged scrollbar thumb drops its active styling, and
     // restart its fade-out delay now that the drag no longer holds it shown

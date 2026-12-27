@@ -1477,3 +1477,26 @@ fn clipboard_events_expose_shared_data_and_bubble_to_ancestor() {
         )
     );
 }
+
+// The `value` of a range input is always a number that its limits allow.
+#[test]
+fn range_input_value() {
+    let doc = doc_from_html(
+        r#"
+        <html><body>
+            <input id="range" type="range" min="0" max="10">
+            <div id="out"></div>
+            <script>
+                const range = document.getElementById("range");
+                const values = [range.value];
+                for (const value of [7, "3.6", "99", "x"]) {
+                    range.value = value;
+                    values.push(range.value);
+                }
+                document.getElementById("out").textContent = values.join("|");
+            </script>
+        </body></html>
+        "#,
+    );
+    assert_eq!(text_of_selector(&doc, "#out"), "5|7|4|10|5");
+}
