@@ -44,5 +44,9 @@ reqwest = { workspace = true, features = ["rustls-no-provider"] }
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { workspace = true, features = ["native-tls-vendored"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# For the reason phrases of responses. `reqwest` uses it as well.
+hyper = { version = "1", default-features = false }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = { workspace = true }

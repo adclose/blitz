@@ -3,7 +3,8 @@
 use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, write_attr};
 use crate::dom::js_str;
 use crate::dom::{dom_ctx, this_node_id, to_rust_string};
-use blitz_dom::{FocusOptions, FocusSource, NodeId};
+use blitz_dom::node::ElementData;
+use blitz_dom::{BaseDocument, FocusOptions, FocusSource, NodeId};
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
@@ -80,16 +81,62 @@ pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) ->
                     .range_input_value()
                     .map(|value| value.to_string())
                     .unwrap_or_default(),
-                None => element
-                    .attrs()
-                    .iter()
-                    .find(|attr| &*attr.name.local == "value")
-                    .map(|attr| attr.value.clone())
-                    .unwrap_or_default(),
+                None => match &*element.name.local {
+                    // It only has an editor once it has been laid out.
+                    "textarea" => doc
+                        .get_node(node_id)
+                        .map(|node| node.text_content())
+                        .unwrap_or_default(),
+                    "select" => selected_option(&doc, node_id)
+                        .map(|option| option_value(&doc, option))
+                        .unwrap_or_default(),
+                    "option" => option_value(&doc, node_id),
+                    _ => attribute(element, "value").unwrap_or_default(),
+                },
             })
             .unwrap_or_default()
     };
     Ok(js_str(&value))
+}
+
+fn attribute(element: &ElementData, name: &str) -> Option<String> {
+    let mut attrs = element.attrs().iter();
+    let attr = attrs.find(|attr| &*attr.name.local == name)?;
+    Some(attr.value.clone())
+}
+
+/// The value of an `<option>`: its attribute or else its text
+fn option_value(doc: &BaseDocument, option: NodeId) -> String {
+    let Some(node) = doc.get_node(option) else {
+        return String::new();
+    };
+    let value = node.element_data().and_then(|e| attribute(e, "value"));
+    value.unwrap_or_else(|| {
+        let text = node.text_content();
+        text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+    })
+}
+
+/// The option of a `<select>` that its markup selects, or else the first that isn't disabled
+fn selected_option(doc: &BaseDocument, select: NodeId) -> Option<NodeId> {
+    let mut first = None;
+    let mut selected = None;
+    let mut stack = vec![select];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        stack.extend(node.children.iter().rev());
+        let Some(option) = node.element_data().filter(|e| &*e.name.local == "option") else {
+            continue;
+        };
+        if attribute(option, "selected").is_some() {
+            selected = Some(id);
+        } else if first.is_none() && attribute(option, "disabled").is_none() {
+            first = Some(id);
+        }
+    }
+    selected.or(first)
 }
 
 pub(super) fn set_value(

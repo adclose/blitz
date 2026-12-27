@@ -94,6 +94,7 @@ impl ScriptClients {
             credentials,
             redirect,
             may_use_cache,
+            needs_preflight,
         } = script_request;
         if mode == RequestMode::NoCors
             && !(is_safelisted_method(&request.method)
@@ -129,7 +130,7 @@ impl ScriptClients {
 
             let _permit = host_permit(&limits, &request.url).await;
             if needs_permission {
-                self.preflight(&request, &origin_header, has_credentials)
+                self.preflight(&request, &origin_header, has_credentials, needs_preflight)
                     .await?;
             }
 
@@ -152,10 +153,17 @@ impl ScriptClients {
             };
             let mut builder = client
                 .request(request.method.clone(), request.url.clone())
-                .headers(request.headers.clone())
-                .header(header::USER_AGENT, USER_AGENT);
+                .headers(request.headers.clone());
+            if !request.headers.contains_key(header::USER_AGENT) {
+                builder = builder.header(header::USER_AGENT, USER_AGENT);
+            }
             if needs_permission || !is_read {
                 builder = builder.header(header::ORIGIN, origin_header.clone());
+            }
+            let has_body = !matches!(request.body, Body::Empty);
+            if !has_body && matches!(request.method, Method::POST | Method::PUT) {
+                // Some servers insist on this.
+                builder = builder.header(header::CONTENT_LENGTH, "0");
             }
             let builder = builder.apply_body(request.body.clone(), None).await;
             let response = builder.send().await?;
@@ -226,6 +234,7 @@ impl ScriptClients {
                 ResponseKind::Basic
             };
             let headers = visible_headers(response.headers(), kind, has_credentials);
+            let status_text = status_text(&response);
             let mut url = request.url;
             url.set_fragment(None);
             return Ok(ScriptResponse {
@@ -233,6 +242,7 @@ impl ScriptClients {
                 url: url.into(),
                 redirected: redirects > 0,
                 status: status.as_u16(),
+                status_text,
                 headers,
                 body: response.bytes().await?,
             });
@@ -246,9 +256,10 @@ impl ScriptClients {
         request: &blitz_traits::net::Request,
         origin: &HeaderValue,
         has_credentials: bool,
+        is_required: bool,
     ) -> Result<(), ProviderError> {
         let unsafe_headers = unsafe_headers(&request.headers);
-        if is_safelisted_method(&request.method) && unsafe_headers.is_empty() {
+        if !is_required && is_safelisted_method(&request.method) && unsafe_headers.is_empty() {
             return Ok(());
         }
         let mut builder = self
@@ -310,8 +321,28 @@ fn opaque(kind: ResponseKind) -> ScriptResponse {
         url: String::new(),
         redirected: false,
         status: 0,
+        status_text: String::new(),
         headers: HeaderMap::new(),
         body: Bytes::new(),
+    }
+}
+
+/// What an HTTP/1 server calls the status. Later versions don't have this any more.
+fn status_text(response: &reqwest::Response) -> String {
+    if response.version() >= reqwest::Version::HTTP_2 {
+        return String::new();
+    }
+    match response.extensions().get::<hyper::ext::ReasonPhrase>() {
+        Some(reason) => reason
+            .as_bytes()
+            .iter()
+            .map(|byte| char::from(*byte))
+            .collect(),
+        None => response
+            .status()
+            .canonical_reason()
+            .unwrap_or_default()
+            .to_string(),
     }
 }
 

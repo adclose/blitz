@@ -103,6 +103,9 @@ pub struct ScriptRequest {
     pub redirect: RedirectMode,
     /// Whether the response may come from a cache
     pub may_use_cache: bool,
+    /// Whether another origin has to be asked first even if any page could make the request with
+    /// a form
+    pub needs_preflight: bool,
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-mode>
@@ -144,6 +147,7 @@ pub struct ScriptResponse {
     pub redirected: bool,
     /// Zero if the response is opaque
     pub status: u16,
+    pub status_text: String,
     pub headers: HeaderMap,
     pub body: Bytes,
 }

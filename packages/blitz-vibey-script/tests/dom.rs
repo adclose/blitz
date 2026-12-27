@@ -1082,6 +1082,7 @@ fn fetch_over_the_network() {
         url: "http://other.test/moved".to_string(),
         redirected: true,
         status: 404,
+        status_text: "Gone".to_string(),
         headers,
         body: vec![0, 255, 128].into(),
     }));
@@ -1101,6 +1102,7 @@ fn fetch_over_the_network() {
         url: String::new(),
         redirected: false,
         status: 0,
+        status_text: String::new(),
         headers: Default::default(),
         body: Default::default(),
     }));
@@ -1121,6 +1123,141 @@ fn fetch_over_the_network() {
     ];
     assert_eq!(out, expected);
     assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+}
+
+#[test]
+fn xml_http_request() {
+    use blitz_traits::net::{Body, HeaderMap, ResponseKind, ScriptResponse};
+
+    let server = std::sync::Arc::new(TestServer::default());
+    let mut doc = ScriptDocument::from_html(
+        r#"
+        <html><body>
+            <div id="out"></div>
+            <script>
+                const log = (text) => { document.getElementById("out").textContent += text + ";"; };
+                const request = (method, body, prepare) => {
+                    const xhr = new XMLHttpRequest();
+                    xhr.onreadystatechange = () => log(xhr.readyState);
+                    for (const name of ["load", "error", "abort", "loadend"]) {
+                        xhr.addEventListener(name, () => log(name));
+                    }
+                    xhr.open(method, "data");
+                    prepare?.(xhr);
+                    xhr.send(body);
+                    return xhr;
+                };
+                const first = request("post", "é", (xhr) => {
+                    xhr.setRequestHeader("X-A", "1");
+                    xhr.setRequestHeader("X-A", "2");
+                    xhr.onload = () => log([
+                        xhr.status, xhr.statusText, xhr.responseText, xhr.getResponseHeader("X-B"),
+                    ].join());
+                });
+                const second = request("GET", null, (xhr) => {
+                    xhr.responseType = "json";
+                    xhr.withCredentials = true;
+                    xhr.onload = () => log(xhr.response.a);
+                });
+                const third = request("GET");
+                const fourth = request("GET");
+                fourth.abort();
+                log(fourth.readyState);
+                try { new XMLHttpRequest().send(); } catch (e) { log(e.name); }
+                log(location.host + location.port);
+            </script>
+        </body></html>
+        "#,
+        DocumentConfig {
+            base_url: Some("http://example.test:81/page.html".to_string()),
+            net_provider: Some(server.clone()),
+            ..Default::default()
+        },
+    );
+    doc.execute_scripts();
+    let before = "1;1;1;1;4;abort;loadend;0;InvalidStateError;example.test:8181;";
+    assert_eq!(text_of_selector(&doc, "#out"), before);
+
+    let mut requests = std::mem::take(&mut *server.0.lock().unwrap()).into_iter();
+    let respond = |content_type: &str, body: &[u8]| {
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", content_type.parse().unwrap());
+        headers.insert("x-b", "b".parse().unwrap());
+        Ok(ScriptResponse {
+            kind: ResponseKind::Basic,
+            url: "http://example.test:81/data".to_string(),
+            redirected: false,
+            status: 201,
+            status_text: "Made".to_string(),
+            headers,
+            body: body.to_vec().into(),
+        })
+    };
+    let (request, complete) = requests.next().unwrap();
+    assert_eq!(request.request.method, "POST");
+    assert_eq!(request.request.headers["x-a"], "1, 2");
+    assert!(!request.needs_preflight);
+    assert!(matches!(request.request.body, Body::Bytes(body) if body == "é"));
+    complete(respond("text/plain;charset=windows-1252", b"\xe9"));
+    assert!(doc.poll(None));
+    let (_, complete) = requests.next().unwrap();
+    complete(respond("application/json", br#"{"a":5}"#));
+    assert!(doc.poll(None));
+    let (_, complete) = requests.next().unwrap();
+    complete(Err("offline".to_string()));
+    assert!(doc.poll(None));
+
+    let out = text_of_selector(&doc, "#out");
+    assert_eq!(
+        &out[before.len()..],
+        "2;3;4;load;201,Made,é,b;loadend;2;3;4;load;5;loadend;4;error;loadend;"
+    );
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+}
+
+#[test]
+fn form_data() {
+    let doc = doc_from_html(
+        r#"
+        <html><body>
+            <form id="form">
+                <input name="text" value="1"><input value="unnamed"><input name="off" disabled>
+                <input type="checkbox" name="yes" checked><input type="checkbox" name="no">
+                <input type="submit" name="submit" value="x"><textarea name="area">2</textarea>
+                <select name="one"><option>a  b</option><option value="c" selected>d</option></select>
+                <select name="two"><option disabled>x</option><option> a  b </option></select>
+            </form>
+            <div id="out"></div>
+            <script>
+                const data = new FormData(document.getElementById("form"));
+                data.append("text", "3");
+                data.append('quo"te', "a\nb");
+                const list = [...data].map((entry) => entry.join("=")).join();
+                data.set("text", 4);
+                for (const name of ["area", "one", "two"]) data.delete(name);
+                const request = new Request("http://a.test/", { method: "POST", body: data });
+                const type = request.headers.get("content-type");
+                const boundary = type.split("boundary=")[1];
+                request.text().then((text) => {
+                    document.getElementById("out").textContent = [
+                        list, data.getAll("text"), data.get("area"), type.split(";")[0],
+                        JSON.stringify(text.replaceAll(boundary, "B")),
+                    ].join(" | ");
+                });
+            </script>
+        </body></html>
+        "#,
+    );
+    assert_eq!(
+        text_of_selector(&doc, "#out"),
+        concat!(
+            "text=1,yes=on,area=2,one=c,two=a b,text=3,quo\"te=a\nb | 4 |  | multipart/form-data | \"",
+            r#"--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n4\r\n"#,
+            r#"--B\r\nContent-Disposition: form-data; name=\"yes\"\r\n\r\non\r\n"#,
+            r#"--B\r\nContent-Disposition: form-data; name=\"quo%22te\"\r\n\r\na\r\nb\r\n--B--\r\n"#,
+            "\"",
+        )
+    );
 }
 
 #[test]

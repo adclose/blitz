@@ -10,6 +10,7 @@
                 location.protocol = resolved.protocol;
                 location.host = resolved.host;
                 location.hostname = resolved.hostname;
+                location.port = resolved.port;
                 location.pathname = resolved.pathname;
                 location.search = resolved.search;
                 location.hash = resolved.hash;
@@ -35,6 +36,19 @@
             go() {},
             back() {},
             forward() {},
+        };
+    }
+
+    if (typeof globalThis.performance !== "object") {
+        const timeOrigin = Date.now();
+        globalThis.performance = {
+            timeOrigin,
+            now() {
+                return Date.now() - timeOrigin;
+            },
+            toJSON() {
+                return { timeOrigin };
+            },
         };
     }
 

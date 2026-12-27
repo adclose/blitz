@@ -1,8 +1,9 @@
 //! The native resource bridge used by the JavaScript fetch implementation.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::task::Waker;
+use std::time::Duration;
 
 use blitz_traits::net::http::{HeaderName, HeaderValue, header};
 use blitz_traits::net::{
@@ -18,6 +19,9 @@ use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
 use crate::fetch::{FetchError, document_may_load};
 
+/// How long a synchronous request may block the page
+const MAX_BLOCKING_TIME: Duration = Duration::from_secs(60);
+
 /// What a request over the network has resulted in
 struct Completed {
     id: u64,
@@ -28,6 +32,8 @@ struct Completed {
 #[derive(Default)]
 struct Shared {
     completed: Mutex<Vec<Completed>>,
+    /// Notified when something is added to [`Self::completed`]
+    has_completed: Condvar,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
@@ -57,13 +63,28 @@ impl Shared {
     fn complete(&self, id: u64, result: Result<ScriptResponse, String>) {
         let completed = Completed { id, result };
         self.completed.lock().unwrap().push(completed);
+        self.has_completed.notify_all();
         if let Some(waker) = self.waker.lock().unwrap().as_ref() {
             waker.wake_by_ref();
         }
     }
+
+    /// Block until the request `id` has completed.
+    fn wait_for(&self, id: u64) -> Result<ScriptResponse, String> {
+        let completed = self.completed.lock().unwrap();
+        let is_pending = |completed: &mut Vec<Completed>| completed.iter().all(|c| c.id != id);
+        let (mut completed, _) = self
+            .has_completed
+            .wait_timeout_while(completed, MAX_BLOCKING_TIME, is_pending)
+            .unwrap();
+        match completed.iter().position(|completed| completed.id == id) {
+            Some(index) => completed.remove(index).result,
+            None => Err("it took too long".to_string()),
+        }
+    }
 }
 
-/// `[status, url, body, type, redirected, [name, value, …]]`, as `bootstrap/fetch.js` expects it
+/// `[status, url, body, type, redirected, [name, value, …], statusText]`, as `bootstrap/fetch.js` expects it
 fn to_js(response: &ScriptResponse, context: &mut Context) -> JsResult<JsValue> {
     let kind = match response.kind {
         ResponseKind::Basic => "basic",
@@ -85,6 +106,7 @@ fn to_js(response: &ScriptResponse, context: &mut Context) -> JsResult<JsValue> 
         JsString::from(kind).into(),
         response.redirected.into(),
         JsArray::from_iter(headers, context).into(),
+        JsString::from(response.status_text.as_str()).into(),
     ];
     Ok(JsArray::from_iter(parts, context).into())
 }
@@ -103,6 +125,26 @@ impl Latin1 for [u8] {
     }
 }
 
+/// The type that a `data:` URL gives
+fn content_type(url: &Url) -> Option<HeaderValue> {
+    let data = url.as_str().strip_prefix("data:")?;
+    let (ty, _) = data.split_once(',')?;
+    let ty = ty.strip_suffix(";base64").unwrap_or(ty);
+    let ty = if ty.is_empty() || ty.starts_with(';') {
+        format!(
+            "text/plain{}",
+            if ty.is_empty() {
+                ";charset=US-ASCII"
+            } else {
+                ty
+            }
+        )
+    } else {
+        ty.to_string()
+    };
+    HeaderValue::from_str(&ty).ok()
+}
+
 /// A response for something that wasn't requested over the network
 fn local_response(status: u16, url: &Url, body: Vec<u8>) -> ScriptResponse {
     ScriptResponse {
@@ -110,7 +152,14 @@ fn local_response(status: u16, url: &Url, body: Vec<u8>) -> ScriptResponse {
         url: url.to_string(),
         redirected: false,
         status,
-        headers: HeaderMap::new(),
+        status_text: match status {
+            404 => "Not Found".to_string(),
+            _ => "OK".to_string(),
+        },
+        headers: content_type(url)
+            .map(|value| (header::CONTENT_TYPE, value))
+            .into_iter()
+            .collect(),
         body: body.into(),
     }
 }
@@ -156,7 +205,6 @@ fn is_forbidden_header(name: &HeaderName, value: &[u8]) -> bool {
                 | "trailer"
                 | "transfer-encoding"
                 | "upgrade"
-                | "user-agent"
                 | "via"
         )
 }
@@ -198,13 +246,28 @@ fn header_map(headers: &JsValue, mode: RequestMode, context: &mut Context) -> Js
     Ok(map)
 }
 
-/// `__blitz_fetch(url, method, headers, body, [mode, credentials, redirect, cache], callback)`:
+/// `__blitz_decode(buffer, label)`: the text that `buffer` has in the encoding `label`, or in UTF-8
+/// if there is no such encoding. A byte order mark has priority.
+pub(super) fn decode(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let buffer = JsArrayBuffer::from_object(args.get_or_undefined(0).to_object(context)?)?;
+    let label = args.get_or_undefined(1).to_string(context)?;
+    let encoding = encoding_rs::Encoding::for_label(label.to_std_string_lossy().as_bytes());
+    let bytes = buffer.to_vec().unwrap_or_default();
+    let (text, ..) = encoding.unwrap_or(encoding_rs::UTF_8).decode(&bytes);
+    Ok(JsString::from(&*text).into())
+}
+
+/// `__blitz_fetch(url, method, headers, body, options, callback)`:
 /// resolve `url` against the document base URL and get it from the document's
 /// [`ScriptFetcher`](crate::fetch::ScriptFetcher), or else request it over the network.
 ///
 /// This returns a response (see [`to_js`]), or `undefined` if `callback` will be called later
 /// with a response, or with `undefined` and an error. Errors are network errors in `fetch()`
 /// terms, but a missing file yields a 404 like it would from an HTTP server.
+///
+/// Without a `callback`, this blocks until there is a response. `options` are the mode, the
+/// credentials mode, the redirect mode, the cache mode, and whether to always ask other origins
+/// first.
 pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let mut text = |value: &JsValue| -> JsResult<String> {
@@ -233,6 +296,8 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         _ => RedirectMode::Follow,
     };
     let may_use_cache = !matches!(option(3)?.as_str(), "no-store" | "reload" | "no-cache");
+
+    let needs_preflight = options.get(4, context)?.to_boolean();
 
     let (base_url, fetcher) = {
         let state = ctx.state.borrow();
@@ -284,14 +349,14 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         None => Body::Empty,
     };
     let callback = args.get_or_undefined(5).as_object();
-    let callback = callback.ok_or_else(JsNativeError::typ)?;
-
     let (id, shared) = {
         let mut state = ctx.state.borrow_mut();
         let requests = &mut state.network_requests;
         let id = requests.next_id;
         requests.next_id += 1;
-        requests.callbacks.insert(id, callback);
+        if let Some(callback) = &callback {
+            requests.callbacks.insert(id, callback.clone());
+        }
         (id, Arc::clone(&requests.shared))
     };
     let doc = ctx.doc.borrow();
@@ -307,10 +372,18 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         credentials,
         redirect,
         may_use_cache,
+        needs_preflight,
     };
-    let complete = Box::new(move |result| shared.complete(id, result));
+    let handle = Arc::clone(&shared);
+    let complete = Box::new(move |result| handle.complete(id, result));
     doc.net_provider
         .fetch_for_script(doc.id(), request, complete);
+    drop(doc);
+    if callback.is_none() {
+        let response = shared.wait_for(id);
+        let response = response.map_err(|error| network_error(&input, &error))?;
+        return to_js(&response, context);
+    }
     Ok(JsValue::undefined())
 }
 

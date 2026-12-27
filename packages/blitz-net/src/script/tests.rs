@@ -79,6 +79,7 @@ fn request(origin: &str, url: Url) -> ScriptRequest {
         credentials: CredentialsMode::SameOrigin,
         redirect: RedirectMode::Follow,
         may_use_cache: false,
+        needs_preflight: false,
     }
 }
 
@@ -96,7 +97,7 @@ const PAGE: &str = "http://page.test";
 
 /// A server for which `headers` are part of every response
 fn server_with(headers: &'static str) -> Server {
-    Server::new(move |_, _, _| format!("200 OK\r\n{headers}X-Private: 1\r\nSet-Cookie: a=b"))
+    Server::new(move |_, _, _| format!("200 Fine\r\n{headers}X-Private: 1\r\nSet-Cookie: a=b"))
 }
 
 #[test]
@@ -105,6 +106,7 @@ fn same_origin() {
     let response = fetch(request(&server.origin, server.url("/a"))).unwrap();
     assert_eq!(response.kind, ResponseKind::Basic);
     assert_eq!(response.body, "secret");
+    assert_eq!(response.status_text, "Fine");
     assert!(response.headers.contains_key("x-private"));
     assert!(!response.headers.contains_key("set-cookie"));
     let requests = server.take();
@@ -242,6 +244,13 @@ fn preflight() {
 
     let (is_ok, requests) = send("", Method::DELETE, "accept", "*/*");
     assert!(!is_ok && requests.len() == 1);
+
+    let server = server_with("Access-Control-Allow-Origin: *\r\n");
+    let mut request = request(PAGE, server.url("/"));
+    request.needs_preflight = true;
+    assert!(fetch(request).is_ok());
+    let requests = server.take();
+    assert!(requests[0].starts_with("OPTIONS ") && requests[1].starts_with("GET "));
 
     const ALLOW: &str = "Access-Control-Allow-Methods: PUT, DELETE\r\nAccess-Control-Allow-Headers: Content-Type, x-a\r\n";
     let (is_ok, requests) = send(ALLOW, Method::DELETE, "x-a", "1");

@@ -29,6 +29,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/events.js"),
     "\n",
+    include_str!("bootstrap/xhr.js"),
+    "\n",
     include_str!("bootstrap/css.js"),
     "\n",
     include_str!("bootstrap/stylesheets.js"),
@@ -118,6 +120,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
 
     // Resource fetch backing the bootstrap's `fetch()`
     register_global_fn(context, "__blitz_fetch", 6, fetch::fetch);
+    register_global_fn(context, "__blitz_decode", 2, fetch::decode);
 
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(
