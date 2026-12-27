@@ -220,25 +220,12 @@ async fn build_page_document(
 ) -> (SubDocumentAttr, String, Option<String>) {
     use blitz_dom::Document as _;
     use blitz_vibey_script::ScriptDocument;
-    use std::collections::HashMap;
 
     let document = ScriptDocument::from_markup(html, config);
 
     // The `ScriptFetcher` API is synchronous, so prefetch external script
     // sources asynchronously and serve them from memory.
-    let mut scripts: HashMap<Url, String> = HashMap::new();
-    for url in document.external_script_urls() {
-        if scripts.contains_key(&url) {
-            continue;
-        }
-        let request = Request::get(url.clone()).signal(signal.clone());
-        match net_provider.fetch_async(request).await {
-            Ok((_, bytes)) => {
-                scripts.insert(url, String::from_utf8_lossy(&bytes).into_owned());
-            }
-            Err(err) => tracing::error!("Failed to fetch script {url}: {err:?}"),
-        }
-    }
+    let scripts = fetch_scripts(document.external_script_urls(), net_provider, signal).await;
 
     let mut document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
     document.execute_scripts();
@@ -257,6 +244,37 @@ async fn build_page_document(
     (SubDocumentAttr::new(document), title, favicon_url)
 }
 
+/// Fetch scripts, all at the same time. The document still runs them in order.
+#[cfg(feature = "javascript")]
+async fn fetch_scripts(
+    urls: Vec<Url>,
+    net_provider: &StdNetProvider,
+    signal: &AbortSignal,
+) -> std::collections::HashMap<Url, String> {
+    let mut responses = std::collections::HashMap::new();
+    for url in urls {
+        responses.entry(url).or_insert_with_key(|url| {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let request = Request::get(url.clone()).signal(signal.clone());
+            let callback = Box::new(move |result| drop(sender.send(result)));
+            net_provider.fetch_with_callback(request, callback);
+            receiver
+        });
+    }
+
+    let mut scripts = std::collections::HashMap::new();
+    for (url, response) in responses {
+        match response.await {
+            Ok(Ok((_, bytes))) => {
+                scripts.insert(url, String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(Err(err)) => tracing::error!("Failed to fetch script {url}: {err:?}"),
+            Err(_) => tracing::error!("Failed to fetch script {url}"),
+        }
+    }
+    scripts
+}
+
 /// A [`blitz_vibey_script::ScriptFetcher`] which serves prefetched script sources from
 /// memory, falling back to the default fetcher (`file:` and `data:` URLs)
 #[cfg(feature = "javascript")]
@@ -271,5 +289,67 @@ impl blitz_vibey_script::ScriptFetcher for PrefetchedScriptFetcher {
             return Ok(source.clone());
         }
         blitz_vibey_script::DefaultScriptFetcher.fetch(url)
+    }
+}
+
+#[cfg(all(test, feature = "javascript"))]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    #[test]
+    fn scripts_are_fetched_at_the_same_time() {
+        const COUNT: usize = 4;
+        #[cfg(feature = "graviola")]
+        let _ = rustls_graviola::default_provider().install_default();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base: Url = format!("http://{}/", listener.local_addr().unwrap())
+            .parse()
+            .unwrap();
+        // This only responds once it has got all requests.
+        let server = std::thread::spawn(move || {
+            let requests: Vec<_> = (0..COUNT)
+                .map(|_| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut request = [0; 4096];
+                    let len = stream.read(&mut request).unwrap();
+                    let request = String::from_utf8_lossy(&request[..len]).into_owned();
+                    let path = request.split(' ').nth(1).unwrap().to_string();
+                    (stream, path)
+                })
+                .collect();
+            for (mut stream, path) in requests {
+                let status = if path == "/0" {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let len = path.len();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{path}"
+                )
+                .unwrap();
+            }
+        });
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let scripts = runtime.block_on(async {
+            // One of them twice
+            let urls = (0..COUNT).chain([1]);
+            let urls = urls.map(|i| base.join(&i.to_string()).unwrap()).collect();
+            let provider = StdNetProvider::new(None);
+            let signal = AbortSignal::default();
+            let fetch = fetch_scripts(urls, &provider, &signal);
+            let timeout = std::time::Duration::from_secs(10);
+            tokio::time::timeout(timeout, fetch).await.unwrap()
+        });
+        server.join().unwrap();
+        assert_eq!(scripts.len(), COUNT - 1);
+        assert_eq!(scripts[&base.join("3").unwrap()], "/3");
     }
 }
