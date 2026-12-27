@@ -301,8 +301,8 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::CustomState(_) => false,
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
             NonTSPseudoClass::PlaceholderShown => false,
-            NonTSPseudoClass::ReadWrite => false,
-            NonTSPseudoClass::ReadOnly => false,
+            NonTSPseudoClass::ReadWrite => self.element_state().contains(ElementState::READWRITE),
+            NonTSPseudoClass::ReadOnly => self.element_state().contains(ElementState::READONLY),
             NonTSPseudoClass::MozTableBorderNonzero => self
                 .element_data()
                 .and_then(super::presentational_hints::table_border_width)

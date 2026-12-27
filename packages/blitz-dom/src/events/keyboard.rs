@@ -168,10 +168,12 @@ impl BaseDocument {
             return;
         }
 
-        let input = self
+        let element = self
             .get_node(event.target)
-            .and_then(|node| node.element_data())
-            .and_then(|el| el.text_input_data());
+            .and_then(|node| node.element_data());
+        let input = element.and_then(|el| el.text_input_data());
+        let is_password = element.is_some_and(|el| el.is_password_input());
+        let is_read_only = element.is_some_and(|el| el.is_read_only_text_control());
         let before_input = match &event.data {
             DomEventData::Copy(data) | DomEventData::Cut(data) if default_prevented => {
                 if let Some(text) = data.clipboard_data().get_data("text/plain") {
@@ -179,6 +181,8 @@ impl BaseDocument {
                 }
                 None
             }
+            DomEventData::Copy(_) | DomEventData::Cut(_) if is_password => None,
+            DomEventData::Cut(_) | DomEventData::Paste(_) if is_read_only => None,
             DomEventData::Copy(_) => {
                 let text = match input {
                     Some(input) => input.editor.selected_text().map(str::to_owned),
@@ -221,11 +225,13 @@ impl BaseDocument {
         let element_data = node
             .element_data_mut()
             .expect("apply_generated_text_input_event called on a node that is not an element");
+        let is_read_only = element_data.is_read_only_text_control();
         let input_data = element_data
             .text_input_data_mut()
             .expect("apply_generated_text_input_event called on a node that is not a text input");
 
         match event {
+            GeneratedTextInputEvent::BeforeInput(_) if is_read_only => {}
             GeneratedTextInputEvent::BeforeInput(before_input) => {
                 self.queue_ua_event(node_id, DomEventData::BeforeInput(before_input), timestamp);
             }

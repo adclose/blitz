@@ -919,6 +919,7 @@ impl Node {
             data.element_state.set(ElementState::DISABLED, disabled);
             data.element_state.set(ElementState::ENABLED, !disabled);
             data.flush_is_focussable();
+            data.flush_read_write_state();
         }
         self.mark_ancestors_dirty();
     }

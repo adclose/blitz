@@ -323,7 +323,11 @@ impl TextInputData {
             | BlitzInputType::InsertCompositionText => {
                 let text = event.data.as_deref()?;
                 driver.clear_compose();
-                driver.insert_or_replace_selection(text);
+                if self.is_multiline {
+                    driver.insert_or_replace_selection(text);
+                } else {
+                    driver.insert_or_replace_selection(&single_line_text(text));
+                }
             }
             BlitzInputType::InsertLineBreak | BlitzInputType::InsertParagraph => {
                 driver.insert_or_replace_selection("\n");
@@ -928,6 +932,19 @@ impl TextInputData {
 
         None
     }
+}
+
+/// Text inserted into a single-line control (a paste or IME commit) without its line breaks,
+/// as browsers do: trailing ones are dropped and the rest become spaces.
+fn single_line_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let is_line_break = |c: char| c == '\n' || c == '\r';
+    if !text.contains(is_line_break) {
+        return text.into();
+    }
+    text.trim_end_matches(is_line_break)
+        .replace("\r\n", " ")
+        .replace(is_line_break, " ")
+        .into()
 }
 
 #[cfg(test)]

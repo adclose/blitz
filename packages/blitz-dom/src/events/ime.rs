@@ -93,6 +93,13 @@ impl BaseDocument {
         event: BlitzImeEvent,
     ) -> SmallVec<[GeneratedTextInputEvent; 4]> {
         let mut events = SmallVec::new();
+        if self
+            .get_node(target)
+            .and_then(|node| node.element_data())
+            .is_some_and(|element| element.is_read_only_text_control())
+        {
+            return events;
+        }
         let Some(input) = self
             .nodes
             .get_mut(target)
