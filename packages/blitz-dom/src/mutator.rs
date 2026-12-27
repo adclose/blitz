@@ -220,6 +220,7 @@ impl DocumentMutator<'_> {
 
     /// Set the text of a text or comment node
     pub fn set_node_text(&mut self, node_id: NodeId, value: &str) {
+        self.doc.record_text_mutation(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let node = &mut self.doc.nodes[node_id];
 
@@ -275,6 +276,7 @@ impl DocumentMutator<'_> {
         node_id: NodeId,
         text: &str,
     ) -> Result<(), AppendTextErr> {
+        self.doc.record_text_mutation(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let node = &mut self.doc.nodes[node_id];
         node.insert_damage(ALL_DAMAGE);
@@ -319,6 +321,7 @@ impl DocumentMutator<'_> {
     }
 
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
+        self.doc.record_attribute_mutation(node_id, &name);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
@@ -507,6 +510,10 @@ impl DocumentMutator<'_> {
     }
 
     pub fn clear_attribute(&mut self, node_id: NodeId, name: QualName) {
+        let element = self.doc.nodes[node_id].element_data();
+        if element.is_some_and(|element| element.attrs.iter().any(|attr| attr.name == name)) {
+            self.doc.record_attribute_mutation(node_id, &name);
+        }
         if self.doc.nodes[node_id].is_layer_root()
             && name.ns == ns!()
             && matches!(&*name.local, "popover" | "open")
@@ -723,6 +730,7 @@ impl DocumentMutator<'_> {
                     MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id })
                 );
             }
+            self.doc.record_removal(parent_id, node_id, index);
             self.maybe_record_node(parent_id);
         }
     }
@@ -1007,12 +1015,14 @@ impl DocumentMutator<'_> {
                 );
             }
 
+            self.doc.record_removal(old_parent_id, child_id, index);
             self.maybe_record_node(old_parent_id);
         }
 
         let new_parent = &mut self.doc.nodes[parent_id];
         new_parent.insert_damage(ALL_DAMAGE);
         let index = insert_children_fn(new_parent, child_ids);
+        self.doc.record_insertion(parent_id, child_ids, index);
 
         if new_parent_is_in_document {
             self.restyle_for_child_list_change(
@@ -1116,8 +1126,31 @@ impl DocumentMutator<'_> {
     }
 
     pub fn replace_node_with(&mut self, anchor_node_id: NodeId, new_node_ids: &[NodeId]) {
+        if let Some(parent_id) = self.parent_id(anchor_node_id) {
+            let previous_sibling = self.previous_sibling_id(anchor_node_id);
+            let next_sibling = self.next_sibling_id(anchor_node_id);
+            self.doc
+                .start_replacement(parent_id, previous_sibling, next_sibling);
+        }
         self.insert_nodes_before(anchor_node_id, new_node_ids);
         self.remove_node(anchor_node_id);
+        self.doc.finish_replacement();
+    }
+
+    /// Replace all children of `parent_id` with what `add_children` adds. Mutation observers see
+    /// this as one change. The existing children are detached rather than dropped, so that
+    /// references to them remain valid.
+    pub fn replace_all_children(
+        &mut self,
+        parent_id: NodeId,
+        add_children: impl FnOnce(&mut Self),
+    ) {
+        self.doc.start_replacement(parent_id, None, None);
+        for child_id in self.child_ids(parent_id) {
+            self.remove_node(child_id);
+        }
+        add_children(self);
+        self.doc.finish_replacement();
     }
 
     // === ParentNode / ChildNode mixin mutation methods ===
@@ -1174,11 +1207,13 @@ impl DocumentMutator<'_> {
     /// with the given nodes. The existing children are detached rather than
     /// dropped, so that references to them remain valid.
     pub fn replace_children(&mut self, parent_id: NodeId, node_ids: &[NodeId]) {
-        self.detach_all(node_ids);
-        for child_id in self.child_ids(parent_id) {
-            self.remove_node(child_id);
+        for node_id in node_ids {
+            // The existing children are detached below, along with the others.
+            if self.parent_id(*node_id) != Some(parent_id) {
+                self.detach_all(&[*node_id]);
+            }
         }
-        self.append_children(parent_id, node_ids);
+        self.replace_all_children(parent_id, |this| this.append_children(parent_id, node_ids));
     }
 
     /// ChildNode's `before()`: insert the nodes before `anchor_id`. The

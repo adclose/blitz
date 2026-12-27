@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use blitz_dom::BaseDocument;
+use boa_engine::object::builtins::JsPromise;
 use boa_engine::{Context, Finalize, JsResult, Source, Trace};
 use boa_runtime::Console;
 use boa_runtime::console::{ConsoleState, Logger};
@@ -59,6 +60,8 @@ pub(crate) struct ScriptRuntime {
     pub context: Context,
     pub ctx: DomCtx,
     module_loader: Rc<BlitzModuleLoader>,
+    /// The modules that haven't finished, and what they are called
+    running_modules: Vec<(JsPromise, String)>,
 }
 
 impl ScriptRuntime {
@@ -127,6 +130,7 @@ impl ScriptRuntime {
             context,
             ctx,
             module_loader,
+            running_modules: Vec::new(),
         };
 
         // Install JavaScript APIs after the native bindings.
@@ -149,10 +153,16 @@ impl ScriptRuntime {
         }
     }
 
-    /// Run pending promise jobs (microtasks)
+    /// Run pending promise jobs (microtasks), and notify mutation observers
     pub fn run_jobs(&mut self, description: &str) {
-        if let Err(error) = self.context.run_jobs() {
-            report_js_error(&self.ctx, &mut self.context, description, &error);
+        loop {
+            if let Err(error) = self.context.run_jobs() {
+                report_js_error(&self.ctx, &mut self.context, description, &error);
+            }
+            // Usually, a job has notified them.
+            if !crate::dom::mutation_observer::notify(&self.ctx, &mut self.context) {
+                return;
+            }
         }
     }
 

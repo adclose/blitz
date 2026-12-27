@@ -81,10 +81,7 @@ pub(super) fn set_inner_html(
     let mut mutr = doc.mutate();
     // Detach (rather than drop) any existing children so that JS wrappers
     // referencing them remain valid.
-    for child_id in mutr.child_ids(node_id) {
-        mutr.remove_node(child_id);
-    }
-    mutr.set_inner_html(node_id, &html);
+    mutr.replace_all_children(node_id, |mutr| mutr.set_inner_html(node_id, &html));
     drop(mutr);
     drop(doc);
     crate::dom::node::mark_scripts_started(&ctx, node_id);

@@ -10,6 +10,7 @@ pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod event;
 pub(crate) mod hyperlink;
+pub(crate) mod mutation_observer;
 pub(crate) mod node;
 pub(crate) mod selection;
 pub(crate) mod style;
@@ -228,6 +229,16 @@ pub(crate) fn to_rust_string(value: &JsValue, context: &mut Context) -> JsResult
 
 pub(crate) type NativeFnPtr = fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>;
 
+/// A function that may change the DOM. Mutation observers are notified in a microtask that is
+/// queued by the first change, so that it runs before those that the script queues afterwards.
+pub(crate) fn observed_function(body: NativeFnPtr) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, args, context| {
+        let result = body(this, args, context);
+        mutation_observer::queue_notification(context);
+        result
+    })
+}
+
 /// Define a method on a prototype object
 pub(crate) fn define_method(
     obj: &JsObject,
@@ -236,7 +247,7 @@ pub(crate) fn define_method(
     body: NativeFnPtr,
     context: &mut Context,
 ) {
-    let function = FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(body))
+    let function = FunctionObjectBuilder::new(context.realm(), observed_function(body))
         .name(JsString::from(name))
         .length(length)
         .build();
@@ -268,7 +279,7 @@ pub(crate) fn define_accessor(
             .build()
     });
     let setter = setter.map(|s| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(s))
+        FunctionObjectBuilder::new(context.realm(), observed_function(s))
             .name(JsString::from(format!("set {name}")))
             .length(1)
             .build()

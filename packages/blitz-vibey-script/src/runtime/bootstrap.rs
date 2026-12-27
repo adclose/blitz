@@ -29,6 +29,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/events.js"),
     "\n",
+    include_str!("bootstrap/mutation_observer.js"),
+    "\n",
     include_str!("bootstrap/xhr.js"),
     "\n",
     include_str!("bootstrap/css.js"),
@@ -121,6 +123,37 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // Resource fetch backing the bootstrap's `fetch()`
     register_global_fn(context, "__blitz_fetch", 6, fetch::fetch);
     register_global_fn(context, "__blitz_decode", 2, fetch::decode);
+
+    // `MutationObserver`
+    use crate::dom::mutation_observer;
+    register_global_fn(
+        context,
+        "__blitz_observe_mutations",
+        4,
+        mutation_observer::observe,
+    );
+    register_global_fn(
+        context,
+        "__blitz_disconnect_mutation_observer",
+        1,
+        mutation_observer::disconnect,
+    );
+    register_global_fn(
+        context,
+        "__blitz_take_mutation_records",
+        2,
+        mutation_observer::take_records,
+    );
+    register_global_fn(
+        context,
+        "__blitz_set_mutation_callback",
+        1,
+        |_, args, context| {
+            let ctx = crate::dom::dom_ctx(context)?;
+            ctx.state.borrow_mut().mutation_callback = args.first().and_then(JsValue::as_object);
+            Ok(JsValue::undefined())
+        },
+    );
 
     // CSS property support check, used by the style Proxy's `has` trap
     register_global_fn(
@@ -248,7 +281,7 @@ fn register_global_fn(
         .register_global_callable(
             JsString::from(name),
             length,
-            NativeFunction::from_fn_ptr(body),
+            crate::dom::observed_function(body),
         )
         .expect("failed to register global function");
 }

@@ -153,6 +153,10 @@ pub(crate) struct RuntimeState {
     pub scripts: ScriptQueue,
     /// What loads scripts
     pub sources: Option<Rc<Sources>>,
+    /// Notifies the mutation observer whose number it is called with
+    pub mutation_callback: Option<JsObject>,
+    /// Whether a microtask is going to notify the mutation observers
+    pub is_mutation_notification_queued: bool,
     /// The value of `document.currentScript`
     pub current_script: Option<NodeId>,
     /// Wakes the event loop, so that it polls the document

@@ -132,6 +132,15 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
             );
         };
     }
+    reflect!("title", "title");
+    reflect!("lang", "lang");
+    reflect!("dir", "dir");
+    reflect!("alt", "alt");
+    reflect!("name", "name");
+    reflect!("target", "target");
+    reflect!("slot", "slot");
+    reflect!("accessKey", "accesskey");
+    reflect!("htmlFor", "for");
     reflect!("rel", "rel");
     reflect!("as", "as");
     reflect!("integrity", "integrity");

@@ -420,6 +420,8 @@ pub struct BaseDocument {
     pending_selectionchange: Vec<NodeId>,
     /// Nodes being observed for layout size changes, refcounted per node.
     pub(crate) resize_observers: HashMap<NodeId, ResizeObserverEntry>,
+
+    pub(crate) mutation_observers: crate::mutation_observer::MutationObservers,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
 
@@ -698,6 +700,7 @@ impl BaseDocument {
             pending_events: EventQueue::default(),
             pending_selectionchange: Vec::new(),
             resize_observers: HashMap::new(),
+            mutation_observers: Default::default(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
@@ -1283,6 +1286,7 @@ impl BaseDocument {
     }
 
     pub fn set_style_property(&mut self, node_id: NodeId, name: &str, value: &str) {
+        let observed = self.observed_style(node_id);
         let node = &mut self.nodes[node_id];
         let did_change = node.element_data_mut().unwrap().set_style_property(
             name,
@@ -1292,10 +1296,14 @@ impl BaseDocument {
         );
         if did_change {
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+            if let Some(old_value) = observed {
+                self.record_style_mutation(node_id, old_value);
+            }
         }
     }
 
     pub fn remove_style_property(&mut self, node_id: NodeId, name: &str) {
+        let observed = self.observed_style(node_id);
         let node = &mut self.nodes[node_id];
         let did_change = node.element_data_mut().unwrap().remove_style_property(
             name,
@@ -1304,6 +1312,9 @@ impl BaseDocument {
         );
         if did_change {
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
+            if let Some(old_value) = observed {
+                self.record_style_mutation(node_id, old_value);
+            }
         }
     }
 

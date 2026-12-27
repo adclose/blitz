@@ -54,7 +54,9 @@ mod image_cache;
 /// Integration of taffy and the DOM.
 mod layout;
 mod media;
+mod mutation_observer;
 mod mutator;
+pub use mutation_observer::{MutationObserverOptions, ObservedMutation, ObservedMutationKind};
 mod query_selector;
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)

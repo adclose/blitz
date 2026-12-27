@@ -6,6 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
+use boa_engine::job::NativeAsyncJob;
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, Source, js_string};
@@ -27,13 +28,14 @@ enum Entry {
 /// A [`ModuleLoader`] which gets ES modules from the document's [`Sources`], resolving specifiers
 /// as URLs (relative to the importing module, or to the document base URL).
 ///
-/// The modules that `<script>`s need are loaded before these run, all at the same time. Only an
-/// `import()` in a running script has to wait.
+/// Everything that a module imports is loaded at the same time, before the module runs.
 pub(super) struct BlitzModuleLoader {
     sources: Rc<Sources>,
     base_url: Option<Url>,
     /// All modules by their URL, each of which exists once
     modules: RefCell<HashMap<Url, Entry>>,
+    /// The `import()`s that wait for a module
+    imports: RefCell<Vec<(Url, NativeAsyncJob)>>,
 }
 
 impl BlitzModuleLoader {
@@ -42,6 +44,7 @@ impl BlitzModuleLoader {
             sources,
             base_url,
             modules: RefCell::new(HashMap::new()),
+            imports: RefCell::default(),
         }
     }
 
@@ -192,7 +195,22 @@ impl BlitzModuleLoader {
         }
     }
 
-    /// Load a module and all that it imports, however long that takes.
+    /// Take the `import()`s whose modules have been loaded.
+    pub(super) fn take_loaded_imports(&self) -> Vec<NativeAsyncJob> {
+        let mut imports = self.imports.borrow_mut();
+        imports
+            .extract_if(.., |(url, _)| self.is_loaded(url))
+            .map(|(_, job)| job)
+            .collect()
+    }
+
+    pub(super) fn has_loaded_imports(&self) -> bool {
+        let imports = self.imports.borrow();
+        imports.iter().any(|(url, _)| self.is_loaded(url))
+    }
+
+    /// Load a module and all that it imports, however long that takes. Usually, that has happened
+    /// already.
     fn load_blocking(&self, url: &Url, context: &mut Context) -> JsResult<Module> {
         self.request(url);
         self.process_arrived(context);
@@ -237,6 +255,26 @@ impl ModuleLoader for BlitzModuleLoader {
         self.load_blocking(&url, &mut context.borrow_mut())
     }
 
+    fn start_dynamic_import(
+        self: Rc<Self>,
+        referrer: &Referrer,
+        request: &ModuleRequest,
+        job: NativeAsyncJob,
+        context: &mut Context,
+    ) -> Option<NativeAsyncJob> {
+        let specifier = request.specifier().to_std_string_escaped();
+        let Some(url) = self.resolve(referrer.path(), &specifier) else {
+            return Some(job);
+        };
+        self.request(&url);
+        self.process_arrived(context);
+        if self.is_loaded(&url) {
+            return Some(job);
+        }
+        self.imports.borrow_mut().push((url, job));
+        None
+    }
+
     fn init_import_meta(
         self: Rc<Self>,
         import_meta: &JsObject,
@@ -263,13 +301,25 @@ impl ScriptRuntime {
     pub fn eval_module(&mut self, module: &Module, description: &str) {
         let promise = module.load_link_evaluate(&mut self.context);
         self.run_jobs(description);
-        if let PromiseState::Rejected(reason) = promise.state() {
-            report_js_error(
-                &self.ctx,
-                &mut self.context,
-                description,
-                &JsError::from_opaque(reason),
-            );
+        self.running_modules
+            .push((promise, description.to_string()));
+        self.report_module_errors();
+    }
+
+    /// Report the errors of modules, which may still be waiting for something with `await`.
+    pub(super) fn report_module_errors(&mut self) {
+        let mut errors = Vec::new();
+        self.running_modules
+            .retain(|(promise, description)| match promise.state() {
+                PromiseState::Pending => true,
+                PromiseState::Fulfilled(_) => false,
+                PromiseState::Rejected(reason) => {
+                    errors.push((JsError::from_opaque(reason), description.clone()));
+                    false
+                }
+            });
+        for (error, description) in errors {
+            report_js_error(&self.ctx, &mut self.context, &description, &error);
         }
     }
 }

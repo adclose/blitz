@@ -22,7 +22,7 @@ use super::{ScriptRuntime, events::report_js_error};
 use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
 use crate::state::{DomCtx, ReadyState};
 
-/// How long an `import()` may block the page
+/// How long the page may be blocked if a module is missing that should have been loaded
 const MAX_BLOCKING_TIME: Duration = Duration::from_secs(60);
 
 /// The source of a script, or why it can't be loaded
@@ -317,6 +317,16 @@ impl ScriptRuntime {
         let mut ran = false;
         loop {
             self.load_modules();
+            let imports = self.module_loader.take_loaded_imports();
+            if !imports.is_empty() {
+                ran = true;
+                for job in imports {
+                    self.context.enqueue_job(job.into());
+                }
+                self.run_jobs("import()");
+                continue;
+            }
+            self.report_module_errors();
             if let Some(job) = self.next_job() {
                 ran = true;
                 self.run_job(job);
@@ -350,6 +360,9 @@ impl ScriptRuntime {
 
     /// Whether a script waits only for its turn, not for the network
     pub fn has_loaded_scripts(&self) -> bool {
+        if self.module_loader.has_loaded_imports() {
+            return true;
+        }
         let state = self.ctx.state.borrow();
         let mut jobs = state.scripts.jobs.iter();
         jobs.any(|job| match &job.source {

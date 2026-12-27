@@ -507,6 +507,11 @@ impl Document for ScriptDocument {
         }
 
         ran |= self.flush_pending_dom_events();
+        if self.inner.borrow().has_pending_mutation_observers() {
+            // Of a change that no script has made
+            self.runtime.run_jobs("mutation observers");
+            ran = true;
+        }
         if self.runtime.run_due_timers() {
             ran = true;
             ran |= self.flush_pending_dom_events();

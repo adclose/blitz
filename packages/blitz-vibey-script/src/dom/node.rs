@@ -254,13 +254,12 @@ pub(crate) fn set_text_content(
     } else {
         // Detach (rather than drop) any existing children so that JS wrappers
         // referencing them remain valid.
-        for child_id in mutr.child_ids(node_id) {
-            mutr.remove_node(child_id);
-        }
-        if !text.is_empty() {
-            let text_id = mutr.create_text_node(&text);
-            mutr.append_children(node_id, &[text_id]);
-        }
+        mutr.replace_all_children(node_id, |mutr| {
+            if !text.is_empty() {
+                let text_id = mutr.create_text_node(&text);
+                mutr.append_children(node_id, &[text_id]);
+            }
+        });
     }
     drop(mutr);
     drop(doc);
@@ -517,8 +516,7 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
             let mut doc = ctx.doc.borrow_mut();
             let mut mutr = doc.mutate();
             detach_all(&mut mutr, &node_ids);
-            mutr.insert_nodes_before(old_id, &node_ids);
-            mutr.remove_node(old_id);
+            mutr.replace_node_with(old_id, &node_ids);
         }
         run_inserted_scripts(&ctx, &node_ids, context);
     }

@@ -16,24 +16,14 @@ type Respond = Box<dyn FnOnce(Result<&str, &str>) + Send>;
 #[derive(Default)]
 struct Server {
     requests: Mutex<HashMap<String, Respond>>,
-    /// Answers right away
-    files: HashMap<&'static str, &'static str>,
 }
 
 impl Server {
     fn add(&self, url: String, respond: Respond) {
         let name = url.strip_prefix("http://a.test/").unwrap_or(&url);
-        match self.files.get(name) {
-            Some(code) => respond(Ok(code)),
-            None => {
-                let previous = self
-                    .requests
-                    .lock()
-                    .unwrap()
-                    .insert(name.to_string(), respond);
-                assert!(previous.is_none(), "{name} was requested twice");
-            }
-        }
+        let mut requests = self.requests.lock().unwrap();
+        let previous = requests.insert(name.to_string(), respond);
+        assert!(previous.is_none(), "{name} was requested twice");
     }
 
     fn requested(&self) -> Vec<String> {
@@ -80,14 +70,7 @@ struct Page {
 
 impl Page {
     fn new(html: &str) -> Self {
-        Self::with_files(html, [])
-    }
-
-    fn with_files<const N: usize>(html: &str, files: [(&'static str, &'static str); N]) -> Self {
-        let server = Arc::new(Server {
-            files: files.into(),
-            ..Default::default()
-        });
+        let server = Arc::new(Server::default());
         let head = r#"<script>
             const log = __blitz_send_message;
             document.addEventListener("DOMContentLoaded", () => log("dom " + document.readyState));
@@ -272,31 +255,42 @@ fn modules_that_fail() {
 
 #[test]
 fn dynamic_imports() {
-    let mut page = Page::with_files(
+    let mut page = Page::new(
         r#"
+        <script>
+            import("./chunk.js").then(({ chunk }) => log(chunk));
+            setTimeout(() => log("timer"));
+        </script>
         <script type="module">
-            const { chunk } = await import("./chunk.js");
-            log(chunk);
-            import("./gone.js").catch((error) => log(error.name));
+            await import("./gone.js").catch((error) => log(error.name));
+            await import("./invalid.js").catch((error) => log(error.name));
+            log("done");
+            throw new Error("mine");
         </script>
         "#,
-        [
-            (
-                "chunk.js",
-                "import { part } from './part.js'; export const chunk = 'chunk ' + part",
-            ),
-            ("part.js", "export const part = 'part'"),
-            ("gone.js", "syntax error"),
-        ],
     );
+    // The page goes on without them.
     page.doc.poll(None);
-    page.expect(&[
-        "chunk part",
-        "SyntaxError",
-        "dom interactive",
-        "load complete",
-    ]);
+    page.expect(&["dom interactive", "load complete", "timer"]);
+    page.respond(
+        "chunk.js",
+        Ok("import { part } from './part.js'; export const chunk = 'chunk ' + part"),
+    );
+    page.expect(&[]);
+    page.respond("part.js", Ok("export const part = 'part'"));
+    page.expect(&["chunk part"]);
     page.expect_no_errors();
+    page.respond("gone.js", Err("HTTP 404"));
+    page.expect(&["TypeError"]);
+    page.respond("invalid.js", Ok("syntax error"));
+    page.expect(&["SyntaxError", "done"]);
+    assert_eq!(page.doc.take_js_errors().len(), 1);
+
+    // Both get the same module, which only runs once.
+    page.doc
+        .eval("for (const i of [1, 2]) import('./once.js').then((m) => log(i + m.default))");
+    page.respond("once.js", Ok("log('running'); export default '!'"));
+    page.expect(&["running", "1!", "2!"]);
 }
 
 /// Bundlers load the stylesheet of a chunk like this before its code.

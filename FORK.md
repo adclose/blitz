@@ -42,8 +42,11 @@ anything else, use upstream. The licenses are unchanged.
 - The scripts of a page are fetched at the same time, and still run in order.
 - Scripts that other scripts insert are loaded over the network, as are the imports of modules.
   `async`, `defer`, `nomodule`, `document.currentScript`, and the `load` and `error` events of
-  scripts and stylesheets work. An `import()` blocks the page until the module has been loaded. This
+  scripts and stylesheets work. The page stays responsive while an `import()` is loading. This
   builds on #2056 below.
+- `MutationObserver`. Nothing is recorded unless something observes the DOM. Changes that the parser
+  makes aren't reported, as scripts run after the page has been parsed.
+- Setting a style property to the value that it already has doesn't restyle the element.
 - Responses larger than 256 MiB, after decompression, are refused.
 - `fetch()` and `XMLHttpRequest` work over the network, with `FormData` and abort signals. Other origins have to
   allow access with CORS, which `blitz-net` checks. Cookies are never sent to other origins. Bodies

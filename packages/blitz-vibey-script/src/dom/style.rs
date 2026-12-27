@@ -177,7 +177,7 @@ fn set_property(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
         ctx.doc
             .borrow()
             .style_attr_set_property(&style_attr, &name, &value, important);
-    // `None` means the declaration was invalid: ignore it (per CSSOM)
+    // `None` means the declaration was invalid (which CSSOM ignores) or changes nothing
     if let Some(new_style_attr) = new_style_attr {
         write_style_attr(&ctx, node_id, &new_style_attr);
     }

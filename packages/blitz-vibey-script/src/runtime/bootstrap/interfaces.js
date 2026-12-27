@@ -57,32 +57,43 @@
                 const el = this;
                 const classes = () =>
                     (el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
-                const write = (list) => el.setAttribute("class", list.join(" "));
+                const write = (list) => {
+                    if (list.length > 0 || el.hasAttribute("class")) el.setAttribute("class", list.join(" "));
+                };
+                const check = (names) => names.map((name) => {
+                    name = String(name);
+                    if (name === "") throw new DOMException("The class must not be empty", "SyntaxError");
+                    if (/[\t\n\f\r ]/.test(name)) {
+                        throw new DOMException("The class must not contain spaces", "InvalidCharacterError");
+                    }
+                    return name;
+                });
                 return {
                     add(...names) {
+                        names = check(names);
                         const list = classes();
-                        for (const name of names.map(String)) {
+                        for (const name of names) {
                             if (!list.includes(name)) list.push(name);
                         }
                         write(list);
                     },
                     remove(...names) {
-                        const removed = names.map(String);
+                        const removed = check(names);
                         write(classes().filter((name) => !removed.includes(name)));
                     },
                     toggle(name, force) {
-                        name = String(name);
+                        [name] = check([name]);
                         const list = classes();
                         const has = list.includes(name);
                         const shouldHave = force !== undefined ? Boolean(force) : !has;
+                        if (has === shouldHave) return has;
                         if (shouldHave && !has) list.push(name);
                         if (!shouldHave && has) list.splice(list.indexOf(name), 1);
                         write(list);
                         return shouldHave;
                     },
                     replace(token, newToken) {
-                        token = String(token);
-                        newToken = String(newToken);
+                        [token, newToken] = check([token, newToken]);
                         const list = classes();
                         if (!list.includes(token)) return false;
                         const first = list.findIndex((name) => name === token || name === newToken);
