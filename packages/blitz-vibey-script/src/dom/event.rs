@@ -20,13 +20,23 @@ use crate::state::DomCtx;
 #[derive(Trace, Finalize, JsData)]
 pub(crate) struct EventRef {
     #[unsafe_ignore_trace]
-    cancelable: bool,
+    cancelable: Cell<bool>,
     #[unsafe_ignore_trace]
     pub prevented: Cell<bool>,
     #[unsafe_ignore_trace]
     pub stopped: Cell<bool>,
     #[unsafe_ignore_trace]
     pub stopped_immediate: Cell<bool>,
+    #[unsafe_ignore_trace]
+    pub dispatching: Cell<bool>,
+}
+
+impl EventRef {
+    pub(crate) fn prevent_default(&self) {
+        if self.cancelable.get() {
+            self.prevented.set(true);
+        }
+    }
 }
 
 pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
@@ -80,11 +90,7 @@ fn event_ref<T>(this: &JsValue, f: impl FnOnce(&EventRef) -> T) -> Option<T> {
 }
 
 fn prevent_default(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    event_ref(this, |event| {
-        if event.cancelable {
-            event.prevented.set(true);
-        }
-    });
+    event_ref(this, EventRef::prevent_default);
     Ok(JsValue::undefined())
 }
 
@@ -135,10 +141,11 @@ pub(crate) fn create_event_at(
     let event = JsObject::from_proto_and_data(
         Some(proto),
         EventRef {
-            cancelable,
+            cancelable: Cell::new(cancelable),
             prevented: Cell::default(),
             stopped: Cell::default(),
             stopped_immediate: Cell::default(),
+            dispatching: Cell::default(),
         },
     );
     define_value(&event, "type", js_str(event_type), context);
@@ -160,13 +167,48 @@ pub(crate) fn create_event_at(
     event
 }
 
+/// `__blitz_create_event(type, bubbles, cancelable)`: an event for scripts to dispatch
+pub(crate) fn create_script_event(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = super::dom_ctx(context)?;
+    let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    let flag = |index: usize| args.get(index).is_some_and(JsValue::to_boolean);
+    let (bubbles, cancelable) = (flag(1), flag(2));
+    let target = JsValue::null();
+    let event = create_event(&ctx, &event_type, bubbles, cancelable, &target, context);
+    define_value(&event, "isTrusted", JsValue::from(false), context);
+    define_value(&event, "eventPhase", JsValue::from(0), context);
+    Ok(event.into())
+}
+
+/// `__blitz_init_event(event, cancelable)`: reset the flags of an event for `initEvent()`
+pub(crate) fn init_script_event(
+    _: &JsValue,
+    args: &[JsValue],
+    _: &mut Context,
+) -> JsResult<JsValue> {
+    let cancelable = args.get(1).is_some_and(JsValue::to_boolean);
+    let is_dispatching = event_ref(args.first().unwrap_or(&JsValue::undefined()), |event| {
+        if !event.dispatching.get() {
+            event.cancelable.set(cancelable);
+            event.prevented.set(false);
+            event.stopped.set(false);
+            event.stopped_immediate.set(false);
+        }
+        event.dispatching.get()
+    });
+    Ok(JsValue::from(is_dispatching == Some(false)))
+}
+
 /// Make `event` an instance of the interface `name` (a global defined by the bootstrap
-/// script), which is made to inherit from `Event`.
-fn set_event_interface(ctx: &DomCtx, event: &JsObject, name: &str, context: &mut Context) {
+/// script).
+fn set_event_interface(event: &JsObject, name: &str, context: &mut Context) {
     let Some(proto) = interface_prototype(name, context) else {
         return;
     };
-    proto.set_prototype(Some(ctx.state.borrow().protos().event.clone()));
     event.set_prototype(Some(proto));
 }
 
@@ -378,6 +420,21 @@ pub(crate) fn create_event_for_dom_event(
         define_value(&event, "isTrusted", JsValue::from(false), context);
     }
 
+    let interface = match dom_event.name() {
+        "click" | "auxclick" | "contextmenu" => "PointerEvent",
+        "dblclick" => "MouseEvent",
+        "focus" | "blur" | "focusin" | "focusout" => "FocusEvent",
+        "input" => "InputEvent",
+        "wheel" => "WheelEvent",
+        name if name.starts_with("mouse") => "MouseEvent",
+        name if name.starts_with("pointer") => "PointerEvent",
+        name if name.starts_with("touch") => "TouchEvent",
+        name if name.starts_with("key") => "KeyboardEvent",
+        name if name.starts_with("drag") || name == "drop" => "DragEvent",
+        _ => "Event",
+    };
+    set_event_interface(&event, interface, context);
+
     match &dom_event.data {
         DomEventData::PointerMove(pointer)
         | DomEventData::PointerDown(pointer)
@@ -434,7 +491,7 @@ pub(crate) fn create_event_for_dom_event(
             define_value(&event, "elapsedTime", elapsed, context);
             let pseudo = js_str(&animation.pseudo_element);
             define_value(&event, "pseudoElement", pseudo, context);
-            set_event_interface(ctx, &event, "AnimationEvent", context);
+            set_event_interface(&event, "AnimationEvent", context);
         }
 
         DomEventData::TransitionRun(transition)
@@ -447,7 +504,7 @@ pub(crate) fn create_event_for_dom_event(
             define_value(&event, "elapsedTime", elapsed, context);
             let pseudo = js_str(&transition.pseudo_element);
             define_value(&event, "pseudoElement", pseudo, context);
-            set_event_interface(ctx, &event, "TransitionEvent", context);
+            set_event_interface(&event, "TransitionEvent", context);
         }
 
         DomEventData::Copy(clipboard)
@@ -458,14 +515,14 @@ pub(crate) fn create_event_for_dom_event(
             }
             let data = DataTransferRef::wrap(clipboard.clipboard_data.clone(), context);
             define_value(&event, "clipboardData", data.into(), context);
-            set_event_interface(ctx, &event, "ClipboardEvent", context);
+            set_event_interface(&event, "ClipboardEvent", context);
         }
 
         DomEventData::CompositionStart(composition)
         | DomEventData::CompositionUpdate(composition)
         | DomEventData::CompositionEnd(composition) => {
             define_value(&event, "data", js_str(&composition.data), context);
-            set_event_interface(ctx, &event, "CompositionEvent", context);
+            set_event_interface(&event, "CompositionEvent", context);
         }
 
         DomEventData::BeforeInput(before_input) => {
@@ -496,7 +553,7 @@ pub(crate) fn create_event_for_dom_event(
                 },
                 context,
             );
-            set_event_interface(ctx, &event, "InputEvent", context);
+            set_event_interface(&event, "InputEvent", context);
         }
 
         DomEventData::Input(input) => {
@@ -510,11 +567,11 @@ pub(crate) fn create_event_for_dom_event(
                 None => JsValue::null(),
             };
             define_value(&event, "submitter", submitter, context);
-            set_event_interface(ctx, &event, "SubmitEvent", context);
+            set_event_interface(&event, "SubmitEvent", context);
         }
 
         DomEventData::SelectionChange | DomEventData::Load | DomEventData::Error => {
-            set_event_interface(ctx, &event, "Event", context)
+            set_event_interface(&event, "Event", context)
         }
 
         _ => {}

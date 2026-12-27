@@ -27,6 +27,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/interfaces.js"),
     "\n",
+    include_str!("bootstrap/events.js"),
+    "\n",
     include_str!("bootstrap/css.js"),
     "\n",
     include_str!("bootstrap/stylesheets.js"),
@@ -96,6 +98,19 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         "removeEventListener",
         2,
         events::window_remove_event_listener,
+    );
+    register_global_fn(context, "dispatchEvent", 1, events::dispatch_event);
+    register_global_fn(
+        context,
+        "__blitz_create_event",
+        3,
+        crate::dom::event::create_script_event,
+    );
+    register_global_fn(
+        context,
+        "__blitz_init_event",
+        2,
+        crate::dom::event::init_script_event,
     );
 
     // Embedder message channel (see `ScriptDocument::take_messages`)

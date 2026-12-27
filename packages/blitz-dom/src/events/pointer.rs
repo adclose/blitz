@@ -5,8 +5,8 @@ use stylo_taffy::CopyStyleGetters;
 
 use blitz_traits::{
     events::{
-        BlitzInputEvent, BlitzPointerEvent, DomEventData, MouseEventButton, MouseEventButtons,
-        PointerKind,
+        BlitzInputEvent, BlitzPointerEvent, BlitzPointerId, DomEventData, MouseEventButton,
+        MouseEventButtons, Point, PointerCoords, PointerDetails, PointerKind,
     },
     navigation::{NavigationOptions, NavigationTarget},
     time::Timestamp,
@@ -630,6 +630,36 @@ pub(crate) fn handle_pointerup(
                 doc.queue_ua_event(target, DomEventData::AuxClick(event.clone()), timestamp);
             }
         }
+    }
+}
+
+impl BaseDocument {
+    /// Do what clicking an element does, such as following a link, for a click by a script.
+    pub fn activate_by_script(&mut self, target: NodeId) {
+        if self.get_node(target).is_none() {
+            return;
+        }
+        let event = BlitzPointerEvent {
+            id: BlitzPointerId::MOUSE,
+            is_primary: true,
+            coords: PointerCoords {
+                page_x: 0.0,
+                page_y: 0.0,
+                screen_x: 0.0,
+                screen_y: 0.0,
+                client_x: 0.0,
+                client_y: 0.0,
+            },
+            button: MouseEventButton::Main,
+            buttons: MouseEventButtons::None,
+            mods: Default::default(),
+            details: PointerDetails::default(),
+            element: Point::default(),
+            active_pointers: Default::default(),
+        };
+        let click_count = std::mem::replace(&mut self.click_count, 1);
+        handle_click(self, target, &event, self.frame_time());
+        self.click_count = click_count;
     }
 }
 

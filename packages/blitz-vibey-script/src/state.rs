@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use blitz_dom::{BaseDocument, NodeId};
 use boa_engine::object::JsObject;
-use boa_engine::{Finalize, JsData, Trace};
+use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string};
 use url::Url;
 
 use crate::clock::ScriptClock;
@@ -50,6 +50,45 @@ pub(crate) struct Listener {
     pub callback: JsObject,
     pub capture: bool,
     pub once: bool,
+}
+
+impl Listener {
+    /// The event type and listener given to `addEventListener` or `removeEventListener`
+    pub(crate) fn from_args(
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<Option<(String, Self)>> {
+        let event_type =
+            crate::dom::to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+        let Some(callback) = args.get(1).and_then(JsValue::as_object) else {
+            return Ok(None);
+        };
+        let mut listener = Self {
+            callback,
+            capture: false,
+            once: false,
+        };
+        match args.get(2).map(|options| (options, options.as_object())) {
+            Some((_, Some(options))) => {
+                listener.capture = options.get(js_string!("capture"), context)?.to_boolean();
+                listener.once = options.get(js_string!("once"), context)?.to_boolean();
+            }
+            Some((options, None)) => listener.capture = options.to_boolean(),
+            None => {}
+        }
+        Ok(Some((event_type, listener)))
+    }
+
+    /// Whether this is the same registration as `other`, which can't exist twice.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        JsObject::equals(&self.callback, &other.callback) && self.capture == other.capture
+    }
+
+    pub(crate) fn add_to(self, listeners: &mut Vec<Self>) {
+        if !listeners.iter().any(|other| other.is_same(&self)) {
+            listeners.push(self);
+        }
+    }
 }
 
 pub(crate) type ListenerMap = HashMap<String, Vec<Listener>>;

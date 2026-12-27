@@ -62,6 +62,13 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_method(proto, "addEventListener", 2, add_event_listener, context);
     define_method(
         proto,
+        "dispatchEvent",
+        1,
+        crate::runtime::dispatch_event,
+        context,
+    );
+    define_method(
+        proto,
         "removeEventListener",
         2,
         remove_event_listener,
@@ -607,51 +614,11 @@ fn add_event_listener(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let Some(callback) = args.get(1).and_then(|value| value.as_object()) else {
-        return Ok(JsValue::undefined());
-    };
-    if !callback.is_callable() {
-        return Ok(JsValue::undefined());
+    if let Some((event_type, listener)) = Listener::from_args(args, context)? {
+        let mut state = ctx.state.borrow_mut();
+        let listeners = state.node_listeners.entry(node_id).or_default();
+        listener.add_to(listeners.entry(event_type).or_default());
     }
-
-    // Parse options (bool `capture` or `{ capture, once }`)
-    let mut capture = false;
-    let mut once = false;
-    match args.get(2) {
-        Some(options) if options.is_object() => {
-            let options = options.as_object().unwrap();
-            capture = options
-                .get(boa_engine::js_string!("capture"), context)?
-                .to_boolean();
-            once = options
-                .get(boa_engine::js_string!("once"), context)?
-                .to_boolean();
-        }
-        Some(options) => capture = options.to_boolean(),
-        None => {}
-    }
-
-    let mut state = ctx.state.borrow_mut();
-    let listeners = state
-        .node_listeners
-        .entry(node_id)
-        .or_default()
-        .entry(event_type)
-        .or_default();
-
-    // Duplicate listeners (same callback + capture flag) are ignored
-    if !listeners
-        .iter()
-        .any(|l| JsObject::equals(&l.callback, &callback) && l.capture == capture)
-    {
-        listeners.push(Listener {
-            callback,
-            capture,
-            once,
-        });
-    }
-
     Ok(JsValue::undefined())
 }
 
@@ -662,29 +629,15 @@ fn remove_event_listener(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let event_type = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let Some(callback) = args.get(1).and_then(|value| value.as_object()) else {
-        return Ok(JsValue::undefined());
-    };
-
-    let capture = match args.get(2) {
-        Some(options) if options.is_object() => options
-            .as_object()
-            .unwrap()
-            .get(boa_engine::js_string!("capture"), context)?
-            .to_boolean(),
-        Some(options) => options.to_boolean(),
-        None => false,
-    };
-
-    let mut state = ctx.state.borrow_mut();
-    if let Some(listeners) = state
-        .node_listeners
-        .get_mut(&node_id)
-        .and_then(|map| map.get_mut(&event_type))
-    {
-        listeners.retain(|l| !(JsObject::equals(&l.callback, &callback) && l.capture == capture));
+    if let Some((event_type, listener)) = Listener::from_args(args, context)? {
+        let mut state = ctx.state.borrow_mut();
+        if let Some(listeners) = state
+            .node_listeners
+            .get_mut(&node_id)
+            .and_then(|map| map.get_mut(&event_type))
+        {
+            listeners.retain(|other| !other.is_same(&listener));
+        }
     }
-
     Ok(JsValue::undefined())
 }
