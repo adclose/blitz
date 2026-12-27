@@ -23,6 +23,8 @@ use crate::timers::TimerQueue;
 pub(crate) struct DomProtos {
     pub node: JsObject,
     pub element: JsObject,
+    pub interfaces: crate::dom::element::Interfaces,
+    pub fragment: JsObject,
     pub character_data: JsObject,
     pub document: JsObject,
     pub event: JsObject,
@@ -114,6 +116,8 @@ pub(crate) struct RuntimeState {
     /// by the *same* JS object: scripts rely on object identity (`===`) and on
     /// expando properties persisting across accesses.
     pub node_wrappers: HashMap<NodeId, JsObject>,
+    /// The list that `childNodes` has returned last, with the node and its children then
+    pub last_child_nodes: Option<(NodeId, Vec<NodeId>, JsValue)>,
     /// The document's single JS Selection wrapper.
     pub selection: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
@@ -161,6 +165,16 @@ pub(crate) struct RuntimeState {
     pub mutation_callback: Option<JsObject>,
     /// Whether a microtask is going to notify the mutation observers
     pub is_mutation_notification_queued: bool,
+    /// The functions of the bootstrap script that call the classes of custom elements
+    pub custom_element_callbacks: Option<crate::dom::custom_elements::Callbacks>,
+    /// The names of elements that `customElements` has definitions for
+    pub custom_element_names: HashSet<String>,
+    /// The contents of templates that scripts have seen, in which custom elements stay as they are
+    pub template_contents: HashSet<NodeId>,
+    /// The documents apart from the one that is shown, with their content types
+    pub other_documents: HashMap<NodeId, String>,
+    /// To which of these the nodes that they have created belong
+    pub document_of_created: HashMap<NodeId, NodeId>,
     /// The value of `document.currentScript`
     pub current_script: Option<NodeId>,
     /// Wakes the event loop, so that it polls the document

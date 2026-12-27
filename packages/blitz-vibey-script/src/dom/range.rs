@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use blitz_dom::node::NodeData;
-use blitz_dom::{BoundaryPoint, BoundingRect, LiveRange, NodeId};
+use blitz_dom::{BoundaryPoint, BoundingRect, LiveNodePointer, LiveRange, NodeId};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, Finalize, JsArgs, JsData, JsNativeError, JsResult, JsValue, Trace};
@@ -207,4 +207,64 @@ fn range_rects(
         }
     }
     rects
+}
+
+// === NodeIterator ===
+
+#[derive(Trace, Finalize, JsData)]
+struct PointerRef {
+    #[unsafe_ignore_trace]
+    pointer: LiveNodePointer,
+}
+
+fn node_arg(value: &JsValue) -> JsResult<NodeId> {
+    node_id_of_value(value).ok_or_else(|| {
+        JsNativeError::typ()
+            .with_message("the argument is not a node")
+            .into()
+    })
+}
+
+fn with_pointer<R>(value: &JsValue, f: impl FnOnce(&LiveNodePointer) -> R) -> JsResult<R> {
+    let object = value.as_object();
+    let pointer = object.as_ref().and_then(|o| o.downcast_ref::<PointerRef>());
+    let pointer = pointer.ok_or_else(|| JsNativeError::typ().with_message("not a pointer"))?;
+    Ok(f(&pointer.pointer))
+}
+
+/// `__blitz_create_pointer(root)`: a handle for the functions below
+pub(crate) fn create_pointer(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let root = node_arg(args.get_or_undefined(0))?;
+    let pointer = ctx.doc.borrow_mut().create_live_node_pointer(root);
+    Ok(JsObject::from_proto_and_data(None, PointerRef { pointer }).into())
+}
+
+/// `__blitz_get_pointer(pointer)`: `[node, isBefore]`
+pub(crate) fn get_pointer(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let (node_id, is_before) = with_pointer(args.get_or_undefined(0), LiveNodePointer::get)?;
+    let values: [JsValue; 2] = [
+        node_wrapper(&ctx, node_id, context).into(),
+        is_before.into(),
+    ];
+    Ok(JsArray::from_iter(values, context).into())
+}
+
+/// `__blitz_set_pointer(pointer, node, isBefore)`
+pub(crate) fn set_pointer(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let node_id = node_arg(args.get_or_undefined(1))?;
+    let is_before = args.get_or_undefined(2).to_boolean();
+    with_pointer(args.get_or_undefined(0), |pointer| {
+        pointer.set(node_id, is_before)
+    })?;
+    Ok(JsValue::undefined())
 }

@@ -1,11 +1,10 @@
 //! Element attributes and reflected HTML attributes.
 
-use crate::dom::{define_value, js_str, to_rust_string};
 use crate::dom::{dom_ctx, dom_exception, this_node_id};
+use crate::dom::{js_str, to_rust_string};
 use crate::state::DomCtx;
 use blitz_dom::{LocalName, Namespace, NodeId, Prefix, QualName};
-use boa_engine::object::JsObject;
-use boa_engine::{Context, JsArgs, JsResult, JsValue};
+use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
 
 /// Construct a `QualName` for an attribute (no namespace)
 pub(crate) fn attr_name(local: &str) -> QualName {
@@ -255,31 +254,90 @@ pub(super) fn get_attribute_names(
     Ok(boa_engine::object::builtins::JsArray::from_iter(names, context).into())
 }
 
-/// `element.attributes`: a snapshot `NamedNodeMap` — an array-like of
-/// `Attr`-shaped objects (`name`, `value`, `nodeName`, `nodeValue`), which is
-/// what jQuery's `.data()` walks to collect `data-*` attributes.
-pub(super) fn attributes(
-    this: &JsValue,
-    _: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
+// === What `bootstrap/attributes.js` is built on ===
+
+/// `__blitz_attributes(element)`: an array of `[namespace, prefix, localName, value]`
+pub(crate) fn list(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    use boa_engine::object::builtins::JsArray;
     let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let items: Vec<JsValue> = read_attrs(&ctx, node_id)
+    let node_id = this_node_id(args.get_or_undefined(0))?;
+    let attrs = {
+        let doc = ctx.doc.borrow();
+        let element = doc.get_node(node_id).and_then(|node| node.element_data());
+        let element = element
+            .ok_or_else(|| JsNativeError::typ().with_message("the argument is not an element"))?;
+        element.attrs().to_vec()
+    };
+    let non_empty = |text: &str| match text {
+        "" => JsValue::null(),
+        text => js_str(text),
+    };
+    let attrs: Vec<JsValue> = attrs
         .into_iter()
-        .map(|(name, value)| {
-            let attr = JsObject::with_object_proto(context.intrinsics());
-            define_value(&attr, "name", js_str(&name), context);
-            define_value(&attr, "nodeName", js_str(&name), context);
-            define_value(&attr, "localName", js_str(&name), context);
-            define_value(&attr, "value", js_str(&value), context);
-            define_value(&attr, "nodeValue", js_str(&value), context);
-            define_value(&attr, "specified", JsValue::from(true), context);
-            attr.into()
+        .map(|attr| {
+            let fields = [
+                non_empty(&attr.name.ns),
+                non_empty(attr.name.prefix.as_deref().unwrap_or_default()),
+                js_str(&attr.name.local),
+                js_str(&attr.value),
+            ];
+            JsArray::from_iter(fields, context).into()
         })
         .collect();
-    let map = boa_engine::object::builtins::JsArray::from_iter(items.iter().cloned(), context);
-    Ok(map.into())
+    Ok(JsArray::from_iter(attrs, context).into())
+}
+
+/// `__blitz_set_attribute(element, namespace, prefix, localName, value)`, with names that are
+/// known to be valid
+pub(crate) fn set(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(args.get_or_undefined(0))?;
+    let (namespace, prefix) = (
+        optional_text(args.get_or_undefined(1), context)?,
+        optional_text(args.get_or_undefined(2), context)?,
+    );
+    let local = LocalName::from(to_rust_string(args.get_or_undefined(3), context)?);
+    let value = to_rust_string(args.get_or_undefined(4), context)?;
+    let namespace = Namespace::from(namespace.unwrap_or_default());
+    let existing = find_attr(&ctx, node_id, |name| {
+        name.ns == namespace && name.local == local
+    });
+    let name = existing.map_or_else(
+        || QualName::new(prefix.map(Prefix::from), namespace.clone(), local.clone()),
+        |attr| attr.name,
+    );
+    ctx.doc
+        .borrow_mut()
+        .mutate()
+        .set_attribute(node_id, name, &value);
+    if *local == *"src" {
+        // A script that had no content so far runs now.
+        crate::dom::node::run_inserted_scripts(&ctx, &[node_id], context);
+    }
+    Ok(JsValue::undefined())
+}
+
+/// `__blitz_remove_attribute(element, namespace, localName)`
+pub(crate) fn remove(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(args.get_or_undefined(0))?;
+    let namespace = optional_text(args.get_or_undefined(1), context)?.unwrap_or_default();
+    let local = to_rust_string(args.get_or_undefined(2), context)?;
+    let attr = find_attr(&ctx, node_id, |name| {
+        *name.ns == *namespace && *name.local == *local
+    });
+    if let Some(attr) = attr {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate().clear_attribute(node_id, attr.name);
+    }
+    Ok(JsValue::undefined())
+}
+
+fn optional_text(value: &JsValue, context: &mut Context) -> JsResult<Option<String>> {
+    if value.is_null_or_undefined() {
+        return Ok(None);
+    }
+    to_rust_string(value, context).map(Some)
 }
 
 pub(super) fn set_attribute(

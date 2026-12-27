@@ -1,10 +1,11 @@
 //! The `Document` prototype: node creation and lookup.
 
-use blitz_dom::NodeId;
+use blitz_dom::{BaseDocument, NodeId};
+use blitz_html::DocumentHtmlParser;
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::value::JsValue;
-use boa_engine::{Context, JsResult};
+use boa_engine::{Context, JsArgs, JsResult};
 
 use super::{
     define_accessor, define_method, dom_ctx, node_or_null, node_wrapper, qual_name, qual_name_ns,
@@ -15,8 +16,119 @@ use crate::state::DomCtx;
 /// `document.styleSheets`: the `StyleSheetList` (built by the JS bootstrap)
 /// of the document's author stylesheets
 fn style_sheets(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    this_node_id(this)?;
+    let ctx = dom_ctx(context)?;
+    if other_document(&ctx.doc.borrow(), this)?.is_some() {
+        return Ok(super::dom_list(Vec::new(), context));
+    }
     super::call_js_helper("__blitz_style_sheets", &[], context)
+}
+
+/// `this` if it is a document, but not the one that is shown
+fn other_document(doc: &BaseDocument, this: &JsValue) -> JsResult<Option<NodeId>> {
+    let node_id = this_node_id(this)?;
+    Ok((node_id != doc.root_node().id).then_some(node_id))
+}
+
+/// The first child of the `<html>` element with one of the names, in another document
+fn child_of_html(doc: &BaseDocument, document_id: NodeId, names: &[&str]) -> Option<NodeId> {
+    let is_html = |id: NodeId, names: &[&str]| {
+        let element = doc.get_node(id).and_then(|node| node.element_data());
+        element.is_some_and(|element| {
+            element.name.ns == markup5ever::ns!(html) && names.contains(&&*element.name.local)
+        })
+    };
+    let root_ids = super::element::element_child_ids(doc, document_id);
+    let html_id = *root_ids.first().filter(|id| is_html(**id, &["html"]))?;
+    let child_ids = super::element::element_child_ids(doc, html_id);
+    child_ids.into_iter().find(|id| is_html(*id, names))
+}
+
+/// Remember the document that has created a node, unless it is the one that is shown.
+fn created(
+    ctx: &DomCtx,
+    this: &JsValue,
+    node_id: NodeId,
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let document_id = other_document(&ctx.doc.borrow(), this)?;
+    if let Some(document_id) = document_id {
+        let mut state = ctx.state.borrow_mut();
+        state.document_of_created.insert(node_id, document_id);
+    }
+    Ok(node_wrapper(ctx, node_id, context).into())
+}
+
+/// `__blitz_create_document(contentType)`: an empty document
+pub(crate) fn create(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let content_type = to_rust_string(args.get_or_undefined(0), context)?;
+    let document_id = ctx.doc.borrow_mut().create_detached_document();
+    let mut state = ctx.state.borrow_mut();
+    state.other_documents.insert(document_id, content_type);
+    drop(state);
+    Ok(node_wrapper(&ctx, document_id, context).into())
+}
+
+/// `__blitz_parse_document(markup, contentType)`: a document whose scripts never run
+pub(crate) fn parse(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let markup = to_rust_string(args.get_or_undefined(0), context)?;
+    let document = create(this, &args[1..], context)?;
+    let ctx = dom_ctx(context)?;
+    let document_id = this_node_id(&document)?;
+    let is_html = args[1].to_string(context)? == boa_engine::js_string!("text/html");
+    {
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        if is_html {
+            DocumentHtmlParser::parse_into_document(&mut mutr, document_id, &markup, false);
+        } else {
+            let errors =
+                DocumentHtmlParser::parse_into_document(&mut mutr, document_id, &markup, true);
+            if let Some(error) = errors.first() {
+                for child_id in mutr.child_ids(document_id) {
+                    mutr.remove_and_drop_node(child_id);
+                }
+                let namespace = "http://www.mozilla.org/newlayout/xml/parsererror.xml";
+                let name = qual_name_ns("parsererror", namespace);
+                let element_id = mutr.create_element(name, Vec::new());
+                let text_id = mutr.create_text_node(error);
+                mutr.append_children(element_id, &[text_id]);
+                mutr.append_children(document_id, &[element_id]);
+            }
+        }
+    }
+    super::node::mark_scripts_started(&ctx, document_id);
+    Ok(document)
+}
+
+fn content_type(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let state = ctx.state.borrow();
+    let content_type = state.other_documents.get(&node_id);
+    Ok(super::js_str(
+        content_type.map_or("text/html", String::as_str),
+    ))
+}
+
+/// The URL of a document that a script has created is that of the one that is shown.
+pub(super) fn url(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let _ = this_node_id(this)?;
+    let state = ctx.state.borrow();
+    let url = state
+        .base_url
+        .as_ref()
+        .map_or("about:blank", url::Url::as_str);
+    Ok(super::js_str(url))
+}
+
+fn character_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(super::js_str("UTF-8"))
+}
+
+fn compat_mode(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(super::js_str("CSS1Compat"))
 }
 
 pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
@@ -27,6 +139,13 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
         None,
         context,
     );
+    define_accessor(proto, "URL", Some(url), None, context);
+    define_accessor(proto, "documentURI", Some(url), None, context);
+    define_accessor(proto, "contentType", Some(content_type), None, context);
+    define_accessor(proto, "characterSet", Some(character_set), None, context);
+    define_accessor(proto, "charset", Some(character_set), None, context);
+    define_accessor(proto, "inputEncoding", Some(character_set), None, context);
+    define_accessor(proto, "compatMode", Some(compat_mode), None, context);
     define_accessor(proto, "body", Some(body), None, context);
     define_accessor(
         proto,
@@ -124,8 +243,13 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
 
 fn document_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    let root_id = ctx.doc.borrow().try_root_element().map(|root| root.id);
+    let root_id = {
+        let doc = ctx.doc.borrow();
+        match other_document(&doc, this)? {
+            Some(id) => super::element::element_child_ids(&doc, id).first().copied(),
+            None => doc.try_root_element().map(|root| root.id),
+        }
+    };
     Ok(node_or_null(&ctx, root_id, context))
 }
 
@@ -137,39 +261,59 @@ fn scrolling_element(this: &JsValue, args: &[JsValue], context: &mut Context) ->
 
 fn body(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    let body_id = ctx.doc.borrow().find_body_node().map(|node| node.id);
+    let body_id = {
+        let doc = ctx.doc.borrow();
+        match other_document(&doc, this)? {
+            Some(id) => child_of_html(&doc, id, &["body", "frameset"]),
+            None => doc.find_body_node().map(|node| node.id),
+        }
+    };
     Ok(node_or_null(&ctx, body_id, context))
 }
 
 fn head(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    let head_id = ctx.doc.borrow().find_head_node().map(|node| node.id);
+    let head_id = {
+        let doc = ctx.doc.borrow();
+        match other_document(&doc, this)? {
+            Some(id) => child_of_html(&doc, id, &["head"]),
+            None => doc.find_head_node().map(|node| node.id),
+        }
+    };
     Ok(node_or_null(&ctx, head_id, context))
 }
 
 fn active_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    if other_document(&ctx.doc.borrow(), this)?.is_some() {
+        return body(this, &[], context);
+    }
     let focus_id = ctx.doc.borrow().get_focussed_node_id();
     Ok(node_or_null(&ctx, focus_id, context))
 }
 
 fn default_view(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let _ = this_node_id(this)?;
+    let ctx = dom_ctx(context)?;
+    if other_document(&ctx.doc.borrow(), this)?.is_some() {
+        return Ok(JsValue::null());
+    }
     Ok(context.global_object().into())
 }
 
 fn title(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    let title = ctx
-        .doc
-        .borrow()
-        .find_title_node()
-        .map(|node| node.text_content())
-        .unwrap_or_default();
+    let title = {
+        let doc = ctx.doc.borrow();
+        let node = match other_document(&doc, this)? {
+            Some(id) => super::collect_matching_descendants(&doc, id, |element| {
+                element.name.local == blitz_dom::local_name!("title")
+            })
+            .first()
+            .and_then(|id| doc.get_node(*id)),
+            None => doc.find_title_node(),
+        };
+        node.map(|node| node.text_content()).unwrap_or_default()
+    };
     Ok(super::js_str(&title))
 }
 
@@ -185,7 +329,9 @@ fn cookie_url(ctx: &DomCtx) -> Option<url::Url> {
 
 fn cookie(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    if other_document(&ctx.doc.borrow(), this)?.is_some() {
+        return Ok(super::js_str(""));
+    }
     let cookies = cookie_url(&ctx).and_then(|url| {
         let state = ctx.state.borrow();
         Some(state.cookies.as_ref()?.cookies(&url))
@@ -195,7 +341,9 @@ fn cookie(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVa
 
 fn set_cookie(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    if other_document(&ctx.doc.borrow(), this)?.is_some() {
+        return Ok(JsValue::undefined());
+    }
     let cookie = super::to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     if let Some(url) = cookie_url(&ctx)
         && let Some(provider) = ctx.state.borrow_mut().cookies.as_mut()
@@ -207,14 +355,17 @@ fn set_cookie(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
 
 fn ready_state(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    if other_document(&ctx.doc.borrow(), this)?.is_some() {
+        return Ok(super::js_str("complete"));
+    }
     let ready_state = ctx.state.borrow().ready_state;
     Ok(super::js_str(ready_state.as_str()))
 }
 
-fn current_script(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn current_script(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let current_script = ctx.state.borrow().current_script;
+    let is_main = other_document(&ctx.doc.borrow(), this)?.is_none();
+    let current_script = ctx.state.borrow().current_script.filter(|_| is_main);
     Ok(current_script.map_or(JsValue::null(), |node_id| {
         super::node_wrapper(&ctx, node_id, context).into()
     }))
@@ -224,49 +375,69 @@ fn current_script(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
 
 fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
     let tag = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
         .to_ascii_lowercase();
+    let is_main = other_document(&ctx.doc.borrow(), this)?.is_none();
+    let options = args.get(1).and_then(JsValue::as_object);
+    let is = match options.filter(|_| is_main) {
+        Some(options) => options.get(boa_engine::js_string!("is"), context)?,
+        None => JsValue::undefined(),
+    };
+    if is_main
+        && is.is_undefined()
+        && let Some(element) = super::custom_elements::construct(&ctx, &tag, context)?
+    {
+        return Ok(element);
+    }
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate().create_element(qual_name(&tag), Vec::new())
     };
-    Ok(node_wrapper(&ctx, node_id, context).into())
+    if !is.is_undefined() {
+        let is = to_rust_string(&is, context)?;
+        let mut doc = ctx.doc.borrow_mut();
+        doc.set_custom_element_is(node_id, is.into());
+        doc.upgrade_custom_elements(node_id);
+    }
+    created(&ctx, this, node_id, context)
 }
 
 fn create_element_ns(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
     let ns = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     let tag = to_rust_string(args.get(1).unwrap_or(&JsValue::undefined()), context)?;
+    if ns == "http://www.w3.org/1999/xhtml"
+        && other_document(&ctx.doc.borrow(), this)?.is_none()
+        && let Some(element) = super::custom_elements::construct(&ctx, &tag, context)?
+    {
+        return Ok(element);
+    }
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate()
             .create_element(qual_name_ns(&tag, &ns), Vec::new())
     };
-    Ok(node_wrapper(&ctx, node_id, context).into())
+    created(&ctx, this, node_id, context)
 }
 
 fn create_text_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
     let text = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate().create_text_node(&text)
     };
-    Ok(node_wrapper(&ctx, node_id, context).into())
+    created(&ctx, this, node_id, context)
 }
 
 fn create_comment(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
     let text = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate().create_comment_node(&text)
     };
-    Ok(node_wrapper(&ctx, node_id, context).into())
+    created(&ctx, this, node_id, context)
 }
 
 fn create_document_fragment(
@@ -275,22 +446,26 @@ fn create_document_fragment(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
         doc.mutate()
             .create_element(qual_name("#document-fragment"), Vec::new())
     };
-    Ok(node_wrapper(&ctx, node_id, context).into())
+    created(&ctx, this, node_id, context)
 }
 
 // === Lookup ===
 
 fn get_element_by_id(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
     let id = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let node_id = ctx.doc.borrow().get_element_by_id(&id);
+    let node_id = {
+        let doc = ctx.doc.borrow();
+        match other_document(&doc, this)? {
+            Some(root_id) => super::element::find_by_id(&doc, root_id, &id),
+            None => doc.get_element_by_id(&id),
+        }
+    };
     Ok(node_or_null(&ctx, node_id, context))
 }
 
@@ -300,12 +475,11 @@ fn get_elements_by_tag_name(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let root_id = this_node_id(this)?;
     let tag = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
         .to_ascii_lowercase();
     let match_all = tag == "*";
 
-    let root_id = ctx.doc.borrow().root_node().id;
     let matches = super::collect_matching_descendants(&ctx.doc.borrow(), root_id, |element| {
         match_all || &*element.name.local == tag.as_str()
     });
@@ -323,14 +497,13 @@ fn get_elements_by_class_name(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let root_id = this_node_id(this)?;
     let class_arg = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     let class_names: Vec<&str> = class_arg.split_whitespace().collect();
 
     let matches = if class_names.is_empty() {
         Vec::new()
     } else {
-        let root_id = ctx.doc.borrow().root_node().id;
         super::collect_matching_descendants(&ctx.doc.borrow(), root_id, |element| {
             super::matches_class_names(element, &class_names)
         })
@@ -409,14 +582,17 @@ fn invalid_selector_error(context: &mut Context, selector: &str) -> boa_engine::
 
 fn query_selector(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let other_id = other_document(&ctx.doc.borrow(), this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let node_id = match ctx
-        .doc
-        .borrow_mut()
-        .up_to_date_form_states()
-        .query_selector(&selector)
-    {
+    let result = {
+        let mut doc = ctx.doc.borrow_mut();
+        let doc = doc.up_to_date_form_states();
+        match other_id {
+            Some(id) => doc.query_selector_in(id, &selector),
+            None => doc.query_selector(&selector),
+        }
+    };
+    let node_id = match result {
         Ok(node_id) => node_id,
         Err(_) => return Err(invalid_selector_error(context, &selector)),
     };
@@ -429,14 +605,17 @@ fn query_selector_all(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let other_id = other_document(&ctx.doc.borrow(), this)?;
     let selector = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let matches = match ctx
-        .doc
-        .borrow_mut()
-        .up_to_date_form_states()
-        .query_selector_all(&selector)
-    {
+    let result = {
+        let mut doc = ctx.doc.borrow_mut();
+        let doc = doc.up_to_date_form_states();
+        match other_id {
+            Some(id) => doc.query_selector_all_in(id, &selector).map(Vec::from_iter),
+            None => doc.query_selector_all(&selector).map(Vec::from_iter),
+        }
+    };
+    let matches = match result {
         Ok(matches) => matches,
         Err(_) => return Err(invalid_selector_error(context, &selector)),
     };

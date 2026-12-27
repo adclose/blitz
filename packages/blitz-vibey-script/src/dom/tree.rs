@@ -93,7 +93,7 @@ fn are_equal(doc: &BaseDocument, a: NodeId, b: NodeId) -> bool {
     true
 }
 
-fn root_of(doc: &BaseDocument, mut node_id: NodeId) -> NodeId {
+pub(super) fn root_of(doc: &BaseDocument, mut node_id: NodeId) -> NodeId {
     while let Some(parent_id) = doc.get_node(node_id).and_then(|node| node.parent) {
         node_id = parent_id;
     }

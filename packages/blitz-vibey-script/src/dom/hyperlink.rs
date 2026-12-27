@@ -13,9 +13,15 @@ use super::element::{read_attr, write_attr};
 use super::{define_accessor, dom_ctx, js_str, this_node_id, to_rust_string};
 use crate::state::DomCtx;
 
-pub(crate) fn init_hyperlink_accessors(proto: &JsObject, context: &mut Context) {
+pub(crate) fn init_href(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "href", Some(get_href), Some(set_href), context);
+}
+
+pub(crate) fn init_src(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "src", Some(get_src), Some(set_src), context);
+}
+
+pub(crate) fn init_url_components(proto: &JsObject, context: &mut Context) {
     macro_rules! component {
         ($name:literal, $get:ident, $set:ident, $component:expr) => {
             fn $get(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

@@ -177,7 +177,16 @@ impl DocumentMutator<'_> {
 
         // Stylo data is created by the style traversal (`ensure_data`): Stylo treats an
         // element having data as it having been styled.
-        self.doc.create_node(NodeData::Element(Box::new(data)))
+        let is = data
+            .attrs
+            .iter()
+            .find(|attr| attr.name.ns == ns!() && &*attr.name.local == "is")
+            .map(|attr| LocalName::from(&*attr.value));
+        let node_id = self.doc.create_node(NodeData::Element(Box::new(data)));
+        if let Some(is) = is {
+            self.doc.set_custom_element_is(node_id, is);
+        }
+        node_id
     }
 
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
@@ -322,6 +331,8 @@ impl DocumentMutator<'_> {
 
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
         self.doc.record_attribute_mutation(node_id, &name);
+        self.doc
+            .custom_element_attribute_changes(node_id, &name, Some(value));
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
@@ -513,6 +524,8 @@ impl DocumentMutator<'_> {
         let element = self.doc.nodes[node_id].element_data();
         if element.is_some_and(|element| element.attrs.iter().any(|attr| attr.name == name)) {
             self.doc.record_attribute_mutation(node_id, &name);
+            self.doc
+                .custom_element_attribute_changes(node_id, &name, None);
         }
         if self.doc.nodes[node_id].is_layer_root()
             && name.ns == ns!()
@@ -733,6 +746,9 @@ impl DocumentMutator<'_> {
             self.doc
                 .update_ranges_for_removal(parent_id, node_id, index);
             self.doc.record_removal(parent_id, node_id, index);
+            if node_is_in_document {
+                self.doc.custom_elements_disconnected(node_id);
+            }
             self.maybe_record_node(parent_id);
         }
     }
@@ -1020,6 +1036,9 @@ impl DocumentMutator<'_> {
             self.doc
                 .update_ranges_for_removal(old_parent_id, child_id, index);
             self.doc.record_removal(old_parent_id, child_id, index);
+            if child_was_in_doc {
+                self.doc.custom_elements_disconnected(child_id);
+            }
             self.maybe_record_node(old_parent_id);
         }
 
@@ -1069,6 +1088,12 @@ impl DocumentMutator<'_> {
                 self.fieldsets_with_new_legend.extend(fieldset);
             } else if !new_parent_is_in_document && child_was_in_doc {
                 self.process_removed_subtree(child_id);
+            }
+        }
+
+        if new_parent_is_in_document {
+            for child_id in child_ids {
+                self.doc.custom_elements_connected(*child_id);
             }
         }
 
@@ -1297,7 +1322,8 @@ impl<'doc> DocumentMutator<'doc> {
 
         // Add/Update inline stylesheets (<style> elements)
         for id in self.style_nodes.drain() {
-            if self.doc.get_node(id).is_some() {
+            let node = self.doc.get_node(id);
+            if node.is_some_and(|node| node.flags.is_in_document()) {
                 self.doc.process_style_element(id);
             }
         }
@@ -1532,6 +1558,10 @@ impl<'doc> DocumentMutator<'doc> {
         let Some(node_id) = node_id.into() else {
             return;
         };
+        // Otherwise this is recorded once the element gets into the document.
+        if !self.doc.nodes[node_id].flags.is_in_document() {
+            return;
+        }
 
         let Some(tag_name) = self.doc.nodes[node_id]
             .data

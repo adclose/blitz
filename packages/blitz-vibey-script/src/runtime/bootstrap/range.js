@@ -9,6 +9,7 @@
         const getRects = __blitz_range_rects;
         const getBounds = __blitz_range_bounds;
         const parseFragment = __blitz_parse_fragment;
+        const registry = customElements;
 
         const isText = (node) => node.nodeType === 3;
         const isCharacterData = (node) => isText(node) || node.nodeType === 8;
@@ -215,7 +216,9 @@
             createContextualFragment(html) {
                 const start = this.startContainer;
                 const context = isCharacterData(start) ? start.parentNode : start;
-                return parseFragment(context, String(html));
+                const fragment = parseFragment(context, String(html));
+                if ((start.ownerDocument ?? start) === document) registry.upgrade(fragment);
+                return fragment;
             }
 
             toString() {
@@ -369,12 +372,79 @@
             return new TreeWalker(secret, root, whatToShow >>> 0, filter ?? null);
         };
 
-        // All nodes belong to the one document.
-        documentProto.importNode = (node, isDeep = false) => {
-            if (!(node instanceof Node)) throw new TypeError("The argument is not a node");
-            if (node.nodeType === 9) fail("NotSupportedError", "A document can't be imported");
-            return node.cloneNode(isDeep);
+        const createPointer = __blitz_create_pointer;
+        const getPointer = __blitz_get_pointer;
+        const setPointer = __blitz_set_pointer;
+        class NodeIterator {
+            #root; #whatToShow; #filter; #pointer; #isActive = false;
+            constructor(key, root, whatToShow, filter) {
+                if (key !== secret) throw new TypeError("Illegal constructor");
+                this.#root = root;
+                this.#whatToShow = whatToShow;
+                this.#filter = filter;
+                // This follows the changes of the tree.
+                this.#pointer = createPointer(root);
+            }
+            get root() { return this.#root; }
+            get whatToShow() { return this.#whatToShow; }
+            get filter() { return this.#filter; }
+            get referenceNode() { return getPointer(this.#pointer)[0]; }
+            get pointerBeforeReferenceNode() { return getPointer(this.#pointer)[1]; }
+            #accepts(node) {
+                if (this.#isActive) fail("InvalidStateError", "The filter is running already");
+                if (!((this.#whatToShow >>> (node.nodeType - 1)) & 1)) return false;
+                const filter = this.#filter;
+                if (filter === null) return true;
+                this.#isActive = true;
+                try {
+                    const result = typeof filter === "function" ? filter(node) : filter.acceptNode(node);
+                    return Number(result) === FILTER_ACCEPT;
+                } finally {
+                    this.#isActive = false;
+                }
+            }
+            nextNode() {
+                let [node, isBefore] = getPointer(this.#pointer);
+                do {
+                    if (isBefore) {
+                        isBefore = false;
+                    } else {
+                        let following = node.firstChild;
+                        while (!following && node && node !== this.#root) {
+                            following = node.nextSibling;
+                            node = node.parentNode;
+                        }
+                        if (!following) return null;
+                        node = following;
+                    }
+                } while (!this.#accepts(node));
+                setPointer(this.#pointer, node, false);
+                return node;
+            }
+            previousNode() {
+                let [node, isBefore] = getPointer(this.#pointer);
+                do {
+                    if (!isBefore) {
+                        isBefore = true;
+                    } else {
+                        if (node === this.#root) return null;
+                        let preceding = node.previousSibling;
+                        while (preceding?.lastChild) preceding = preceding.lastChild;
+                        node = preceding ?? node.parentNode;
+                        if (!node) return null;
+                    }
+                } while (!this.#accepts(node));
+                setPointer(this.#pointer, node, true);
+                return node;
+            }
+            // It does nothing, according to the standard.
+            detach() {}
+        }
+        documentProto.createNodeIterator = (root, whatToShow = 0xffffffff, filter = null) => {
+            if (!(root instanceof Node)) throw new TypeError("The root is not a node");
+            return new NodeIterator(secret, root, whatToShow >>> 0, filter ?? null);
         };
+
         documentProto.adoptNode = (node) => {
             if (!(node instanceof Node)) throw new TypeError("The argument is not a node");
             if (node.nodeType === 9) fail("NotSupportedError", "A document can't be adopted");
@@ -382,7 +452,9 @@
             return node;
         };
 
-        for (const [name, value] of Object.entries({ AbstractRange, StaticRange, Range, TreeWalker, NodeFilter })) {
+        for (const [name, value] of Object.entries({
+            AbstractRange, StaticRange, Range, TreeWalker, NodeIterator, NodeFilter,
+        })) {
             if (value.prototype) {
                 Object.defineProperty(value.prototype, Symbol.toStringTag, { value: name, configurable: true });
             }

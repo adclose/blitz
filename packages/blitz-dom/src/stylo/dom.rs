@@ -287,10 +287,7 @@ impl selectors::Element for BlitzNode<'_> {
             NonTSPseudoClass::Checked => self.element_state().contains(ElementState::CHECKED),
             NonTSPseudoClass::Valid => self.element_state().contains(ElementState::VALID),
             NonTSPseudoClass::Invalid => self.element_state().contains(ElementState::INVALID),
-            // Custom elements, whose names have a dash, can't be defined yet.
-            NonTSPseudoClass::Defined => self.element_data().is_some_and(|element| {
-                element.name.ns != ns!(html) || !element.name.local.contains('-')
-            }),
+            NonTSPseudoClass::Defined => self.element_state().contains(ElementState::DEFINED),
             NonTSPseudoClass::Disabled => self.element_state().contains(ElementState::DISABLED),
             NonTSPseudoClass::Enabled => self.element_state().contains(ElementState::ENABLED),
             NonTSPseudoClass::Focus => self.element_state().contains(ElementState::FOCUS),

@@ -44,6 +44,16 @@ anything else, use upstream. The licenses are unchanged.
   `async`, `defer`, `nomodule`, `document.currentScript`, and the `load` and `error` events of
   scripts and stylesheets work. The page stays responsive while an `import()` is loading. This
   builds on #2056 below.
+- Custom elements (`customElements`), including those that extend a built-in element, and `:defined`.
+  There are no shadow roots and no `ElementInternals` yet. The parser creates all elements before the
+  first script runs, so those in the page are always upgraded.
+- Elements have their own interfaces, like `HTMLInputElement`, with only the properties that belong
+  to them.
+- `DOMParser`, and documents that are separate from the page: no scripts run in them, and nothing is
+  loaded. A detached `<style>` or `<title>` doesn't affect the page any more.
+- Attributes as nodes (`Attr`), `NodeIterator`, and `innerHTML` that escapes and closes tags like the
+  standard says. Sanitizers such as DOMPurify need all of these: without `removeAttributeNode()`,
+  DOMPurify leaves event handlers in place.
 - `MutationObserver`. Nothing is recorded unless something observes the DOM. Changes that the parser
   makes aren't reported, as scripts run after the page has been parsed.
 - `insertAdjacentHTML`, `outerHTML`, `setAttributeNS`, `normalize`, `compareDocumentPosition`,
@@ -110,7 +120,7 @@ Their commits are merged with the original authorship. Thank you!
 | [#1997](https://github.com/DioxusLabs/blitz/pull/1997), [#1998](https://github.com/DioxusLabs/blitz/pull/1998) | Open popovers in the top layer and support CSS anchor positioning | Phoenix |
 | [#2076](https://github.com/DioxusLabs/blitz/pull/2076) | Implement document.cookie | Rothy |
 | [#2077](https://github.com/DioxusLabs/blitz/pull/2077) | Implement matchMedia | Rothy |
-| [#2082](https://github.com/DioxusLabs/blitz/pull/2082) | Add document.implementation.createHTMLDocument | Rothy |
+| [#2082](https://github.com/DioxusLabs/blitz/pull/2082) | Add document.implementation.createHTMLDocument (it returns a real document by now) | Rothy |
 | [#2056](https://github.com/DioxusLabs/blitz/pull/2056) | Run a script inserted by script when it is first connected | Matthew Hall |
 | [#1221](https://github.com/DioxusLabs/blitz/pull/1221) | Drop cached images that no node shows any more | Till0196 |
 

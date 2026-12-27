@@ -1,6 +1,7 @@
 //! Global registration and the ordered JavaScript bootstrap.
 
-use boa_engine::object::ObjectInitializer;
+use boa_engine::object::builtins::JsArray;
+use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
 use url::Url;
@@ -26,6 +27,10 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/style.js"),
     "\n",
     include_str!("bootstrap/interfaces.js"),
+    "\n",
+    include_str!("bootstrap/custom_elements.js"),
+    "\n",
+    include_str!("bootstrap/attributes.js"),
     "\n",
     include_str!("bootstrap/events.js"),
     "\n",
@@ -148,6 +153,40 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         crate::dom::element::parse_fragment_with_scripts,
     );
 
+    // Attributes as nodes
+    use crate::dom::element;
+    register_global_fn(context, "__blitz_attributes", 1, element::list_attributes);
+    register_global_fn(context, "__blitz_set_attribute", 5, element::set_attribute);
+    register_global_fn(
+        context,
+        "__blitz_remove_attribute",
+        3,
+        element::remove_attribute,
+    );
+
+    // `NodeIterator`
+    register_global_fn(context, "__blitz_create_pointer", 1, range::create_pointer);
+    register_global_fn(context, "__blitz_get_pointer", 1, range::get_pointer);
+    register_global_fn(context, "__blitz_set_pointer", 3, range::set_pointer);
+
+    // Element interfaces, custom elements, and other documents
+    let interfaces = interfaces(ctx, context);
+    register_global(context, "__blitz_interfaces", interfaces);
+    let functions: Vec<JsValue> = crate::dom::custom_elements::FUNCTIONS
+        .iter()
+        .map(|function| {
+            let function = crate::dom::observed_function(*function);
+            FunctionObjectBuilder::new(context.realm(), function)
+                .build()
+                .into()
+        })
+        .collect();
+    let functions = JsArray::from_iter(functions, context);
+    register_global(context, "__blitz_custom_elements", functions.into());
+    use crate::dom::document;
+    register_global_fn(context, "__blitz_parse_document", 2, document::parse);
+    register_global_fn(context, "__blitz_create_document", 1, document::create);
+
     // `MutationObserver`
     use crate::dom::mutation_observer;
     register_global_fn(
@@ -261,9 +300,30 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global(context, "CSS", css_namespace.into());
 }
 
-fn parse_search_params(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    use boa_engine::object::builtins::JsArray;
+/// `[name, prototype, parentName]` of each interface that elements have, and of `DocumentFragment`
+fn interfaces(ctx: &DomCtx, context: &mut Context) -> JsValue {
+    let state = ctx.state.borrow();
+    let protos = state.protos();
+    let fragment = ("DocumentFragment", protos.fragment.clone(), "Node");
+    let interfaces: Vec<JsValue> = protos
+        .interfaces
+        .all
+        .iter()
+        .cloned()
+        .chain([fragment])
+        .map(|(name, proto, parent)| {
+            let fields: [JsValue; 3] = [
+                JsString::from(name).into(),
+                proto.into(),
+                JsString::from(parent).into(),
+            ];
+            JsArray::from_iter(fields, context).into()
+        })
+        .collect();
+    JsArray::from_iter(interfaces, context).into()
+}
 
+fn parse_search_params(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let input = args[0].to_string(context)?.to_std_string_lossy();
     let pairs = url::form_urlencoded::parse(input.as_bytes())
         .map(|(name, value)| {
@@ -295,7 +355,6 @@ fn register_global_accessor(
     name: &str,
     getter: fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
 ) {
-    use boa_engine::object::FunctionObjectBuilder;
     use boa_engine::property::{PropertyDescriptor, PropertyKey};
 
     let getter_fn =

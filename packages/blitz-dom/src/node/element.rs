@@ -340,7 +340,8 @@ impl Clone for ElementData {
             stylo_element_data: Default::default(),
             selector_flags: AtomicSelectorFlags::default(),
             guard: self.guard.clone(),
-            element_state: self.element_state,
+            element_state: initial_state(&self.name)
+                | self.element_state.difference(ElementState::DEFINED),
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(true),
@@ -353,6 +354,15 @@ impl Clone for ElementData {
             layout_data: None,
             transform: None,
         }
+    }
+}
+
+/// Elements that a script can define only match `:defined` once it has done so.
+fn initial_state(name: &QualName) -> ElementState {
+    if name.ns == ns!(html) && crate::is_valid_custom_element_name(&name.local) {
+        ElementState::empty()
+    } else {
+        ElementState::DEFINED
     }
 }
 
@@ -468,6 +478,7 @@ impl ElementData {
             .map(|attr| parse_classes(&attr.value))
             .unwrap_or_default();
 
+        let element_state = initial_state(&name);
         let mut data = ElementData {
             name,
             id: id_attr_atom,
@@ -486,7 +497,7 @@ impl ElementData {
             stylo_element_data: Default::default(),
             selector_flags: AtomicSelectorFlags::default(),
             guard: None,
-            element_state: ElementState::empty(),
+            element_state,
             has_snapshot: false,
             snapshot_handled: AtomicBool::new(false),
             dirty_descendants: AtomicBool::new(true),

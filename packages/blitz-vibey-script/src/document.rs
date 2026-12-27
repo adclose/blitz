@@ -515,8 +515,12 @@ impl Document for ScriptDocument {
         }
 
         ran |= self.flush_pending_dom_events();
-        if self.inner.borrow().has_pending_mutation_observers() {
-            // Of a change that no script has made
+        let has_changed = {
+            let doc = self.inner.borrow();
+            doc.has_pending_mutation_observers() || doc.has_custom_element_reactions()
+        };
+        if has_changed {
+            // No script has made the change.
             self.runtime.run_jobs("mutation observers");
             ran = true;
         }

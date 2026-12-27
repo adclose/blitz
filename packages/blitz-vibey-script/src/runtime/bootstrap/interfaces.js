@@ -20,11 +20,6 @@
     globalThis.Document = makeInterface("Document", documentProto);
     globalThis.HTMLDocument = globalThis.Document;
 
-    // Stub constructors for interfaces referenced by `instanceof` probes
-    // (e.g. React probes `x instanceof HTMLInputElement`); without them such
-    // probes throw "right-hand side of 'instanceof' is not an object". All
-    // blitz-vibey-script elements share a single prototype, so tag-specific
-    // interfaces cannot be truthfully modelled: these always answer false.
     // `Window`: the global object's interface (`window instanceof Window`).
     // Feature-detection code (and WPT's idlharness) uses `'Window' in self`
     // to tell a window global from a worker or ShadowRealm global.
@@ -34,29 +29,46 @@
         globalThis.Window = makeInterface("Window", windowProto);
     }
 
-    for (const name of [
-        "CharacterData", "Text", "Comment", "DocumentFragment",
-        "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement",
-        "HTMLButtonElement", "HTMLAnchorElement", "HTMLIFrameElement",
-        "HTMLImageElement", "SVGElement",
-        "DataTransfer",
-    ]) {
+    for (const name of ["CharacterData", "Text", "Comment", "DataTransfer"]) {
         if (typeof globalThis[name] === "undefined") {
             globalThis[name] = makeInterface(name, {});
         }
     }
-    // These share a prototype too, but can be told apart.
-    for (const [name, types] of Object.entries({
-        CharacterData: [3, 8], Text: [3], Comment: [8], DocumentFragment: [11],
-    })) {
+    // These share a prototype, but can be told apart.
+    for (const [name, types] of Object.entries({ CharacterData: [3, 8], Text: [3], Comment: [8] })) {
         Object.defineProperty(globalThis[name], Symbol.hasInstance, {
             value: (node) => node instanceof Node && types.includes(node.nodeType),
         });
     }
-    if (document.documentElement) {
-        const elementProto = Object.getPrototypeOf(document.documentElement);
-        globalThis.Element = makeInterface("Element", elementProto);
-        globalThis.HTMLElement = globalThis.Element;
+
+    // The interfaces of elements. Those of HTML elements are what the classes of custom elements
+    // extend: see `custom_elements.js`.
+    let constructElement;
+    for (const [name, proto, parent] of __blitz_interfaces) {
+        const isHtml = name.startsWith("HTML");
+        const iface = isHtml
+            ? function () { return constructElement(new.target, iface); }
+            : makeInterface(name, proto);
+        if (isHtml) {
+            Object.defineProperty(iface, "name", { value: name, configurable: true });
+            Object.defineProperty(proto, "constructor", {
+                value: iface, writable: true, configurable: true,
+            });
+        }
+        Object.defineProperty(iface, "prototype", { value: proto, writable: false });
+        Object.setPrototypeOf(iface, globalThis[parent]);
+        Object.defineProperty(proto, Symbol.toStringTag, { value: name, configurable: true });
+        Object.defineProperty(globalThis, name, {
+            value: iface, writable: true, enumerable: false, configurable: true,
+        });
+    }
+    {
+        const elementProto = Element.prototype;
+        const defineOn = (names, properties) => {
+            const descriptors = Object.getOwnPropertyDescriptors(properties);
+            for (const descriptor of Object.values(descriptors)) descriptor.enumerable = false;
+            for (const name of names) Object.defineProperties(globalThis[name].prototype, descriptors);
+        };
 
         // `classList` (DOMTokenList), backed by the `class` attribute
         Object.defineProperty(elementProto, "classList", {
@@ -123,6 +135,9 @@
                     get value() {
                         return el.getAttribute("class") || "";
                     },
+                    set value(value) {
+                        el.setAttribute("class", value);
+                    },
                     toString() {
                         return el.getAttribute("class") || "";
                     },
@@ -131,6 +146,10 @@
                     },
                 };
             },
+        });
+
+        Object.defineProperty(elementProto, "classList", {
+            set(value) { this.setAttribute("class", value); },
         });
 
         elementProto.toggleAttribute = function (name, force) {
@@ -155,31 +174,42 @@
             }
             return valid;
         };
-        elementProto.checkValidity = function () {
-            return checkValidity(this);
-        };
-        elementProto.reportValidity = function () {
-            let first = null;
-            const valid = checkValidity(this, (control) => { first ??= control; });
-            first?.focus();
-            return valid;
-        };
-        for (const [property, attribute] of [["required", "required"], ["readOnly", "readonly"]]) {
-            Object.defineProperty(elementProto, property, {
-                configurable: true,
-                get() {
-                    return this.hasAttribute(attribute);
-                },
-                set(value) {
-                    this.toggleAttribute(attribute, Boolean(value));
-                },
-            });
-        }
+        defineOn([
+            "HTMLFormElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement",
+            "HTMLButtonElement", "HTMLOutputElement", "HTMLFieldSetElement", "HTMLObjectElement",
+        ], {
+            checkValidity() {
+                return checkValidity(this);
+            },
+            reportValidity() {
+                let first = null;
+                const valid = checkValidity(this, (control) => { first ??= control; });
+                first?.focus();
+                return valid;
+            },
+        });
+        defineOn(["HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement"], {
+            get required() { return this.hasAttribute("required"); },
+            set required(value) { this.toggleAttribute("required", Boolean(value)); },
+        });
+        defineOn(["HTMLInputElement", "HTMLTextAreaElement"], {
+            get readOnly() { return this.hasAttribute("readonly"); },
+            set readOnly(value) { this.toggleAttribute("readonly", Boolean(value)); },
+        });
+        defineOn(["HTMLElement", "SVGElement", "MathMLElement"], {
+            get tabIndex() {
+                const value = parseInt(this.getAttribute("tabindex") ?? "", 10);
+                if (!Number.isNaN(value)) return value;
+                const isFocusable = ["button", "input", "select", "textarea", "iframe", "summary"]
+                    .includes(this.localName) || (["a", "area"].includes(this.localName) && this.hasAttribute("href"));
+                return isFocusable ? 0 : -1;
+            },
+            set tabIndex(value) { this.setAttribute("tabindex", String(value | 0)); },
+        });
 
         // `dataset` (DOMStringMap), backed by `data-*` attributes
-        Object.defineProperty(elementProto, "dataset", {
-            configurable: true,
-            get() {
+        defineOn(["HTMLElement", "SVGElement", "MathMLElement"], {
+            get dataset() {
                 const el = this;
                 const toAttr = (prop) =>
                     "data-" + prop.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());

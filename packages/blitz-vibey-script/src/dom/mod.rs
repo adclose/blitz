@@ -6,6 +6,7 @@
 //! node id. Native functions look the document up via the [`DomCtx`] stored as
 //! host-defined data on the Boa [`Context`].
 
+pub(crate) mod custom_elements;
 pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod event;
@@ -94,9 +95,14 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         let node_data = doc.get_node(node_id).map(|node| &node.data);
         let proto = match node_data {
             Some(NodeData::Document(_)) => protos.document.clone(),
-            Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => {
-                protos.element.clone()
+            Some(NodeData::Element(_)) if node::is_fragment(&doc, node_id) => {
+                protos.fragment.clone()
             }
+            Some(NodeData::Element(element)) => {
+                let proto = protos.interfaces.for_element(element);
+                proto.unwrap_or(&protos.element).clone()
+            }
+            Some(NodeData::AnonymousBlock(_)) => protos.element.clone(),
             Some(NodeData::Text(_)) | Some(NodeData::Comment { .. }) => {
                 protos.character_data.clone()
             }
@@ -233,10 +239,12 @@ pub(crate) type NativeFnPtr = fn(&JsValue, &[JsValue], &mut Context) -> JsResult
 
 /// A function that may change the DOM. Mutation observers are notified in a microtask that is
 /// queued by the first change, so that it runs before those that the script queues afterwards.
+/// The classes of custom elements hear of changes before the function returns to the script.
 pub(crate) fn observed_function(body: NativeFnPtr) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, context| {
         let result = body(this, args, context);
         mutation_observer::queue_notification(context);
+        custom_elements::run_reactions(context);
         result
     })
 }
@@ -415,10 +423,11 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         );
     }
 
-    let element_proto = JsObject::with_object_proto(context.intrinsics());
-    element_proto.set_prototype(Some(node_proto.clone()));
-    element::init_element_proto(&element_proto, context);
-    hyperlink::init_hyperlink_accessors(&element_proto, context);
+    let (element_proto, interfaces) = element::init_interfaces(&node_proto, context);
+
+    let fragment_proto = JsObject::with_object_proto(context.intrinsics());
+    fragment_proto.set_prototype(Some(node_proto.clone()));
+    element::init_fragment_proto(&fragment_proto, context);
 
     let character_data_proto = JsObject::with_object_proto(context.intrinsics());
     character_data_proto.set_prototype(Some(node_proto.clone()));
@@ -442,6 +451,8 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     ctx.state.borrow_mut().protos = Some(DomProtos {
         node: node_proto,
         element: element_proto,
+        interfaces,
+        fragment: fragment_proto,
         character_data: character_data_proto,
         document: document_proto,
         event: event_proto,

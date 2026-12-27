@@ -36,7 +36,7 @@ fn markup_is_parsed_apart_from_the_page() {
         log.push(doc.querySelector("html") === doc.documentElement);
         log.push(doc.getElementsByTagName("html").length);
         "#);
-    assert_eq!(log, "2,text,true,null,null,false,true,1");
+    assert_eq!(log, "2,text,true,null,null,true,true,1");
 }
 
 // The steps of `jQuery.parseHTML`

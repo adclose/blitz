@@ -161,6 +161,37 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
         }
     }
 
+    /// Parse HTML or XML into `document_id`, a document that is not the main one of the mutator.
+    /// Returns the errors.
+    pub fn parse_into_document<'a, 'd>(
+        mutr: &'a mut DocumentMutator<'d>,
+        document_id: NodeId,
+        markup: &str,
+        is_xml: bool,
+    ) -> Vec<Cow<'static, str>> {
+        let mut sink = DocumentHtmlParser::with_document(mutr, document_id);
+        sink.is_xml = is_xml;
+        let mut markup = markup.as_bytes();
+        let errors = if is_xml {
+            xml5ever::driver::parse_document(sink, Default::default())
+                .from_utf8()
+                .read_from(&mut markup)
+        } else {
+            let opts = ParseOpts {
+                tree_builder: TreeBuilderOpts {
+                    scripting_enabled: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            html5ever::parse_document(sink, opts)
+                .from_utf8()
+                .read_from(&mut markup)
+        };
+        // Reading from memory doesn't fail.
+        errors.unwrap_or_default()
+    }
+
     pub fn parse_inner_html_into_mutator<'a, 'd>(
         mutr: &'a mut DocumentMutator<'d>,
         element_id: NodeId,
@@ -193,7 +224,8 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
 }
 
 impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
-    type Output = ();
+    /// The errors that occurred
+    type Output = Vec<Cow<'static, str>>;
 
     // we use the ID of the nodes in the tree as the handle
     type Handle = NodeId;
@@ -208,6 +240,7 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         for error in self.errors.borrow().iter() {
             tracing::error!("{error}");
         }
+        self.errors.into_inner()
     }
 
     fn parse_error(&self, msg: Cow<'static, str>) {

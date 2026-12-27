@@ -426,6 +426,7 @@ pub struct BaseDocument {
     pub(crate) mutation_observers: crate::mutation_observer::MutationObservers,
 
     pub(crate) live_ranges: crate::live_range::LiveRanges,
+    pub(crate) custom_elements: crate::custom_elements::CustomElements,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
 
@@ -709,6 +710,7 @@ impl BaseDocument {
             resize_observers: HashMap::new(),
             mutation_observers: Default::default(),
             live_ranges: Default::default(),
+            custom_elements: Default::default(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
@@ -1338,6 +1340,7 @@ impl BaseDocument {
         if did_change {
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
             if let Some(old_value) = observed {
+                self.custom_element_style_changed(node_id, old_value.clone());
                 self.record_style_mutation(node_id, old_value);
             }
         }
@@ -1354,6 +1357,7 @@ impl BaseDocument {
         if did_change {
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
             if let Some(old_value) = observed {
+                self.custom_element_style_changed(node_id, old_value.clone());
                 self.record_style_mutation(node_id, old_value);
             }
         }
@@ -1462,6 +1466,11 @@ impl BaseDocument {
         id
     }
 
+    /// Create a document within this one that is never shown, as for `DOMParser` in scripts.
+    pub fn create_detached_document(&mut self) -> NodeId {
+        self.create_node(NodeData::Document(Box::default()))
+    }
+
     /// Remove a node from the node tree, clearing any interaction state
     /// (hover/active/focus/mousedown/selection/drag/scrollbar) that references
     /// it so that stale NodeIds are never dereferenced after the slot is freed.
@@ -1487,6 +1496,7 @@ impl BaseDocument {
             }
         }
         self.anchor_index.remove(node_id);
+        self.custom_elements.forget(node_id);
         self.nodes.remove(node_id)
     }
 
@@ -1692,6 +1702,7 @@ impl BaseDocument {
 
         // Create new node
         let new_node_id = self.create_node(data);
+        self.copy_custom_element_is(node_id, new_node_id);
 
         // Recursively clone children
         let new_children: ThinVec<NodeId> = children

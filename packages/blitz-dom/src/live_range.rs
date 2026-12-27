@@ -27,8 +27,37 @@ impl LiveRange {
     }
 }
 
+/// The position of a [node iterator](https://dom.spec.whatwg.org/#nodeiterator), which moves along
+/// if its node is removed, for as long as this exists
+#[derive(Debug)]
+pub struct LiveNodePointer(Arc<Mutex<NodePointer>>);
+
+#[derive(Clone, Copy, Debug)]
+struct NodePointer {
+    root: NodeId,
+    node: NodeId,
+    is_before: bool,
+}
+
+impl LiveNodePointer {
+    /// The node, and whether the position is before rather than after it
+    pub fn get(&self) -> (NodeId, bool) {
+        let pointer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (pointer.node, pointer.is_before)
+    }
+
+    pub fn set(&self, node: NodeId, is_before: bool) {
+        let mut pointer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        pointer.node = node;
+        pointer.is_before = is_before;
+    }
+}
+
 #[derive(Default)]
-pub(crate) struct LiveRanges(Vec<Weak<Mutex<[BoundaryPoint; 2]>>>);
+pub(crate) struct LiveRanges {
+    ranges: Vec<Weak<Mutex<[BoundaryPoint; 2]>>>,
+    pointers: Vec<Weak<Mutex<NodePointer>>>,
+}
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
@@ -37,7 +66,7 @@ fn utf16_len(text: &str) -> usize {
 impl BaseDocument {
     /// Create a range that starts and ends at `point`.
     pub fn create_live_range(&mut self, point: BoundaryPoint) -> LiveRange {
-        let ranges = &mut self.live_ranges.0;
+        let ranges = &mut self.live_ranges.ranges;
         // Forget those that are gone, at a cost that is constant on average.
         if ranges.len() == ranges.capacity() {
             ranges.retain(|range| range.strong_count() > 0);
@@ -48,10 +77,10 @@ impl BaseDocument {
     }
 
     fn update_live_ranges(&mut self, update: impl Fn(&Self, &mut BoundaryPoint)) {
-        if self.live_ranges.0.is_empty() {
+        if self.live_ranges.ranges.is_empty() {
             return;
         }
-        let mut ranges = std::mem::take(&mut self.live_ranges.0);
+        let mut ranges = std::mem::take(&mut self.live_ranges.ranges);
         ranges.retain(|range| {
             let Some(range) = range.upgrade() else {
                 return false;
@@ -60,7 +89,7 @@ impl BaseDocument {
             points.iter_mut().for_each(|point| update(self, point));
             true
         });
-        self.live_ranges.0 = ranges;
+        self.live_ranges.ranges = ranges;
     }
 
     /// `node_id` has been removed from `parent_id`, where it was the child number `index`.
@@ -77,6 +106,82 @@ impl BaseDocument {
                 *point = (parent_id, index);
             }
         });
+        self.update_node_pointers_for_removal(parent_id, node_id, index);
+    }
+
+    /// Create a position before `root`, for going through it and its descendants.
+    pub fn create_live_node_pointer(&mut self, root: NodeId) -> LiveNodePointer {
+        let pointers = &mut self.live_ranges.pointers;
+        if pointers.len() == pointers.capacity() {
+            pointers.retain(|pointer| pointer.strong_count() > 0);
+        }
+        let pointer = Arc::new(Mutex::new(NodePointer {
+            root,
+            node: root,
+            is_before: true,
+        }));
+        pointers.push(Arc::downgrade(&pointer));
+        LiveNodePointer(pointer)
+    }
+
+    fn update_node_pointers_for_removal(
+        &mut self,
+        parent_id: NodeId,
+        node_id: NodeId,
+        index: usize,
+    ) {
+        if self.live_ranges.pointers.is_empty() {
+            return;
+        }
+        let mut pointers = std::mem::take(&mut self.live_ranges.pointers);
+        pointers.retain(|pointer| {
+            let Some(pointer) = pointer.upgrade() else {
+                return false;
+            };
+            let mut pointer = pointer.lock().unwrap_or_else(PoisonError::into_inner);
+            if !self.is_inclusive_ancestor(node_id, pointer.node)
+                || self.is_inclusive_ancestor(node_id, pointer.root)
+            {
+                return true;
+            }
+            if pointer.is_before {
+                if let Some(next) = self.next_in_subtree(pointer.root, parent_id, index) {
+                    pointer.node = next;
+                    return true;
+                }
+                pointer.is_before = false;
+            }
+            // The node before the removed one in tree order
+            pointer.node = parent_id;
+            let children = &self.nodes[parent_id].children;
+            let mut previous = index.checked_sub(1).and_then(|i| children.get(i));
+            while let Some(id) = previous {
+                pointer.node = *id;
+                previous = self.nodes[*id].children.last();
+            }
+            true
+        });
+        self.live_ranges.pointers = pointers;
+    }
+
+    /// The first node in tree order at or after the child number `index` of `parent_id`, among
+    /// the descendants of `root_id`
+    fn next_in_subtree(
+        &self,
+        root_id: NodeId,
+        mut parent_id: NodeId,
+        mut index: usize,
+    ) -> Option<NodeId> {
+        loop {
+            if let Some(child_id) = self.nodes[parent_id].children.get(index) {
+                return Some(*child_id);
+            }
+            if parent_id == root_id {
+                return None;
+            }
+            index = self.index_in_parent(parent_id)? + 1;
+            parent_id = self.nodes[parent_id].parent?;
+        }
     }
 
     /// `count` nodes have been inserted into `parent_id`, starting as the child number `index`.

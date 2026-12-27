@@ -792,7 +792,7 @@ fn input_selection_offsets() {
         },
     );
     doc.execute_scripts();
-    assert_eq!(text_of_selector(&doc, "#out"), "true|1-3|2-5|null");
+    assert_eq!(text_of_selector(&doc, "#out"), "true|1-3|2-5|undefined");
 }
 
 // Interface constructors referenced by `instanceof` probes exist as globals.

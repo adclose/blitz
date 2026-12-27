@@ -260,7 +260,8 @@ impl BaseDocument {
 
     /// The value of the `style` attribute, if anything observes the element
     pub(crate) fn observed_style(&self, target: NodeId) -> Option<Option<String>> {
-        self.has_mutation_observers().then(|| {
+        let is_observed = self.has_mutation_observers() || self.is_style_observed_by_class(target);
+        is_observed.then(|| {
             let element = self.get_node(target)?.element_data()?;
             element.attr(local_name!("style")).map(str::to_string)
         })

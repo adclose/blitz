@@ -44,6 +44,7 @@ mod animated_image;
 mod config;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
+mod custom_elements;
 mod debug;
 mod events;
 mod form;
@@ -56,7 +57,8 @@ mod layout;
 mod live_range;
 mod media;
 mod mutation_observer;
-pub use live_range::{BoundaryPoint, LiveRange};
+pub use custom_elements::{CustomElementReaction, is_valid_custom_element_name};
+pub use live_range::{BoundaryPoint, LiveNodePointer, LiveRange};
 mod mutator;
 pub use mutation_observer::{MutationObserverOptions, ObservedMutation, ObservedMutationKind};
 mod query_selector;

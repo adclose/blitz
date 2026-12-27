@@ -31,6 +31,7 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "nextSibling", Some(next_sibling), None, context);
     define_accessor(proto, "isConnected", Some(is_connected), None, context);
     define_accessor(proto, "ownerDocument", Some(owner_document), None, context);
+    define_accessor(proto, "baseURI", Some(super::document::url), None, context);
     define_accessor(
         proto,
         "textContent",
@@ -121,7 +122,7 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         // Fragments' special `#document-fragment` name is not uppercased
         Some(NodeData::Element(data)) if is_fragment(&doc, node_id) => data.name.local.to_string(),
         Some(NodeData::Element(data)) | Some(NodeData::AnonymousBlock(data)) => {
-            qualified_tag_name(data)
+            tag_name(&ctx, &doc, node_id, data)
         }
         Some(NodeData::Text(_)) => "#text".to_string(),
         Some(NodeData::Comment { .. }) => "#comment".to_string(),
@@ -130,9 +131,22 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
     Ok(js_str(&name))
 }
 
-/// The name of an element as in `tagName`, which is in upper case for HTML only
-pub(crate) fn qualified_tag_name(element: &blitz_dom::ElementData) -> String {
-    if element.name.ns == markup5ever::ns!(html) {
+/// The name of an element as in `tagName`, which is in upper case only for HTML elements in HTML
+/// documents
+pub(crate) fn tag_name(
+    ctx: &crate::state::DomCtx,
+    doc: &blitz_dom::BaseDocument,
+    node_id: NodeId,
+    element: &blitz_dom::ElementData,
+) -> String {
+    let is_in_xml = || {
+        let others = &ctx.state.borrow().other_documents;
+        !others.is_empty()
+            && others
+                .get(&super::tree::root_of(doc, node_id))
+                .is_some_and(|content_type| content_type != "text/html")
+    };
+    if element.name.ns == markup5ever::ns!(html) && !is_in_xml() {
         element.name.local.to_ascii_uppercase().to_string()
     } else {
         element.name.local.to_string()
@@ -162,11 +176,20 @@ fn child_nodes(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let children = child_ids(&ctx, node_id);
+    // Sanitizers check that it is the same list if they ask again.
+    if let Some((id, ids, list)) = &ctx.state.borrow().last_child_nodes
+        && *id == node_id
+        && *ids == children
+    {
+        return Ok(list.clone());
+    }
     let wrappers: Vec<JsValue> = children
-        .into_iter()
-        .map(|child_id| node_wrapper(&ctx, child_id, context).into())
+        .iter()
+        .map(|child_id| node_wrapper(&ctx, *child_id, context).into())
         .collect();
-    Ok(crate::dom::dom_list(wrappers, context))
+    let list = crate::dom::dom_list(wrappers, context);
+    ctx.state.borrow_mut().last_child_nodes = Some((node_id, children, list.clone()));
+    Ok(list)
 }
 
 fn first_child(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -217,19 +240,48 @@ fn next_sibling(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResul
 fn is_connected(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let connected = ctx
-        .doc
-        .borrow()
-        .get_node(node_id)
-        .is_some_and(|node| node.flags.is_in_document());
+    let connected = ctx.doc.borrow().get_node(node_id).is_some_and(|node| {
+        node.flags.is_in_document()
+            || is_other_document(&ctx, super::tree::root_of(&ctx.doc.borrow(), node_id))
+    });
     Ok(JsValue::from(connected))
+}
+
+/// Whether the node is a document, but not the one that is shown
+fn is_other_document(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
+    ctx.state.borrow().other_documents.contains_key(&node_id)
+}
+
+/// Whether custom elements in the same tree as `node_id` stay as they are
+fn is_inert(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
+    let root_id = super::tree::root_of(&ctx.doc.borrow(), node_id);
+    let state = ctx.state.borrow();
+    state.template_contents.contains(&root_id)
+        || state.other_documents.contains_key(&root_id)
+        || state.document_of_created.contains_key(&root_id)
 }
 
 fn owner_document(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    let root_id = ctx.doc.borrow().root_node().id;
-    Ok(node_or_null(&ctx, Some(root_id), context))
+    let node_id = this_node_id(this)?;
+    let (main_id, root_id) = {
+        let doc = ctx.doc.borrow();
+        (doc.root_node().id, super::tree::root_of(&doc, node_id))
+    };
+    // That of a document is `null`.
+    if root_id == node_id && (node_id == main_id || is_other_document(&ctx, node_id)) {
+        return Ok(JsValue::null());
+    }
+    let document_id = {
+        let state = ctx.state.borrow();
+        if state.other_documents.contains_key(&root_id) {
+            root_id
+        } else {
+            let created = state.document_of_created.get(&root_id);
+            created.copied().unwrap_or(main_id)
+        }
+    };
+    Ok(node_or_null(&ctx, Some(document_id), context))
 }
 
 // === Text content ===
@@ -431,6 +483,10 @@ pub(crate) fn mark_scripts_started(ctx: &crate::state::DomCtx, root: NodeId) {
         {
             state.started_scripts.insert(id);
         }
+        stack.extend(
+            node.element_data()
+                .and_then(|element| element.template_contents),
+        );
         stack.extend(node.children.iter().copied());
     }
 }
@@ -815,11 +871,14 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
                 _ => CloneSrc::Comment(String::new()),
             };
             let mut mutr = doc.mutate();
-            match src {
+            let copy_id = match src {
                 CloneSrc::Element(name, attrs) => mutr.create_element(name, attrs),
                 CloneSrc::Text(content) => mutr.create_text_node(&content),
                 CloneSrc::Comment(content) => mutr.create_comment_node(&content),
-            }
+            };
+            drop(mutr);
+            doc.copy_custom_element_is(node_id, copy_id);
+            copy_id
         }
     };
 
@@ -839,16 +898,16 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
             let (Some(source), Some(copy)) = (doc.get_node(source), doc.get_node(copy)) else {
                 continue;
             };
-            pairs.extend(
-                source
-                    .children
-                    .iter()
-                    .copied()
-                    .zip(copy.children.iter().copied()),
-            );
+            let contents = |node: &blitz_dom::Node| node.element_data()?.template_contents;
+            pairs.extend(contents(source).zip(contents(copy)));
+            let children = source.children.iter().copied();
+            pairs.extend(children.zip(copy.children.iter().copied()));
         }
     }
 
+    if !is_inert(&ctx, node_id) {
+        ctx.doc.borrow_mut().upgrade_custom_elements(new_node_id);
+    }
     Ok(node_wrapper(&ctx, new_node_id, context).into())
 }
 

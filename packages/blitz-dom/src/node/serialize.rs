@@ -113,6 +113,29 @@ fn write_xml_attr_name(
     true
 }
 
+/// Escape text or the value of an attribute as `innerHTML` does.
+///
+/// See <https://html.spec.whatwg.org/multipage/parsing.html#escapingString>
+fn write_html_escaped(text: &str, is_attribute: bool, writer: &mut String) {
+    let mut rest = text;
+    let is_special =
+        |c: char| matches!(c, '&' | '\u{a0}' | '<' | '>') || (is_attribute && c == '"');
+    while let Some(index) = rest.find(is_special) {
+        writer.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let special = rest.chars().next().unwrap_or_default();
+        writer.push_str(match special {
+            '&' => "&amp;",
+            '\u{a0}' => "&nbsp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            _ => "&quot;",
+        });
+        rest = &rest[special.len_utf8()..];
+    }
+    writer.push_str(rest);
+}
+
 impl Node {
     /// Renders the HTML of this node and all its children as a `String` without extra whitespace.
     ///
@@ -237,8 +260,10 @@ impl Node {
                     });
                 if in_raw_text_element {
                     writer.push_str(data.content.as_str());
-                } else {
+                } else if opts.xml_namespaces {
                     encode_text_to_string(data.content.as_str(), writer);
+                } else {
+                    write_html_escaped(&data.content, false, writer);
                 }
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
@@ -294,8 +319,10 @@ impl Node {
                             .value
                             .replace("currentColor", current_color.as_ref().unwrap());
                         encode_quoted_attribute_to_string(&value, writer);
-                    } else {
+                    } else if opts.xml_namespaces {
                         encode_quoted_attribute_to_string(&attr.value, writer);
+                    } else {
+                        write_html_escaped(&attr.value, true, writer);
                     }
                     if opts.skip_root_background
                         && nesting == 0
@@ -315,11 +342,9 @@ impl Node {
                     writer.push_str(" style=\"background-color:initial!important\"");
                 }
                 // HTML has no self-closing syntax for HTML elements: `<i />` parses as an
-                // unclosed `<i>`. Self-close only in XML output and for foreign (SVG,
-                // MathML) elements; write void elements without an end tag and every
-                // other empty HTML element as `<x></x>`.
-                let is_html_element = data.name.ns == ns!(html);
-                let self_close = !has_children && (opts.xml_namespaces || !is_html_element);
+                // unclosed `<i>`. Self-close only in XML output. Otherwise, write void elements
+                // without an end tag and every other empty element as `<x></x>`.
+                let self_close = !has_children && opts.xml_namespaces;
                 let is_void = data.is_void_element();
                 if self_close {
                     writer.push_str(" /");
@@ -387,7 +412,7 @@ mod tests {
         // `<i />` would re-parse as an unclosed `<i>` that swallows the rest of the page.
         assert_eq!(
             doc.get_node(div).unwrap().outer_html(),
-            "<div><i></i><br><svg><circle /></svg></div>"
+            "<div><i></i><br><svg><circle></circle></svg></div>"
         );
     }
 

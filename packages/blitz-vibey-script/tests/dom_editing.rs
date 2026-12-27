@@ -157,7 +157,7 @@ fn attributes_with_a_namespace() {
         [
             "#a null #a",
             "xlink:href,viewBox 0 0 1 1 null",
-            r##"<use xlink:href="#b" viewBox="0 0 1 1" /> use use"##,
+            r##"<use xlink:href="#b" viewBox="0 0 1 1"></use> use use"##,
             "true false",
             "false true",
             "t t en",
@@ -390,4 +390,50 @@ fn ranges_next_to_a_replaced_node() {
         log(range.startOffset, range.endOffset);
     "#);
     assert_eq!(messages, ["1 1", "one  three", "1 4"]);
+}
+
+/// What sanitizers do: they walk through the attributes and remove the nodes of some.
+#[test]
+fn attribute_nodes() {
+    let messages = run(r#"
+        {
+        const out = [];
+        const el = document.createElement("a");
+        el.innerHTML = `<i b="1" OnClick="x()" c='"&nbsp;&lt;&apos;'></i><svg><g/></svg>`;
+        const i = el.firstChild;
+        const { attributes } = i;
+        out.push(attributes === i.attributes, attributes.length, attributes[1].name, attributes.b.value);
+        for (let n = attributes.length; n--;) {
+            const attr = attributes[n];
+            if (attr.name.startsWith("on")) i.removeAttributeNode(attr);
+        }
+        out.push(attributes.length, i.hasAttribute("onclick"), el.innerHTML);
+
+        const b = i.getAttributeNode("B");
+        out.push(b instanceof Attr, b instanceof Node, b.nodeType, b === attributes[0], b.ownerElement === i);
+        b.value = 2;
+        out.push(i.getAttribute("b"));
+        i.setAttribute("b", 3);
+        out.push(b.value);
+        i.removeAttribute("b");
+        out.push(b.ownerElement, b.value);
+
+        const made = document.createAttribute("New");
+        made.value = "n";
+        out.push(i.setAttributeNode(made), i.getAttribute("new"));
+        const fails = (f) => { try { f(); return "no error"; } catch (e) { return e.name; } };
+        out.push(fails(() => el.setAttributeNode(made)), fails(() => i.removeAttributeNode(b)));
+        out.push(fails(() => attributes.removeNamedItem("none")), Array.from(attributes, (a) => a.name).join("+"));
+        out.push(el.childNodes === el.childNodes);
+        log(out.join());
+        }
+    "#);
+    assert_eq!(
+        messages,
+        [concat!(
+            "true,3,onclick,1,2,false,",
+            r#"<i b="1" c="&quot;&nbsp;&lt;'"></i><svg><g></g></svg>,"#,
+            "true,true,2,true,true,2,3,,3,,n,InUseAttributeError,NotFoundError,NotFoundError,c+new,true"
+        )]
+    );
 }

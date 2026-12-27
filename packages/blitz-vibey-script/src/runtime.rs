@@ -161,6 +161,7 @@ impl ScriptRuntime {
             if let Err(error) = self.context.run_jobs() {
                 report_js_error(&self.ctx, &mut self.context, description, &error);
             }
+            crate::dom::custom_elements::run_reactions(&mut self.context);
             // Usually, a job has notified them.
             if !crate::dom::mutation_observer::notify(&self.ctx, &mut self.context) {
                 return;
