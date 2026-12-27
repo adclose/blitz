@@ -3,12 +3,17 @@ use crate::color::{Color, ToColorColor as _};
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::local_name;
-use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, RoundedRect, Stroke, Vec2};
+use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Shape, Stroke, Vec2};
 use peniko::Fill;
+use style::computed_values::direction::T as Direction;
 
 impl ElementCx<'_, '_> {
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
         if self.element.name.local != local_name!("input") {
+            return;
+        }
+        if let Some(fraction) = self.element.range_input_fraction() {
+            self.draw_range_input(scene, fraction);
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
@@ -42,6 +47,70 @@ impl ElementCx<'_, '_> {
             }
             _ => {}
         }
+    }
+}
+
+impl ElementCx<'_, '_> {
+    /// Draws the track, the part of it up to the value, and the thumb.
+    fn draw_range_input(&self, scene: &mut impl PaintScene, fraction: f64) {
+        const ACCENT: Color = Color::from_rgb8(0, 117, 255);
+        const TRACK: Color = Color::from_rgb8(239, 239, 239);
+        const TRACK_BORDER: Color = Color::from_rgb8(178, 178, 178);
+        const DISABLED: Color = Color::from_rgb8(203, 203, 203);
+
+        let content_box = self.frame.content_box();
+        if content_box.width() <= 0.0 || content_box.height() <= 0.0 {
+            return;
+        }
+        let accent = if self.element.is_disabled() {
+            DISABLED
+        } else {
+            ACCENT
+        };
+        let is_rtl = self.style.clone_direction() == Direction::Rtl;
+        let fraction = if is_rtl { 1.0 - fraction } else { fraction };
+
+        let center_y = content_box.center().y;
+        let radius = self.scale
+            * blitz_dom::range_thumb_radius(
+                content_box.width() / self.scale,
+                content_box.height() / self.scale,
+            );
+        let thumb_x = content_box.x0 + radius + fraction * (content_box.width() - 2.0 * radius);
+        let half_track = radius * 0.375;
+        let track = |x0: f64, x1: f64| {
+            Rect::new(x0, center_y - half_track, x1, center_y + half_track)
+                .to_rounded_rect(half_track)
+        };
+        let whole = track(content_box.x0, content_box.x1);
+        let filled = if is_rtl {
+            track(thumb_x, content_box.x1)
+        } else {
+            track(content_box.x0, thumb_x)
+        };
+
+        let mut fill = |color: Color, shape: &dyn Fn() -> BezPath| {
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                color,
+                None,
+                &shape(),
+                AntiAliasing::Enabled,
+            );
+        };
+        fill(TRACK_BORDER, &|| whole.to_path(0.1));
+        fill(TRACK, &|| {
+            whole
+                .rect()
+                .inset(-self.scale)
+                .to_rounded_rect(half_track - self.scale)
+                .to_path(0.1)
+        });
+        fill(accent, &|| filled.to_path(0.1));
+        fill(accent, &|| {
+            Circle::new((thumb_x, center_y), radius).to_path(0.1)
+        });
     }
 }
 

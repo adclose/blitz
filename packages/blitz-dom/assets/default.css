@@ -131,6 +131,14 @@ textarea:focus {
     outline: 2px solid #4D90FE;
 }
 
+input[type="range" i] {
+    margin: 2px;
+    padding: 0;
+    border: none;
+    background-color: transparent;
+    cursor: default;
+}
+
 button,
 input[type="submit"],
 input[type="reset"],

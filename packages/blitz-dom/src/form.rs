@@ -151,6 +151,13 @@ impl BaseDocument {
                 }
             }
 
+            if self.nodes[id]
+                .element_data_mut()
+                .is_some_and(|element| element.reset_range_input_value())
+            {
+                changed = true;
+            }
+
             #[cfg(feature = "file-input")]
             if self.nodes[id]
                 .element_data()
@@ -446,6 +453,8 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
         // Otherwise, create an entry with name and the value of the field element, and append it to entry list.
         else if let Some(text) = element.text_input_data() {
             create_entry(name, text.editor.text().as_ref().into());
+        } else if let Some(value) = element.range_input_value() {
+            create_entry(name, value.to_string().as_str().into());
         } else if let Some(value) = element.attr(local_name!("value")) {
             create_entry(name, value.into());
         }

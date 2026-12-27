@@ -2,7 +2,7 @@
 
 use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, write_attr};
 use crate::dom::js_str;
-use crate::dom::{dom_ctx, this_node_id};
+use crate::dom::{dom_ctx, this_node_id, to_rust_string};
 use blitz_dom::NodeId;
 use boa_engine::{Context, JsResult, JsValue};
 
@@ -74,6 +74,10 @@ pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) ->
             .and_then(|node| node.element_data())
             .map(|element| match element.text_input_data() {
                 Some(input_data) => input_data.editor.raw_text().to_string(),
+                None if element.is_range_input() => element
+                    .range_input_value()
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
                 None => element
                     .attrs()
                     .iter()
@@ -91,6 +95,22 @@ pub(super) fn set_value(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let is_range_input = ctx
+        .doc
+        .borrow()
+        .get_node(node_id)
+        .and_then(|node| node.element_data())
+        .is_some_and(|element| element.is_range_input());
+    if is_range_input {
+        let value = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+        ctx.doc
+            .borrow_mut()
+            .set_range_input_value(node_id, value.trim().parse().ok());
+        return Ok(JsValue::undefined());
+    }
+
     attr_setter("value", this, args, context)
 }
 

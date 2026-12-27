@@ -3,6 +3,7 @@ mod ime;
 mod keyboard;
 mod pointer;
 mod queue;
+mod range_input;
 mod wheel;
 
 use crate::util::Point;
@@ -17,6 +18,7 @@ use pointer::{
     handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
 };
 pub(crate) use queue::EventQueue;
+pub use range_input::range_thumb_radius;
 pub(crate) use wheel::WheelGesture;
 
 use wheel::handle_wheel;
