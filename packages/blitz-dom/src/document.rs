@@ -2112,6 +2112,77 @@ impl BaseDocument {
         cb(&mut self.nodes[node_id]);
     }
 
+    /// Whether an element is disabled by its own `disabled` attribute or by that of an ancestor.
+    ///
+    /// See <https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#concept-fe-disabled>
+    fn compute_is_disabled(&self, node: &Node) -> bool {
+        let Some(element) = node.element_data().filter(|el| el.can_be_disabled()) else {
+            return false;
+        };
+        let is_disabled = |node: &Node, tag_name: &LocalName| {
+            node.element_data().is_some_and(|el| {
+                el.name.local == *tag_name && el.has_attr(local_name!("disabled"))
+            })
+        };
+        if element.has_attr(local_name!("disabled")) {
+            return true;
+        }
+        let parent_of = |node: &Node| node.parent.and_then(|parent| self.get_node(parent));
+        if element.name.local == local_name!("optgroup") {
+            return false;
+        }
+        if element.name.local == local_name!("option") {
+            return parent_of(node)
+                .is_some_and(|parent| is_disabled(parent, &local_name!("optgroup")));
+        }
+
+        let mut child = node;
+        while let Some(ancestor) = parent_of(child) {
+            // A fieldset doesn't disable what is in its first legend.
+            if is_disabled(ancestor, &local_name!("fieldset"))
+                && self.first_legend(ancestor) != Some(child.id)
+            {
+                return true;
+            }
+            child = ancestor;
+        }
+        false
+    }
+
+    fn first_legend(&self, fieldset: &Node) -> Option<NodeId> {
+        fieldset.children.iter().copied().find(|&child| {
+            self.get_node(child)
+                .is_some_and(|child| child.data.is_element_with_tag_name(&local_name!("legend")))
+        })
+    }
+
+    /// Update the disabled state of an element after a change to its `disabled` attribute or its
+    /// ancestors.
+    pub(crate) fn refresh_disabled_state(&mut self, node_id: NodeId) {
+        let Some(node) = self.get_node(node_id) else {
+            return;
+        };
+        if !node.element_data().is_some_and(|el| el.can_be_disabled()) {
+            return;
+        }
+        let disabled = self.compute_is_disabled(node);
+        if disabled != node.element_state().contains(ElementState::DISABLED) {
+            let state = ElementState::DISABLED | ElementState::ENABLED;
+            self.snapshot_node_and(node_id, state, |node| node.set_disabled(disabled));
+        }
+    }
+
+    /// Update the disabled state of an element and of the elements within it.
+    pub(crate) fn refresh_disabled_state_of_subtree(&mut self, node_id: NodeId) {
+        let mut stack = vec![node_id];
+        while let Some(node_id) = stack.pop() {
+            self.refresh_disabled_state(node_id);
+            if let Some(node) = self.get_node(node_id) {
+                stack.extend(node.children.iter().copied());
+            }
+        }
+    }
+
     /// Hit-test viewport-relative coordinates in CSS pixels.
     pub fn hit(&self, x: f32, y: f32) -> Option<HitResult> {
         self.hit_with_scrollbar(x, y).0
@@ -2407,7 +2478,7 @@ impl BaseDocument {
             };
             let node = &self.nodes[node_id];
             if let Some(el) = node.element_data() {
-                if el.has_attr(local_name!("disabled")) {
+                if el.is_disabled() {
                     return;
                 }
                 if el.is_focussable || el.attr_parsed::<i32>(local_name!("tabindex")).is_some() {

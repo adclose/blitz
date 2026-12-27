@@ -74,6 +74,8 @@ pub struct DocumentMutator<'doc> {
     title_node: Option<NodeId>,
     style_nodes: HashSet<NodeId>,
     form_nodes: HashSet<NodeId>,
+    /// Disabled fieldsets that a legend was added to or removed from
+    fieldsets_with_new_legend: Vec<NodeId>,
 
     /// Whether an element/attribute that affect animation status has been seen
     recompute_is_animating: bool,
@@ -108,6 +110,7 @@ impl DocumentMutator<'_> {
             title_node: None,
             style_nodes: HashSet::new(),
             form_nodes: HashSet::new(),
+            fieldsets_with_new_legend: Vec::new(),
             recompute_is_animating: false,
             mutations_occurred: false,
             #[cfg(feature = "autofocus")]
@@ -431,7 +434,8 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("disabled") && element.can_be_disabled() {
-            node.disable();
+            // A fieldset or an option group also applies to the controls within it.
+            self.doc.refresh_disabled_state_of_subtree(node_id);
             return;
         }
 
@@ -582,7 +586,8 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("disabled") && element.can_be_disabled() {
-            node.enable();
+            // A fieldset or an option group also applies to the controls within it.
+            self.doc.refresh_disabled_state_of_subtree(node_id);
             return;
         }
 
@@ -968,6 +973,10 @@ impl DocumentMutator<'_> {
         }
 
         for child_id in child_ids.iter().copied() {
+            // Which legend is the first one can change in the fieldset that it moves from.
+            let fieldset = self.disabled_fieldset_of_legend(child_id);
+            self.fieldsets_with_new_legend.extend(fieldset);
+
             let child = &mut self.doc.nodes[child_id];
             let child_was_in_doc = child.flags.is_in_document();
             child.parent = Some(parent_id);
@@ -989,6 +998,10 @@ impl DocumentMutator<'_> {
 
             if new_parent_is_in_document && !child_was_in_doc {
                 self.process_added_subtree(child_id);
+            } else if new_parent_is_in_document {
+                self.doc.refresh_disabled_state_of_subtree(child_id);
+                let fieldset = self.disabled_fieldset_of_legend(child_id);
+                self.fieldsets_with_new_legend.extend(fieldset);
             } else if !new_parent_is_in_document && child_was_in_doc {
                 self.process_removed_subtree(child_id);
             }
@@ -1189,6 +1202,10 @@ impl<'doc> DocumentMutator<'doc> {
             self.doc.shell_provider.set_window_title(title);
         }
 
+        for id in mem::take(&mut self.fieldsets_with_new_legend) {
+            self.doc.refresh_disabled_state_of_subtree(id);
+        }
+
         // Add/Update inline stylesheets (<style> elements)
         for id in self.style_nodes.drain() {
             if self.doc.get_node(id).is_some() {
@@ -1247,6 +1264,7 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
+        let mut disableable_nodes = Vec::new();
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
@@ -1267,6 +1285,10 @@ impl<'doc> DocumentMutator<'doc> {
             let has_custom_widget = element.custom_widget_data().is_some();
             #[cfg(not(feature = "custom-widget"))]
             let has_custom_widget = false;
+
+            if element.can_be_disabled() {
+                disableable_nodes.push(node_id);
+            }
 
             // Custom post-processing by element tag name
             let tag = element.name.local.as_ref();
@@ -1308,10 +1330,30 @@ impl<'doc> DocumentMutator<'doc> {
             }
         });
 
+        for node_id in disableable_nodes {
+            self.doc.refresh_disabled_state(node_id);
+        }
+        let fieldset = self.disabled_fieldset_of_legend(node_id);
+        self.fieldsets_with_new_legend.extend(fieldset);
+
         self.flush_eager_ops();
     }
 
+    /// The parent of a `<legend>`, if it is a disabled `<fieldset>`
+    fn disabled_fieldset_of_legend(&self, node_id: NodeId) -> Option<NodeId> {
+        let node = self.doc.get_node(node_id)?;
+        let parent = self.doc.get_node(node.parent?)?;
+        (node.data.is_element_with_tag_name(&local_name!("legend"))
+            && parent
+                .data
+                .is_element_with_tag_name(&local_name!("fieldset"))
+            && parent.data.has_attr(local_name!("disabled")))
+        .then_some(parent.id)
+    }
+
     fn process_removed_subtree(&mut self, node_id: NodeId) {
+        let fieldset = self.disabled_fieldset_of_legend(node_id);
+        self.fieldsets_with_new_legend.extend(fieldset);
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             doc.reset_node_scroll_state(node_id);
             doc.nodes[node_id]

@@ -333,7 +333,7 @@ pub(crate) fn handle_pointermove(
         return changed;
     };
 
-    let disabled = el.attr(local_name!("disabled")).is_some();
+    let disabled = el.is_disabled();
     if disabled {
         return changed;
     }
@@ -478,7 +478,7 @@ pub(crate) fn handle_pointerdown(
     let click_target = {
         let node = &doc.nodes[actual_target];
         match node.data.downcast_element() {
-            Some(el) if el.has_attr(local_name!("disabled")) => ClickTarget::Disabled,
+            Some(el) if el.is_disabled() => ClickTarget::Disabled,
             Some(el) => {
                 if let SpecialElementData::TextInput(ref text_input_data) = el.special_data {
                     let content_box_offset = taffy::Point {
@@ -654,7 +654,7 @@ pub(crate) fn handle_click(
                 continue;
             };
 
-            let disabled = el.attr(local_name!("disabled")).is_some();
+            let disabled = el.is_disabled();
             if disabled {
                 break 'matched;
             }
@@ -769,7 +769,7 @@ pub(crate) fn handle_click(
                         let target_node = doc.get_node_mut(target_node_id).unwrap();
                         let disabled = target_node
                             .element_data()
-                            .is_some_and(|el| el.has_attr(local_name!("disabled")));
+                            .is_some_and(|el| el.is_disabled());
                         let syn_event = target_node.synthetic_click_event_data(event.mods);
                         handle_click(doc, target_node_id, &syn_event, timestamp);
                         if !disabled {

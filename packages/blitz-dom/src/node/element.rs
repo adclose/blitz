@@ -492,7 +492,6 @@ impl ElementData {
             layout_data: None,
             transform: None,
         };
-        data.flush_is_focussable();
         data.flush_link_state();
 
         // Mirror the `checked` attribute into the element state so that `:checked`
@@ -515,6 +514,7 @@ impl ElementData {
                     false => ElementState::ENABLED,
                 });
         }
+        data.flush_is_focussable();
 
         data.flush_required_state();
         data.flush_open_state();
@@ -578,7 +578,17 @@ impl ElementData {
     }
 
     pub fn can_be_disabled(&self) -> bool {
-        local_names!("button", "input", "select", "textarea").contains(&self.name.local)
+        local_names!(
+            "button", "input", "select", "textarea", "fieldset", "optgroup", "option"
+        )
+        .contains(&self.name.local)
+    }
+
+    /// Whether the element is disabled, by its own `disabled` attribute or by that of an
+    /// ancestor (see [`BaseDocument::refresh_disabled_state`](crate::BaseDocument))
+    pub fn is_disabled(&self) -> bool {
+        self.has_attr(local_name!("disabled"))
+            || self.element_state.contains(ElementState::DISABLED)
     }
 
     /// Whether this element is a link (an `<a>` or `<area>` element with an `href` attribute)
@@ -752,7 +762,7 @@ impl ElementData {
     }
 
     pub fn flush_is_focussable(&mut self) {
-        let disabled: bool = self.attr_parsed(local_name!("disabled")).unwrap_or(false);
+        let disabled = self.can_be_disabled() && self.is_disabled();
         let tabindex: Option<i32> = self.attr_parsed(local_name!("tabindex"));
         let contains_sub_document: bool = self.sub_doc_data().is_some();
 
