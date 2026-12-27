@@ -861,7 +861,7 @@ fn svg_viewport_affine(svg: &blitz_dom::node::SvgImageData, width: f32, height: 
 fn to_peniko_image(image: &RasterImageData, quality: peniko::ImageQuality) -> peniko::ImageBrush {
     peniko::ImageBrush {
         image: ImageData {
-            data: image.data.clone(),
+            data: image.current_frame(),
             format: peniko::ImageFormat::Rgba8,
             width: image.width,
             height: image.height,

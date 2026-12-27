@@ -425,6 +425,9 @@ pub struct BaseDocument {
     /// elements without re-fetching from the network.
     pub(crate) image_cache: HashMap<String, ImageData>,
 
+    /// The animated images that nodes may show
+    pub(crate) image_playbacks: Vec<crate::animated_image::Playback>,
+
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
     pub(crate) pending_images: HashMap<String, PendingImage>,
@@ -612,6 +615,7 @@ impl BaseDocument {
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
             image_cache: HashMap::new(),
+            image_playbacks: Vec::new(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -1788,9 +1792,14 @@ impl BaseDocument {
                 self.stylist
                     .force_stylesheet_origins_dirty(style::stylesheets::OriginSet::all());
             }
-            Resource::Image(_kind, width, height, image_data) => {
+            Resource::Image(_kind, width, height, image_data, animation) => {
+                if let Some(animation) = &animation {
+                    self.play_image(animation);
+                }
                 // Create the ImageData and cache it
-                let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
+                let mut image = RasterImageData::new(width, height, image_data);
+                image.animation = animation;
+                let image = ImageData::Raster(image);
                 self.apply_loaded_image(&res.request_url, res.request_id, image);
             }
             #[cfg(feature = "svg")]

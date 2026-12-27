@@ -5,6 +5,7 @@ mod accessibility_description;
 mod accessibility_hidden;
 mod accessibility_label;
 mod accessibility_roles;
+mod animated_images;
 mod animations;
 mod anonymous_block_cache_invalidation;
 mod anonymous_block_leak;

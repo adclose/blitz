@@ -509,11 +509,19 @@ impl BaseDocument {
     }
 
     /// When the document next needs a frame resolved, if no further input arrives first.
-    /// Currently this is when a wheel gesture with no end event is taken to have ended. The
+    /// This is when a wheel gesture with no end event is taken to have ended, or when an animated
+    /// image that was painted has another frame, in this document or in one within it. The
     /// embedder should schedule a frame for then, checking this after handling input and
-    /// after each resolve.
+    /// after each paint.
     pub fn needs_wakeup_at(&self) -> Option<Timestamp> {
-        self.wheel_gesture.ends_at()
+        let within = self.sub_document_nodes.iter().filter_map(|&node_id| {
+            let sub_document = self.get_node(node_id)?.subdoc()?;
+            sub_document.inner().needs_wakeup_at()
+        });
+        within
+            .chain(self.wheel_gesture.ends_at())
+            .chain(self.next_image_frame_at())
+            .min()
     }
 
     /// Record that a scroller moved, so that it gets a `scrollend` event once it settles
