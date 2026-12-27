@@ -45,6 +45,16 @@ fn parse_pixels(value: &str) -> Option<u32> {
     style::servo::attr::parse_unsigned_integer(value.chars()).ok()
 }
 
+/// The width in pixels that the `border` attribute gives an HTML table.
+pub(super) fn table_border_width(elem: &ElementData) -> Option<u32> {
+    if elem.name.local != local_name!("table") || elem.name.ns != ns!(html) {
+        return None;
+    }
+    // Invalid values, such as an empty one, count as 1.
+    elem.attr(local_name!("border"))
+        .map(|value| parse_pixels(value).unwrap_or(1))
+}
+
 /// The declaration block that collects an element's hints.
 struct Hints(PropertyDeclarationBlock);
 
@@ -657,6 +667,13 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
             use style::values::specified::Display;
             hints.push(PropertyDeclaration::Display(Display::None));
         }
+    }
+
+    // The user agent stylesheet gives these tables and their cells a border style.
+    if let Some(width) = table_border_width(elem) {
+        hints.extend(apply_to_all!(BorderSideWidth::from_px(width as f32) =>
+            BorderTopWidth, BorderRightWidth, BorderBottomWidth, BorderLeftWidth,
+        ));
     }
 
     if let Some(lang) = lang {
