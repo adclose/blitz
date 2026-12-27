@@ -888,12 +888,14 @@ name = "blitz-net"
 version = "0.3.0-beta.8"
 dependencies = [
  "blitz-traits",
+ "cookie_store",
  "data-url",
  "directories",
  "http-body-util",
  "http-cache",
  "http-cache-reqwest",
  "hyper",
+ "psl",
  "reqwest",
  "reqwest-middleware",
  "tokio",
@@ -1685,7 +1687,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.1.14",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -1978,7 +1980,6 @@ dependencies = [
  "blitz-dom",
  "blitz-paint",
  "dioxus-native",
- "idna_adapter",
 ]
 
 [[package]]
@@ -4177,9 +4178,13 @@ dependencies = [
 
 [[package]]
 name = "idna_adapter"
-version = "1.0.0"
+version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfdf4f5d937a025381f5ab13624b1c5f51414bfe5c9885663226eae8d6d39560"
+checksum = "3acae9609540aa318d1bc588455225fb2085b9ed0c4f6bd0d9d5bcd86f1a0344"
+dependencies = [
+ "icu_normalizer",
+ "icu_properties",
+]
 
 [[package]]
 name = "ignore"
@@ -6516,6 +6521,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "psl"
+version = "2.1.284"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1efa97a61df3b3d545f834703de3e5557f9f3669f7795e66c7bbac012a89afe"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
 name = "psl-types"
 version = "2.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7471,7 +7485,6 @@ dependencies = [
  "console_error_panic_hook",
  "dioxus-native",
  "futures-timer",
- "idna_adapter",
  "wasm-bindgen",
 ]
 
@@ -8240,7 +8253,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
@@ -8528,7 +8541,6 @@ dependencies = [
  "anyrender_vello_gpu",
  "console_error_panic_hook",
  "dioxus-native",
- "idna_adapter",
  "tracing-subscriber",
  "wasm-bindgen",
 ]
@@ -8783,7 +8795,6 @@ dependencies = [
  "blitz-paint",
  "blitz-traits",
  "dioxus-native",
- "idna_adapter",
 ]
 
 [[package]]

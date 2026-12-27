@@ -37,10 +37,6 @@ embedded-devtools-frontend = ["devtools", "dioxus-native/embedded-devtools-front
 [dependencies]
 tracing-subscriber = { workspace = true, optional = true }
 
-# Disable unicode URL support
-# See https://github.com/hsivonen/idna_adapter
-idna_adapter = "=1.0.0"
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 dioxus-native = { workspace = true, features = ["winit", "svg", "system-fonts", "data-uri", "prelude"] }
 
