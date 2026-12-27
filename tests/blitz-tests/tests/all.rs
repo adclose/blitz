@@ -80,6 +80,7 @@ mod line_break;
 mod link_cursor;
 mod link_rel_attribute;
 mod measure_clobber;
+mod mixed_case_selectors;
 mod native_pointer_capture;
 mod native_pointer_id;
 mod native_wheel_data;

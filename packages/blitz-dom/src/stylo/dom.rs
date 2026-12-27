@@ -238,7 +238,9 @@ impl selectors::Element for BlitzNode<'_> {
     }
 
     fn is_html_element_in_html_document(&self) -> bool {
-        true // self.has_namespace(ns!(html))
+        // Selectors are matched against names in lower case for these. SVG has mixed-case names.
+        self.element_data()
+            .is_some_and(|element| element.name.ns == ns!(html))
     }
 
     fn has_local_name(&self, local_name: &LocalName) -> bool {
