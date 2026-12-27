@@ -878,26 +878,14 @@ impl Node {
             .is_some_and(|data| data.element_state.contains(ElementState::ACTIVE))
     }
 
-    // Marks the node as disabled if it can be.
-    // It does not disable any children which should be disabled as well (relevant for the `select` element).
-    pub fn disable(&mut self) {
-        if let Some(data) = self.element_data_mut() {
-            if data.can_be_disabled() {
-                data.element_state.insert(ElementState::DISABLED);
-                data.element_state.remove(ElementState::ENABLED);
-            }
-        }
-        self.mark_ancestors_dirty();
-    }
-
-    // Marks the node as enabled if it can be.
-    // It does not enable any children which should be enabled as well (relevant for the `select` element).
-    pub fn enable(&mut self) {
-        if let Some(data) = self.element_data_mut() {
-            if data.can_be_disabled() {
-                data.element_state.insert(ElementState::ENABLED);
-                data.element_state.remove(ElementState::DISABLED);
-            }
+    /// Marks the node as disabled or enabled, if it can be.
+    pub(crate) fn set_disabled(&mut self, disabled: bool) {
+        if let Some(data) = self.element_data_mut()
+            && data.can_be_disabled()
+        {
+            data.element_state.set(ElementState::DISABLED, disabled);
+            data.element_state.set(ElementState::ENABLED, !disabled);
+            data.flush_is_focussable();
         }
         self.mark_ancestors_dirty();
     }

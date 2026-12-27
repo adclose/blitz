@@ -29,6 +29,7 @@ mod details_element;
 mod device_coalescing;
 mod dioxus_root_element;
 mod dir_attribute;
+mod disabled_fieldset;
 mod display_contents;
 mod drag_and_drop;
 mod editor_metrics;
