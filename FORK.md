@@ -52,7 +52,8 @@ anything else, use upstream. The licenses are unchanged.
 - The scripts of a page know the size of the window from the start.
 - `document.cookie` shares its cookies with requests, without those that are `HttpOnly`. Cookies
   can't be set for public suffixes like `co.uk`, nor can insecure pages replace `Secure` ones, and
-  their number is limited. They are only kept in memory.
+  their number is limited. The browser saves those with an expiry date in a file that only the user
+  can read, for up to 400 days. It isn't encrypted. `about:settings` can clear them.
 - `SameSite` cookies, with `Lax` as the default. Each request tells which documents it is for or
   which one has opened the page, and each redirect is decided on its own. Pages in frames of other
   sites don't get such cookies. The cache keeps responses for other sites apart.

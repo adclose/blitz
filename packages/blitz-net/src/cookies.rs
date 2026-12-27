@@ -3,12 +3,15 @@
 //! This follows [RFC 6265bis](https://httpwg.org/http-extensions/draft-ietf-httpbis-rfc6265bis.html)
 //! where it protects cookies from other sites, insecure connections and scripts.
 
+use std::collections::HashSet;
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use blitz_traits::net::http::{HeaderValue, request::Parts};
 use blitz_traits::net::{Method, Origin, Request, RequestSource, Url};
 use cookie::SameSite;
-use cookie_store::{Cookie, CookieDomain, CookieStore, RawCookie};
+use cookie::time::{Duration, OffsetDateTime};
+use cookie_store::{Cookie, CookieDomain, CookieExpiration, CookieStore, RawCookie};
+use tokio::sync::watch;
 use url::Host;
 
 /// The most bytes that the name and value of a cookie can have together
@@ -18,6 +21,8 @@ const MAX_ATTRIBUTE_SIZE: usize = 1024;
 /// The most cookies that the domains of a site can have together
 const MAX_COOKIES_PER_SITE: usize = 180;
 const MAX_COOKIES: usize = 3000;
+/// How long a cookie can be kept without being set again
+const MAX_LIFETIME: Duration = Duration::days(400);
 
 /// Which cookies a request can have, and its response can set
 #[derive(Debug, Clone, PartialEq)]
@@ -135,11 +140,16 @@ fn site_name(origin: &Origin) -> String {
 enum Source<'a> {
     Response(&'a Access),
     Script,
+    /// [`CookieJar::restore`]
+    Saved,
 }
 
 /// Keeps cookies in memory, for all requests of a [`Provider`](crate::Provider).
 #[derive(Default)]
-pub struct CookieJar(RwLock<CookieStore>);
+pub struct CookieJar {
+    store: RwLock<CookieStore>,
+    changes: watch::Sender<()>,
+}
 
 impl CookieJar {
     /// The cookies that scripts of a page at `url` can read, like `a=1; b=2`. Those with
@@ -157,14 +167,73 @@ impl CookieJar {
     /// Forget all cookies.
     pub fn clear(&self) {
         self.write().clear();
+        self.changes.send_replace(());
+    }
+
+    /// How many cookies there are, and how many sites have some
+    pub fn count(&self) -> (usize, usize) {
+        let store = self.read();
+        let domains: Vec<&str> = store
+            .iter_unexpired()
+            .filter_map(|cookie| domain_of(cookie))
+            .collect();
+        let sites: HashSet<&str> = domains.iter().map(|domain| site_of(domain)).collect();
+        (domains.len(), sites.len())
+    }
+
+    /// Get to know when cookies have changed. This includes those that aren't saved.
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
+
+    /// The cookies that outlast the session, for [`Self::restore`]. These are secrets, which only
+    /// the user may be able to read.
+    ///
+    /// Each line has a host, and a cookie of it in the syntax of a `Set-Cookie` header.
+    pub fn save(&self) -> String {
+        let mut saved = String::new();
+        for cookie in self.read().iter_unexpired() {
+            let CookieExpiration::AtUtc(expires) = cookie.expires else {
+                continue;
+            };
+            let Some(domain) = domain_of(cookie) else {
+                continue;
+            };
+            // Lifetimes that count from when a cookie has been set would start again.
+            let mut header: RawCookie<'_> = (**cookie).clone();
+            header.set_max_age(None);
+            header.set_expires(expires);
+            header.set_path(String::from(&cookie.path));
+            match &cookie.domain {
+                CookieDomain::Suffix(domain) => header.set_domain(domain.clone()),
+                _ => header.unset_domain(),
+            }
+            saved.push_str(&format!("{domain}\t{header}\n"));
+        }
+        saved
+    }
+
+    /// Add the cookies from [`Self::save`]. All rules apply again, so what isn't valid or has
+    /// expired is left out.
+    pub fn restore(&self, saved: &str) {
+        for line in saved.lines().take(MAX_COOKIES) {
+            let Some((domain, cookie)) = line.split_once('\t') else {
+                continue;
+            };
+            let url = Url::parse(&format!("https://{domain}/"));
+            // Nothing but a host may be in the URL.
+            if let Some(url) = url.ok().filter(|url| url.host_str() == Some(domain)) {
+                self.set(&url, cookie, Source::Saved);
+            }
+        }
     }
 
     fn read(&self) -> RwLockReadGuard<'_, CookieStore> {
-        self.0.read().unwrap_or_else(PoisonError::into_inner)
+        self.store.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn write(&self) -> RwLockWriteGuard<'_, CookieStore> {
-        self.0.write().unwrap_or_else(PoisonError::into_inner)
+        self.store.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn cookies_for(&self, url: &Url, source: Source<'_>) -> String {
@@ -176,6 +245,7 @@ impl CookieJar {
         match source {
             Source::Script => cookies.retain(|cookie| cookie.http_only() != Some(true)),
             Source::Response(access) => cookies.retain(|cookie| access.allows(cookie)),
+            Source::Saved => {}
         }
         // Those with longer paths have to come first. The names make the order predictable.
         cookies.sort_by_key(|cookie| {
@@ -245,7 +315,10 @@ impl CookieJar {
             }
         }
 
-        let cookie = Cookie::try_from_raw_cookie(&cookie, url).ok()?.into_owned();
+        let mut cookie = Cookie::try_from_raw_cookie(&cookie, url).ok()?.into_owned();
+        if let CookieExpiration::AtUtc(expires) = &mut cookie.expires {
+            *expires = (*expires).min(OffsetDateTime::now_utc() + MAX_LIFETIME);
+        }
         let domain = domain_of(&cookie)?.to_string();
         let path: &str = cookie.path.as_ref();
         let mut store = self.write();
@@ -265,10 +338,13 @@ impl CookieJar {
             return None;
         }
 
-        if is_new && !make_room(&mut store, &domain) {
+        // Those that have been saved were within the limits.
+        if is_new && source != Source::Saved && !make_room(&mut store, &domain) {
             return None;
         }
         store.insert(cookie, url).ok()?;
+        drop(store);
+        self.changes.send_replace(());
         Some(())
     }
 }
@@ -285,7 +361,7 @@ impl reqwest::cookie::CookieStore for CookieJar {
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
         let cookies = self.cookies_for(url, Source::Response(&current_access()));
-        let header = (!cookies.is_empty()).then(|| HeaderValue::try_from(cookies));
+        let header = (!cookies.is_empty()).then(|| HeaderValue::from_bytes(cookies.as_bytes()));
         header.and_then(Result::ok)
     }
 }
@@ -419,7 +495,9 @@ mod tests {
 
     fn sent_with(jar: &CookieJar, access: Access, to: &str) -> String {
         let header = ACCESS.sync_scope(access, || jar.cookies(&url(to)));
-        header.map_or(String::new(), |header| header.to_str().unwrap().to_string())
+        header.map_or(String::new(), |header| {
+            String::from_utf8(header.as_bytes().to_vec()).unwrap()
+        })
     }
 
     #[test]
@@ -699,5 +777,85 @@ mod tests {
         assert_eq!(from("https://a.com/"), from("https://www.a.com/"));
         assert_ne!(from("https://a.com/"), from("https://b.com/"));
         assert_ne!(from("https://a.com/"), key(RequestSource::User));
+    }
+
+    #[test]
+    fn saved_cookies() {
+        let jar = CookieJar::default();
+        let page = "https://www.example.com/a/b";
+        for cookie in [
+            "session=1",
+            "gone=1; Max-Age=0",
+            "login=\"s=1, 2\"; Max-Age=1000; HttpOnly; Secure; SameSite=Strict",
+            "wide=ü\tx; Max-Age=1000; Domain=example.com; Path=/",
+            "__Host-a=1; Max-Age=1000; Secure; Path=/",
+            "open=1; Max-Age=1000; SameSite=None; Secure; Path=/",
+        ] {
+            respond(&jar, page, cookie);
+        }
+        respond(&jar, "http://[::1]:8080/", "ip=1; Max-Age=1000");
+        respond(&jar, "http://localhost/", "local=1; Max-Age=1000");
+        assert_eq!(jar.count(), (7, 3));
+
+        let restored = CookieJar::default();
+        restored.restore(&jar.save());
+        assert_eq!(restored.count(), (6, 3));
+        assert_eq!(
+            sent(&restored, page).replace("; ", "\n"),
+            "login=\"s=1, 2\"\n__Host-a=1\nopen=1\nwide=ü\tx"
+        );
+        assert_eq!(sent(&restored, "https://example.com/"), "wide=ü\tx");
+        assert_eq!(sent(&restored, "http://[::1]/"), "ip=1");
+        // The attributes are still there.
+        let cookies = restored.script_cookies(&url(page));
+        assert_eq!(cookies, "__Host-a=1; open=1; wide=ü\tx");
+        let foreign = Access::CrossSite {
+            from: String::new(),
+        };
+        assert_eq!(sent_with(&restored, foreign, page), "open=1");
+        let lifetimes = |jar: &CookieJar| {
+            let store = jar.read();
+            let cookie = store.get("www.example.com", "/a", "login").unwrap();
+            cookie.expires.clone()
+        };
+        assert_eq!(lifetimes(&restored), lifetimes(&jar));
+
+        restored.clear();
+        assert_eq!(restored.save(), "");
+    }
+
+    #[test]
+    fn lifetimes_are_limited() {
+        let jar = CookieJar::default();
+        respond(&jar, "https://a.com/", "a=1; Max-Age=99999999999");
+        respond(
+            &jar,
+            "https://a.com/",
+            "b=1; Expires=Fri, 31 Dec 9999 23:59:59 GMT",
+        );
+        let limit = OffsetDateTime::now_utc() + MAX_LIFETIME;
+        assert_eq!(jar.count().0, 2);
+        assert!(
+            jar.read()
+                .iter_any()
+                .all(|cookie| cookie.expires.expires_by(&limit))
+        );
+    }
+
+    #[test]
+    fn changed_files_do_not_get_around_the_rules() {
+        let jar = CookieJar::default();
+        jar.restore(concat!(
+            "garbage\n\n\t\n",
+            "evil.co.uk\ta=1; Domain=co.uk; Max-Age=1000\n",
+            "user@a.com\ta=1; Max-Age=1000\n",
+            "a.com/path\ta=1; Max-Age=1000\n",
+            "a.com:80\ta=1; Max-Age=1000\n",
+            "a.com\t__Host-a=1; Domain=a.com; Secure; Max-Age=1000\n",
+            "a.com\told=1; Expires=Thu, 01 Jan 2015 00:00:00 GMT\n",
+            "a.com\tgood=1; Max-Age=1000\n",
+        ));
+        assert_eq!(jar.count(), (1, 1));
+        assert_eq!(sent(&jar, "https://a.com/"), "good=1");
     }
 }

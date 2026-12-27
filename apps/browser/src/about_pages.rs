@@ -13,6 +13,7 @@ use crate::tab::Favicon;
 const HISTORY_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 const NEWTAB_CSS: Asset = asset!("../assets/about-newtab.css");
+const SETTINGS_CSS: Asset = asset!("../assets/about-settings.css");
 const STUB_CSS: Asset = asset!("../assets/about-stub.css");
 const HISTORY_CSS: Asset = asset!("../assets/about-history.css");
 const BLITZ_LOGO_WTIH_TEXT: Asset = asset!("../assets/blitz-logo-with-text3.svg");
@@ -70,7 +71,7 @@ impl AboutPage {
 pub fn AboutPageView(page: AboutPage, on_navigate: Callback<Request>) -> Element {
     match page {
         AboutPage::NewTab => rsx!(NewTabPage { on_navigate }),
-        AboutPage::Settings => rsx!(StubPage { name: "Settings" }),
+        AboutPage::Settings => rsx!(SettingsPage {}),
         AboutPage::History => rsx!(HistoryPage { on_navigate }),
         AboutPage::Bookmarks => rsx!(StubPage { name: "Bookmarks" }),
     }
@@ -181,6 +182,98 @@ fn HistoryEntryRow(
                 }
                 div { class: "entry-url", "{entry.url}" }
                 div { class: "entry-time", "{elapsed}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn SettingsPage() -> Element {
+    rsx! {
+        document::Link { rel: "stylesheet", href: SETTINGS_CSS }
+        div { class: "about-settings",
+            h1 { "Settings" }
+            CookieSettings {}
+        }
+    }
+}
+
+#[cfg(not(feature = "cookies"))]
+#[component]
+fn CookieSettings() -> Element {
+    rsx!(p { "There are no settings yet." })
+}
+
+#[cfg(feature = "cookies")]
+#[component]
+fn CookieSettings() -> Element {
+    let cookies = use_context::<crate::saved_cookies::SavedCookies>();
+    let mut count = {
+        let jar = cookies.jar().clone();
+        use_signal(move || jar.count())
+    };
+    {
+        let jar = cookies.jar().clone();
+        use_future(move || {
+            let jar = jar.clone();
+            async move {
+                let mut changes = jar.subscribe();
+                while changes.changed().await.is_ok() {
+                    count.set(jar.count());
+                }
+            }
+        });
+    }
+    let mut is_asking = use_signal(|| false);
+
+    let is_saving = cookies.is_saving();
+    let (total, sites) = count();
+    let plural = |count: usize, one: &str| match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    };
+    rsx! {
+        section {
+            h2 { "Cookies and logins" }
+            p { id: "cookie-count",
+                if total == 0 {
+                    "No cookies are stored."
+                } else {
+                    {format!("{} from {}.", plural(total, "cookie"), plural(sites, "site"))}
+                }
+            }
+            p { class: "note",
+                if is_saving {
+                    "They are kept in a file that only your user account can read, until they expire. \
+                    Cookies without an expiry date are removed when you close the browser."
+                } else {
+                    "They are removed when you close this window, because another one is open or \
+                    there is no place to save them."
+                }
+            }
+            if is_asking() {
+                p { "This signs you out of all sites." }
+                div { class: "buttons",
+                    button {
+                        id: "confirm-clear-cookies",
+                        class: "danger",
+                        onclick: move |_| {
+                            cookies.clear();
+                            is_asking.set(false);
+                        },
+                        "Clear all cookies"
+                    }
+                    button { onclick: move |_| is_asking.set(false), "Cancel" }
+                }
+            } else {
+                div { class: "buttons",
+                    button {
+                        id: "clear-cookies",
+                        disabled: total == 0,
+                        onclick: move |_| is_asking.set(true),
+                        "Clear cookies…"
+                    }
+                }
             }
         }
     }

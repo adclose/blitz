@@ -1,6 +1,7 @@
 //! Persistence layer for the browser app.
 //!
-//! Currently exposes [`HistoryStore`], an on-disk browsing-history store.
+//! Exposes [`HistoryStore`], an on-disk browsing-history store, and [`CookieFile`]. Only the user
+//! can read the files.
 //!
 //! ## Best-effort durability
 //!
@@ -23,6 +24,11 @@
 //! All methods are synchronous and will block on disk I/O. The crate is
 //! runtime-agnostic — callers are responsible for keeping disk work off any
 //! latency-sensitive thread (e.g. by wrapping calls in `spawn_blocking`).
+
+mod cookie_file;
+mod private;
+
+pub use cookie_file::CookieFile;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -267,19 +273,21 @@ fn try_set_favicon_by_url(
     Ok(())
 }
 
+/// The directory for the files of the browser, which it creates if there is none
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn data_dir() -> Result<std::path::PathBuf, String> {
+    let dirs = directories::ProjectDirs::from("com", "DioxusLabs", "Blitz")
+        .ok_or_else(|| "ProjectDirs::from returned None".to_string())?;
+    let dir = dirs.data_dir();
+    private::create_dir(dir).map_err(|e| format!("create_dir({}): {e}", dir.display()))?;
+    Ok(dir.to_path_buf())
+}
+
 // Mobile (Android, iOS) skips the file path entirely and always lands in
 // in-memory mode. `directories` isn't pulled in for those targets.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn open_file_database() -> Result<Database, String> {
-    use directories::ProjectDirs;
-
-    let dirs = ProjectDirs::from("com", "DioxusLabs", "Blitz")
-        .ok_or_else(|| "ProjectDirs::from returned None".to_string())?;
-    let db_path = dirs.data_dir().join("history.redb");
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("create_dir_all({}): {e}", parent.display()))?;
-    }
+    let db_path = data_dir()?.join("history.redb");
     Database::builder()
         .set_cache_size(CACHE_BYTES)
         .create(&db_path)

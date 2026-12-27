@@ -29,6 +29,8 @@ mod fps_overlay;
 mod history;
 mod icons;
 mod nav;
+#[cfg(feature = "cookies")]
+mod saved_cookies;
 mod status_bar;
 mod tab;
 mod tab_strip;
@@ -109,13 +111,19 @@ fn main() {
         // The favicons
         .with_foreign_resources();
 
-    dioxus_native::launch_cfg(app, contexts, vec![Box::new(config)])
+    dioxus_native::launch_cfg(app, contexts, vec![Box::new(config)]);
+    #[cfg(feature = "cookies")]
+    saved_cookies::save_on_exit();
 }
 
 fn app() -> Element {
     let home_url = use_hook(|| AboutPage::NewTab.parsed_url());
     let cli_initial_url = use_hook(|| try_consume_context::<CliInitialUrl>().and_then(|c| c.0));
     let net_provider = use_context::<Arc<StdNetProvider>>();
+
+    // Before the first request
+    #[cfg(feature = "cookies")]
+    use_context_provider(|| saved_cookies::SavedCookies::open(Arc::clone(net_provider.cookies())));
 
     let url_input_handle: Signal<Option<NodeHandle>> = use_signal(|| None);
     let url_input_value = use_signal(|| home_url.to_string());
