@@ -221,7 +221,9 @@ async fn build_page_document(
     use blitz_dom::Document as _;
     use blitz_vibey_script::ScriptDocument;
 
-    let document = ScriptDocument::from_markup(html, config);
+    let mut document = ScriptDocument::from_markup(html, config);
+    // These run once they are there, which the page doesn't wait for.
+    document.preload_scripts();
 
     // The `ScriptFetcher` API is synchronous, so prefetch external script
     // sources asynchronously and serve them from memory.

@@ -138,6 +138,10 @@ pub(super) fn set_attribute(
         .to_ascii_lowercase();
     let value = to_rust_string(args.get(1).unwrap_or(&JsValue::undefined()), context)?;
     write_attr(&ctx, node_id, &name, &value);
+    if name == "src" {
+        // A script that had no content so far runs now.
+        crate::dom::node::run_inserted_scripts(&ctx, &[node_id], context);
+    }
     Ok(JsValue::undefined())
 }
 
@@ -280,8 +284,7 @@ pub(super) fn set_hidden(
 
 // === `async`/`defer` (`HTMLScriptElement`'s boolean reflected content attributes) ===
 //
-// Scripts run synchronously here whatever they say, so these only reflect the attributes (which a script copying
-// another script's attributes reads and writes).
+// A script that was created by another one is `async` even without the attribute, until that is set to `false`.
 
 fn boolean_attr(name: &str, this: &JsValue, context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
@@ -306,7 +309,18 @@ fn set_boolean_attr(
 }
 
 pub(super) fn get_async(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    boolean_attr("async", this, context)
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let is_script = {
+        let doc = ctx.doc.borrow();
+        let element = doc.get_node(node_id).and_then(|node| node.element_data());
+        element.is_some_and(|element| element.name.local == blitz_dom::local_name!("script"))
+    };
+    let state = ctx.state.borrow();
+    let is_forced = is_script
+        && !state.started_scripts.contains(&node_id)
+        && !state.ordered_scripts.contains(&node_id);
+    Ok((is_forced || read_attr(&ctx, node_id, "async").is_some()).into())
 }
 
 pub(super) fn set_async(
@@ -314,7 +328,39 @@ pub(super) fn set_async(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    ctx.state.borrow_mut().ordered_scripts.insert(node_id);
     set_boolean_attr("async", this, args, context)
+}
+
+pub(super) fn get_cross_origin(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let value = read_attr(&ctx, this_node_id(this)?, "crossorigin");
+    Ok(value.map_or(JsValue::null(), |value| {
+        js_str(if value.eq_ignore_ascii_case("use-credentials") {
+            "use-credentials"
+        } else {
+            "anonymous"
+        })
+    }))
+}
+
+pub(super) fn set_cross_origin(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    if args.first().is_none_or(JsValue::is_null_or_undefined) {
+        let ctx = dom_ctx(context)?;
+        clear_attr(&ctx, this_node_id(this)?, "crossorigin");
+        return Ok(JsValue::undefined());
+    }
+    attr_setter("crossorigin", this, args, context)
 }
 
 pub(super) fn get_defer(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

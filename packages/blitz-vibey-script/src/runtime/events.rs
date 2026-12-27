@@ -243,6 +243,21 @@ impl ScriptRuntime {
         ran
     }
 
+    /// Dispatch the `load` or `error` event of a `<script>`
+    pub fn dispatch_script_event(&mut self, node: NodeId, name: &str) {
+        let mut event_state = EventState::default();
+        let ran = self.dispatch_event_inner(
+            &[node],
+            name,
+            false,
+            |ctx, target, context| create_event(ctx, name, false, false, target, context),
+            &mut event_state,
+        );
+        if ran {
+            self.run_jobs("event microtasks");
+        }
+    }
+
     /// Dispatch a simple event (e.g. `load`) targeting the window
     pub fn dispatch_window_event(&mut self, name: &str) -> bool {
         let ctx = self.ctx.clone();

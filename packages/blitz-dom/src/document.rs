@@ -1882,6 +1882,7 @@ impl BaseDocument {
                 #[cfg(not(feature = "tracing"))]
                 let _ = err;
                 self.handle_failed_image(&res.request_url, waiting_nodes);
+                self.queue_link_event(res.node_id, DomEventData::Error);
                 return;
             }
         };
@@ -1890,6 +1891,7 @@ impl BaseDocument {
             Resource::Css(css) => {
                 let node_id = res.node_id.unwrap();
                 self.add_stylesheet_for_node(css, node_id);
+                self.queue_link_event(Some(node_id), DomEventData::Load);
             }
             Resource::ImportedCss(import_rule, sheet) => {
                 let mut guard = self.guard.write();
@@ -2066,6 +2068,18 @@ impl BaseDocument {
 
     /// Clear stale image data and queue `error` events for HTML `<img>` elements
     /// whose fetch or decode failed.
+    /// Tell a `<link>` what has become of its stylesheet.
+    fn queue_link_event(&mut self, node_id: Option<NodeId>, event: DomEventData) {
+        let is_link = |id: &NodeId| {
+            let node = self.get_node(*id);
+            node.is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("link")))
+        };
+        if let Some(node_id) = node_id.filter(is_link) {
+            let timestamp = self.frame_time();
+            self.queue_ua_event(node_id, event, timestamp);
+        }
+    }
+
     fn handle_failed_image(&mut self, request_url: &str, waiting_nodes: Vec<(NodeId, ImageType)>) {
         let timestamp = self.frame_time();
 

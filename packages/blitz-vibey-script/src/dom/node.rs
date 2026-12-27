@@ -262,6 +262,10 @@ pub(crate) fn set_text_content(
             mutr.append_children(node_id, &[text_id]);
         }
     }
+    drop(mutr);
+    drop(doc);
+    // A script that had no content so far runs now.
+    run_inserted_scripts(&ctx, &[node_id], context);
     Ok(JsValue::undefined())
 }
 
@@ -296,14 +300,15 @@ fn arg_node_id(args: &[JsValue], index: usize) -> JsResult<NodeId> {
 }
 
 /// Run the `<script>` elements in the subtrees at `roots` that inserting them connected to the document and that
-/// have not run before, in tree order: a classic script inserted by JS runs when it is first connected (the HTML
-/// spec's "prepare the script element"). Scripts inside `<template>` contents are never connected, so never run.
+/// have not run before, in tree order: a script inserted by JS runs when it is first connected (the HTML
+/// spec's "prepare the script element"), or once it has been loaded if it is external or a module. Scripts inside `<template>` contents are never connected, so never run.
 /// `innerHTML` marks its scripts started (`mark_scripts_started`), so they never run, even when moved later.
 pub(crate) fn run_inserted_scripts(
     ctx: &crate::state::DomCtx,
     roots: &[NodeId],
     context: &mut Context,
 ) {
+    use crate::runtime::scripts::{Order, ScriptElement};
     use boa_engine::Source;
     // The scripts in the inserted subtrees, in tree order. Each is prepared in turn (below): an earlier one can
     // remove or change a later one before its turn, as in a browser.
@@ -336,7 +341,7 @@ pub(crate) fn run_inserted_scripts(
     for id in candidates {
         // "Prepare the script element": only a connected classic script that hasn't started runs, with the
         // attributes and text it has now.
-        let prepared = {
+        let script = {
             let doc = ctx.doc.borrow();
             let document_id = doc.root_node().id;
             let mut seen = std::collections::HashSet::new();
@@ -353,60 +358,33 @@ pub(crate) fn run_inserted_scripts(
                     None => break false,
                 }
             };
-            let node = doc.get_node(id);
-            match node.and_then(|node| node.element_data().map(|element| (node, element))) {
-                Some((node, element))
-                    if connected
-                        && crate::script_type::script_kind(element)
-                            == Some(crate::script_type::ScriptKind::Classic)
-                        && ctx.state.borrow_mut().started_scripts.insert(id) =>
-                {
-                    Some((
-                        element
-                            .attr(blitz_dom::local_name!("src"))
-                            .map(str::to_string),
-                        node.text_content(),
-                    ))
-                }
-                _ => None,
-            }
+            ScriptElement::new(&doc, id).filter(|_| connected)
         };
-        let Some((src, text)) = prepared else {
+        let Some(script) = script else { continue };
+        // Without any content, it still waits for some.
+        if script.src.is_none() && script.text.is_empty() {
             continue;
-        };
-        let (code, what) = match src {
-            Some(src) => {
-                let (base_url, fetcher) = {
-                    let state = ctx.state.borrow();
-                    (state.base_url.clone(), state.fetcher.clone())
-                };
-                let url = match &base_url {
-                    Some(base) => base.join(&src).ok(),
-                    None => url::Url::parse(&src).ok(),
-                };
-                let fetched = match (url, fetcher) {
-                    (Some(url), Some(fetcher))
-                        if crate::fetch::document_may_load(base_url.as_ref(), &url) =>
-                    {
-                        fetcher
-                            .borrow()
-                            .fetch(&url)
-                            .map_err(|error| format!("failed to fetch script {url}: {error}"))
-                    }
-                    _ => Err(format!("could not load inserted script {src:?}")),
-                };
-                match fetched {
-                    Ok(code) => (code, src),
-                    Err(message) => {
-                        ctx.state.borrow_mut().record_error(message);
-                        continue;
-                    }
-                }
+        }
+        let order = {
+            let mut state = ctx.state.borrow_mut();
+            if !state.started_scripts.insert(id) {
+                continue;
             }
-            None => (text, "<inserted script>".to_string()),
+            if script.is_async || !state.ordered_scripts.remove(&id) {
+                Order::Async
+            } else {
+                Order::Inserted
+            }
         };
-        if let Err(error) = context.eval(Source::from_bytes(&code)) {
-            crate::runtime::report_js_error(ctx, context, &what, &error);
+        if script.src.is_some() || script.is_module {
+            ctx.queue_script(script, order);
+            continue;
+        }
+        let previous = ctx.state.borrow_mut().current_script.replace(id);
+        let result = context.eval(Source::from_bytes(&script.text));
+        ctx.state.borrow_mut().current_script = previous;
+        if let Err(error) = result {
+            crate::runtime::report_js_error(ctx, context, "<inserted script>", &error);
         }
     }
 }

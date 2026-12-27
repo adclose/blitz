@@ -15,6 +15,7 @@ use crate::state::DomCtx;
 
 pub(crate) fn init_hyperlink_accessors(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "href", Some(get_href), Some(set_href), context);
+    define_accessor(proto, "src", Some(get_src), Some(set_src), context);
     macro_rules! component {
         ($name:literal, $get:ident, $set:ident, $component:expr) => {
             fn $get(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -67,6 +68,51 @@ fn reflects_href(ctx: &DomCtx, node_id: NodeId) -> bool {
         local_name(ctx, node_id).as_deref(),
         Some("a" | "area" | "link" | "base")
     )
+}
+
+/// Whether the element has a `src` property, which is a URL for all of them
+fn reflects_src(ctx: &DomCtx, node_id: NodeId) -> bool {
+    matches!(
+        local_name(ctx, node_id).as_deref(),
+        Some(
+            "script"
+                | "img"
+                | "iframe"
+                | "embed"
+                | "input"
+                | "source"
+                | "track"
+                | "audio"
+                | "video"
+        )
+    )
+}
+
+fn get_src(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    if !reflects_src(&ctx, node_id) {
+        return Ok(JsValue::undefined());
+    }
+    let src = read_attr(&ctx, node_id, "src").unwrap_or_default();
+    if src.is_empty() {
+        return Ok(js_str(""));
+    }
+    Ok(js_str(
+        &ctx.resolve_url(&src).map(String::from).unwrap_or(src),
+    ))
+}
+
+fn set_src(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let value = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    if reflects_src(&ctx, node_id) {
+        write_attr(&ctx, node_id, "src", &value);
+        // A script that had no content so far runs now.
+        super::node::run_inserted_scripts(&ctx, &[node_id], context);
+    }
+    Ok(JsValue::undefined())
 }
 
 /// The element's `href` attribute resolved against the document base URL, or

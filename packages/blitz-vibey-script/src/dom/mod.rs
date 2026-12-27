@@ -377,6 +377,7 @@ pub(crate) const ON_EVENT_TYPES: &[&str] = &[
     "scrollend",
     "wheel",
     "load",
+    "error",
     "beforetoggle",
     "toggle",
     "cancel",

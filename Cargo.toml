@@ -185,11 +185,11 @@ console_error_panic_hook = "0.1"
 
 # JavaScript engine (Boa)
 # Our fork of Boa, see its FORK.md.
-boa_engine = { version = "0.23", git = "https://github.com/adclose/boa", rev = "0db6e51e28057c76c62eb9aa8f4827de36279842" }
-boa_runtime = { version = "0.23", git = "https://github.com/adclose/boa", rev = "0db6e51e28057c76c62eb9aa8f4827de36279842" }
-boa_gc = { version = "0.23", git = "https://github.com/adclose/boa", rev = "0db6e51e28057c76c62eb9aa8f4827de36279842" }
+boa_engine = { version = "0.23", git = "https://github.com/adclose/boa", rev = "f29db0cc46feaa8d5aad84f4bb54c7ceb86afbec" }
+boa_runtime = { version = "0.23", git = "https://github.com/adclose/boa", rev = "f29db0cc46feaa8d5aad84f4bb54c7ceb86afbec" }
+boa_gc = { version = "0.23", git = "https://github.com/adclose/boa", rev = "f29db0cc46feaa8d5aad84f4bb54c7ceb86afbec" }
 # The copy that Boa uses, so that there is only one
-regress = { version = "0.12", git = "https://github.com/adclose/boa", rev = "0db6e51e28057c76c62eb9aa8f4827de36279842" }
+regress = { version = "0.12", git = "https://github.com/adclose/boa", rev = "f29db0cc46feaa8d5aad84f4bb54c7ceb86afbec" }
 
 # Other dependencies
 bytes = "1.7.1"

@@ -1,0 +1,515 @@
+//! When the `<script>` elements of a document run, and loading what they need.
+//!
+//! Classic scripts in the markup run in order, before anything else. All other scripts are a
+//! [`Job`] until they have been loaded, which may take a while: see [`Order`].
+//! <https://html.spec.whatwg.org/#prepare-the-script-element>
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::task::Waker;
+use std::time::Duration;
+
+use blitz_dom::{BaseDocument, NodeId};
+use blitz_traits::net::{
+    Bytes, CredentialsMode, NetHandler, RedirectMode, Request, RequestMode, ScriptRequest,
+};
+use url::Url;
+
+use super::modules::ModuleError;
+use super::{ScriptRuntime, events::report_js_error};
+use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
+use crate::state::{DomCtx, ReadyState};
+
+/// How long an `import()` may block the page
+const MAX_BLOCKING_TIME: Duration = Duration::from_secs(60);
+
+/// The source of a script, or why it can't be loaded
+pub(crate) type SourceResult = Result<String, String>;
+
+/// How a request for a source has started
+pub(crate) enum SourceRequest {
+    Done(SourceResult),
+    /// The result will be in [`Sources::take`] under this number.
+    Pending(u64),
+}
+
+/// What requests share with the threads that they complete on
+#[derive(Default)]
+struct Shared {
+    completed: Mutex<Vec<(u64, Result<Bytes, String>)>>,
+    has_completed: Condvar,
+    waker: Mutex<Arc<Mutex<Option<Waker>>>>,
+}
+
+impl Shared {
+    fn complete(&self, id: u64, result: Result<Bytes, String>) {
+        self.completed.lock().unwrap().push((id, result));
+        self.has_completed.notify_all();
+        if let Some(waker) = self.waker.lock().unwrap().lock().unwrap().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+}
+
+struct SourceHandler {
+    id: u64,
+    shared: Arc<Shared>,
+}
+
+impl NetHandler for SourceHandler {
+    fn bytes(self: Box<Self>, _resolved_url: String, bytes: Bytes) {
+        self.shared.complete(self.id, Ok(bytes));
+    }
+
+    fn error(self: Box<Self>, _url: String, error: String) {
+        self.shared.complete(self.id, Err(error));
+    }
+}
+
+/// Loads the sources of scripts, from the document's [`ScriptFetcher`] or else over the network.
+pub(crate) struct Sources {
+    doc: Rc<RefCell<BaseDocument>>,
+    base_url: Option<Url>,
+    fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
+    shared: Arc<Shared>,
+    next_id: Cell<u64>,
+    arrived: RefCell<HashMap<u64, SourceResult>>,
+}
+
+impl Sources {
+    pub fn new(
+        doc: Rc<RefCell<BaseDocument>>,
+        base_url: Option<Url>,
+        fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
+    ) -> Self {
+        Self {
+            doc,
+            base_url,
+            fetcher,
+            shared: Arc::default(),
+            next_id: Cell::new(0),
+            arrived: RefCell::default(),
+        }
+    }
+
+    /// `waker` wakes the event loop, so that it polls the document.
+    pub fn set_waker(&self, waker: Arc<Mutex<Option<Waker>>>) {
+        *self.shared.waker.lock().unwrap() = waker;
+    }
+
+    /// Start to load a script. Other origins have to allow it with CORS if `needs_cors` is set.
+    pub fn request(&self, url: &Url, needs_cors: bool) -> SourceRequest {
+        let result = if document_may_load(self.base_url.as_ref(), url) {
+            self.fetcher.borrow().fetch(url)
+        } else {
+            Err(FetchError::Forbidden(url.clone()))
+        };
+        let doc = self.doc.borrow();
+        match result {
+            Err(FetchError::UnsupportedScheme(_))
+                if matches!(url.scheme(), "http" | "https") && !doc.net_provider.is_noop() => {}
+            result => return SourceRequest::Done(result.map_err(|error| error.to_string())),
+        }
+
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        let request: Request = doc.build_request(url.clone());
+        let shared = Arc::clone(&self.shared);
+        if needs_cors {
+            let request = ScriptRequest {
+                request,
+                origin: self
+                    .base_url
+                    .as_ref()
+                    .map_or_else(url::Origin::new_opaque, Url::origin),
+                mode: RequestMode::Cors,
+                credentials: CredentialsMode::SameOrigin,
+                redirect: RedirectMode::Follow,
+                may_use_cache: true,
+                needs_preflight: false,
+            };
+            let complete = move |response: Result<blitz_traits::net::ScriptResponse, String>| {
+                let result = response.and_then(|response| match response.status {
+                    200..=299 => Ok(response.body),
+                    status => Err(format!("HTTP status {status}")),
+                });
+                shared.complete(id, result);
+            };
+            doc.net_provider
+                .fetch_for_script(doc.id(), request, Box::new(complete));
+        } else {
+            let handler = Box::new(SourceHandler { id, shared });
+            doc.net_provider.fetch(doc.id(), request, handler);
+        }
+        SourceRequest::Pending(id)
+    }
+
+    /// The result of a request, if it is there already
+    pub fn take(&self, id: u64) -> Option<SourceResult> {
+        let completed = std::mem::take(&mut *self.shared.completed.lock().unwrap());
+        self.arrived
+            .borrow_mut()
+            .extend(completed.into_iter().map(|(id, result)| {
+                let decode = |bytes: Bytes| String::from_utf8_lossy(&bytes).into_owned();
+                (id, result.map(decode))
+            }));
+        self.arrived.borrow_mut().remove(&id)
+    }
+
+    /// Block until another request has completed. Returns `false` if that takes too long.
+    pub fn wait(&self) -> bool {
+        let completed = self.shared.completed.lock().unwrap();
+        let (_completed, timeout) = self
+            .shared
+            .has_completed
+            .wait_timeout_while(completed, MAX_BLOCKING_TIME, |completed| {
+                completed.is_empty()
+            })
+            .unwrap();
+        !timeout.timed_out()
+    }
+}
+
+/// When a script runs that doesn't do so right away
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Order {
+    /// As soon as it has been loaded
+    Async,
+    /// After the scripts like this that were inserted before it
+    Inserted,
+    /// Once the document has been parsed, in order with the others like this
+    Deferred,
+}
+
+pub(crate) enum JobSource {
+    Loading(u64),
+    Classic(SourceResult),
+    /// A module at the URL of the job, which the module loader loads
+    Module,
+    /// A module in the document that hasn't been parsed yet
+    InlineModule(String),
+    /// A module in the document, whose imports the module loader loads
+    ParsedModule(boa_engine::Module),
+}
+
+/// A `<script>` that will run once it has been loaded
+pub(crate) struct Job {
+    node: NodeId,
+    url: Option<Url>,
+    order: Order,
+    source: JobSource,
+}
+
+/// How far loading the document has got
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// The scripts in the markup that nothing may overtake haven't run yet.
+    #[default]
+    Parsing,
+    /// `DOMContentLoaded` waits for deferred scripts.
+    Deferred,
+    /// `load` waits for all scripts.
+    Loading,
+    Complete,
+}
+
+/// The scripts of a document that have yet to run
+#[derive(Default)]
+pub(crate) struct ScriptQueue {
+    jobs: Vec<Job>,
+    phase: Phase,
+}
+
+/// What a `<script>` element says about itself
+pub(crate) struct ScriptElement {
+    pub node: NodeId,
+    pub src: Option<String>,
+    pub text: String,
+    pub is_module: bool,
+    pub is_async: bool,
+    pub is_deferred: bool,
+    pub needs_cors: bool,
+}
+
+impl ScriptElement {
+    /// `None` if this isn't a script that could run
+    pub fn new(doc: &BaseDocument, node: NodeId) -> Option<Self> {
+        use blitz_dom::local_name;
+        let element = doc.get_node(node)?.element_data()?;
+        if element.name.local != local_name!("script") {
+            return None;
+        }
+        let is_module =
+            crate::script_type::script_kind(element)? == crate::script_type::ScriptKind::Module;
+        let has = |name: &str| {
+            let mut attrs = element.attrs().iter();
+            attrs.any(|attr| &*attr.name.local == name)
+        };
+        // This is for browsers without modules.
+        if !is_module && has("nomodule") {
+            return None;
+        }
+        let src = element.attr(local_name!("src")).map(str::to_string);
+        Some(Self {
+            node,
+            text: doc.get_node(node)?.text_content(),
+            is_module,
+            is_async: has("async") && (is_module || src.is_some()),
+            is_deferred: is_module || (has("defer") && src.is_some()),
+            needs_cors: is_module || has("crossorigin"),
+            src,
+        })
+    }
+
+    /// Whether the scripts after this one in the markup have to wait until it has run
+    pub fn is_blocking(&self) -> bool {
+        !self.is_async && !self.is_deferred
+    }
+}
+
+impl DomCtx {
+    fn sources(&self) -> Rc<Sources> {
+        let state = self.state.borrow();
+        Rc::clone(state.sources.as_ref().expect("not initialised"))
+    }
+
+    pub(crate) fn resolve_url(&self, url: &str) -> Option<Url> {
+        match &self.state.borrow().base_url {
+            Some(base) => base.join(url).ok(),
+            None => Url::parse(url).ok(),
+        }
+    }
+
+    /// Load a script, and run it later.
+    pub(crate) fn queue_script(&self, script: ScriptElement, order: Order) {
+        let url = script.src.as_ref().map(|src| self.resolve_url(src));
+        let source = match &url {
+            None => JobSource::InlineModule(script.text),
+            Some(None) => JobSource::Classic(Err("the URL is invalid".to_string())),
+            Some(Some(_)) if script.is_module => JobSource::Module,
+            Some(Some(url)) => match self.sources().request(url, script.needs_cors) {
+                SourceRequest::Done(result) => JobSource::Classic(result),
+                SourceRequest::Pending(id) => JobSource::Loading(id),
+            },
+        };
+        let mut state = self.state.borrow_mut();
+        state.scripts.jobs.push(Job {
+            node: script.node,
+            url: url.flatten(),
+            order,
+            source,
+        });
+        // There may be something to do right away.
+        state.wake();
+    }
+}
+
+impl ScriptRuntime {
+    pub fn set_phase(&mut self, phase: Phase) {
+        self.ctx.state.borrow_mut().scripts.phase = phase;
+    }
+
+    /// Run the scripts that have been loaded, and tell scripts how far the document is.
+    /// Returns `true` if any JavaScript was run.
+    pub fn run_loaded_scripts(&mut self) -> bool {
+        let mut ran = false;
+        loop {
+            self.load_modules();
+            if let Some(job) = self.next_job() {
+                ran = true;
+                self.run_job(job);
+                continue;
+            }
+            let (phase, is_waiting) = {
+                let state = self.ctx.state.borrow();
+                let mut jobs = state.scripts.jobs.iter();
+                let is_waiting = match state.scripts.phase {
+                    Phase::Deferred => jobs.any(|job| job.order == Order::Deferred),
+                    Phase::Loading => jobs.next().is_some(),
+                    Phase::Parsing | Phase::Complete => true,
+                };
+                (state.scripts.phase, is_waiting)
+            };
+            if is_waiting {
+                return ran;
+            }
+            ran = true;
+            if phase == Phase::Deferred {
+                self.set_phase(Phase::Loading);
+                self.dispatch_document_event("DOMContentLoaded");
+            } else {
+                self.set_phase(Phase::Complete);
+                self.set_ready_state(ReadyState::Complete);
+                self.install_body_onload_attribute();
+                self.dispatch_window_event("load");
+            }
+        }
+    }
+
+    /// Whether a script waits only for its turn, not for the network
+    pub fn has_loaded_scripts(&self) -> bool {
+        let state = self.ctx.state.borrow();
+        let mut jobs = state.scripts.jobs.iter();
+        jobs.any(|job| match &job.source {
+            JobSource::Loading(_) => false,
+            JobSource::Classic(_) | JobSource::InlineModule(_) => true,
+            JobSource::Module => job
+                .url
+                .as_ref()
+                .is_none_or(|url| self.module_loader.is_new_or_loaded(url)),
+            JobSource::ParsedModule(module) => self.module_loader.has_imports(module),
+        })
+    }
+
+    /// Get on with the modules that jobs need.
+    fn load_modules(&mut self) {
+        self.module_loader.process_arrived(&mut self.context);
+        loop {
+            let mut state = self.ctx.state.borrow_mut();
+            let mut jobs = state.scripts.jobs.iter_mut();
+            let Some(job) = jobs.find(|job| matches!(job.source, JobSource::InlineModule(_)))
+            else {
+                break;
+            };
+            let JobSource::InlineModule(text) =
+                std::mem::replace(&mut job.source, JobSource::Module)
+            else {
+                break;
+            };
+            let node = job.node;
+            drop(state);
+            // It resolves its imports against the document base URL.
+            let base_url = self.ctx.state.borrow().base_url.clone();
+            let source = match self.parse_module(&text, base_url.as_ref()) {
+                Ok(module) => {
+                    self.module_loader.request_imports(&module);
+                    JobSource::ParsedModule(module)
+                }
+                Err(error) => {
+                    let ctx = self.ctx.clone();
+                    let what = "<inline module>";
+                    report_js_error(&ctx, &mut self.context, what, &error);
+                    JobSource::Classic(Ok(String::new()))
+                }
+            };
+            let mut state = self.ctx.state.borrow_mut();
+            let mut jobs = state.scripts.jobs.iter_mut();
+            if let Some(job) = jobs.find(|job| job.node == node) {
+                job.source = source;
+            }
+        }
+        let urls: Vec<Url> = {
+            let state = self.ctx.state.borrow();
+            let jobs = state.scripts.jobs.iter();
+            jobs.filter(|job| matches!(job.source, JobSource::Module))
+                .filter_map(|job| job.url.clone())
+                .collect()
+        };
+        for url in urls {
+            self.module_loader.request(&url);
+        }
+        self.module_loader.process_arrived(&mut self.context);
+    }
+
+    /// Take the next job out of the queue that can and may run now.
+    fn next_job(&mut self) -> Option<Job> {
+        let sources = self.ctx.sources();
+        let mut state = self.ctx.state.borrow_mut();
+        let queue = &mut state.scripts;
+        let mut must_wait = [
+            (Order::Async, false),
+            (Order::Inserted, false),
+            (Order::Deferred, queue.phase == Phase::Parsing),
+        ];
+        let index = queue.jobs.iter_mut().position(|job| {
+            if let JobSource::Loading(id) = job.source
+                && let Some(result) = sources.take(id)
+            {
+                job.source = JobSource::Classic(result);
+            }
+            let is_ready = match &job.source {
+                JobSource::Loading(_) | JobSource::InlineModule(_) => false,
+                JobSource::Classic(_) => true,
+                JobSource::Module => {
+                    let url = job.url.as_ref();
+                    url.is_none_or(|url| self.module_loader.is_loaded(url))
+                }
+                JobSource::ParsedModule(module) => self.module_loader.has_imports(module),
+            };
+            let (order, must_wait) = must_wait
+                .iter_mut()
+                .find(|(order, _)| *order == job.order)
+                .expect("all are there");
+            let may_run = is_ready && !*must_wait;
+            *must_wait |= *order != Order::Async && !may_run;
+            may_run
+        })?;
+        Some(queue.jobs.remove(index))
+    }
+
+    fn run_job(&mut self, job: Job) {
+        let Job {
+            node, url, source, ..
+        } = job;
+        let is_external = url.is_some();
+        let description = url.as_ref().map_or("<inline module>", Url::as_str);
+        let description = description.to_string();
+        // HTML named element access: elements with ids are exposed as globals
+        self.sync_named_element_globals();
+        let error = match source {
+            JobSource::Classic(Ok(code)) => {
+                self.run_classic(node, &code, &description);
+                None
+            }
+            JobSource::Classic(Err(error)) => Some(error),
+            JobSource::ParsedModule(module) => match self.module_loader.import_error(&module) {
+                Some(error) => Some(error),
+                None => {
+                    self.eval_module(&module, &description);
+                    None
+                }
+            },
+            JobSource::Module => match url.as_ref().and_then(|url| self.module_loader.get(url)) {
+                Some(Ok(module)) => match self.module_loader.import_error(&module) {
+                    Some(error) => Some(error),
+                    None => {
+                        self.eval_module(&module, &description);
+                        None
+                    }
+                },
+                Some(Err(ModuleError::Failed(error))) => Some(error),
+                Some(Err(ModuleError::Thrown(error))) => {
+                    let ctx = self.ctx.clone();
+                    report_js_error(&ctx, &mut self.context, &description, &error);
+                    None
+                }
+                None => Some("the module is missing".to_string()),
+            },
+            JobSource::Loading(_) | JobSource::InlineModule(_) => return,
+        };
+        if let Some(error) = &error {
+            self.record_script_error(&description, error);
+        }
+        if error.is_some() || is_external {
+            let name = if error.is_some() { "error" } else { "load" };
+            self.dispatch_script_event(node, name);
+        }
+    }
+
+    pub fn record_script_error(&mut self, script: &str, error: &str) {
+        let message = format!("failed to fetch script {script}: {error}");
+        #[cfg(feature = "tracing")]
+        tracing::error!("blitz-vibey-script: {message}");
+        self.ctx.state.borrow_mut().record_error(message);
+    }
+
+    /// Run a classic script as `document.currentScript`.
+    pub fn run_classic(&mut self, node: NodeId, code: &str, description: &str) {
+        let previous = self.ctx.state.borrow_mut().current_script.replace(node);
+        self.eval_internal(code, description);
+        self.ctx.state.borrow_mut().current_script = previous;
+        self.run_jobs(description);
+    }
+}

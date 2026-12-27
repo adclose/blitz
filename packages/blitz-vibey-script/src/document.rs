@@ -15,15 +15,8 @@ use web_time::Instant;
 
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
+use crate::runtime::scripts::{Order, Phase, ScriptElement};
 use crate::runtime::{FRAME_INTERVAL, NetworkRequests, ScriptRuntime};
-
-/// A `<script>` element found in the document
-struct PendingScript {
-    node_id: blitz_dom::NodeId,
-    src: Option<String>,
-    inline_text: String,
-    is_module: bool,
-}
 
 /// A [`Document`] which executes the JavaScript contained in the document's
 /// `<script>` tags, exposing DOM APIs backed by `blitz-dom` to the scripts.
@@ -40,6 +33,8 @@ pub struct ScriptDocument {
     /// Shared with the module loader registered on the Boa context
     fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
     scripts_executed: bool,
+    /// The scripts in the markup that run in order before all others, once they have been found
+    blocking_scripts: Option<Vec<ScriptElement>>,
 
     // Timer wakeups: a background thread which wakes the event loop (via the
     // `Waker` passed to `poll`) when the next JS timer is due.
@@ -109,7 +104,14 @@ impl ScriptDocument {
         let runtime = ScriptRuntime::new(Rc::clone(&inner), base_url.as_ref(), Rc::clone(&fetcher));
 
         let waker = Arc::new(Mutex::new(None));
-        runtime.ctx.state.borrow_mut().network_requests = NetworkRequests::new(Arc::clone(&waker));
+        {
+            let mut state = runtime.ctx.state.borrow_mut();
+            state.network_requests = NetworkRequests::new(Arc::clone(&waker));
+            if let Some(sources) = &state.sources {
+                sources.set_waker(Arc::clone(&waker));
+            }
+            state.waker = Arc::clone(&waker);
+        }
 
         Self {
             inner,
@@ -117,6 +119,7 @@ impl ScriptDocument {
             base_url,
             fetcher,
             scripts_executed: false,
+            blocking_scripts: None,
             waker,
             timer_thread: None,
             timer_thread_enabled: true,
@@ -170,8 +173,40 @@ impl ScriptDocument {
         self
     }
 
-    /// Execute the document's `<script>` elements in document order, then fire
-    /// the `DOMContentLoaded` and `load` events.
+    /// Start to load the `<script>` elements that don't block others: those with `async` or `defer`,
+    /// and modules. They run at the earliest after [`execute_scripts`](Self::execute_scripts) has
+    /// been called, which does this itself if it hasn't been done.
+    ///
+    /// Embedders that prefetch the [other scripts](Self::external_script_urls) can call this
+    /// before, so that all of them are loaded at the same time. This only makes sense if the
+    /// document has a network provider.
+    pub fn preload_scripts(&mut self) {
+        if self.blocking_scripts.is_some() {
+            return;
+        }
+        let scripts = self.collect_scripts();
+        let ctx = &self.runtime.ctx;
+        // Claimed up front, so a parser-inserted script that a script moves is not run again when reinserted
+        let nodes = scripts.iter().map(|script| script.node);
+        ctx.state.borrow_mut().started_scripts.extend(nodes);
+
+        let (blocking, others) = scripts.into_iter().partition(|script| script.is_blocking());
+        self.blocking_scripts = Some(blocking);
+        for script in others {
+            let order = if script.is_async {
+                Order::Async
+            } else {
+                Order::Deferred
+            };
+            ctx.queue_script(script, order);
+        }
+    }
+
+    /// Execute the document's `<script>` elements, then fire the `DOMContentLoaded` and `load`
+    /// events.
+    ///
+    /// Scripts that the network provider still loads, and the events which have to wait for
+    /// them, follow when the document is [polled](Document::poll).
     ///
     /// Does nothing if scripts have already been executed.
     pub fn execute_scripts(&mut self) {
@@ -180,92 +215,69 @@ impl ScriptDocument {
         }
         self.scripts_executed = true;
 
-        let scripts = self.collect_scripts();
-        // Claimed up front, so a parser-inserted script that a script moves is not run again when reinserted
-        self.runtime
-            .ctx
-            .state
-            .borrow_mut()
-            .started_scripts
-            .extend(scripts.iter().map(|script| script.node_id));
-        for script in scripts {
+        self.preload_scripts();
+        for script in self.blocking_scripts.take().unwrap_or_default() {
             // HTML named element access: elements with ids are exposed as globals
             self.runtime.sync_named_element_globals();
-            let (code, url) = match script.src {
-                Some(src) => {
-                    let Some(url) = self.resolve_script_url(&src) else {
-                        self.record_error(format!("could not resolve script URL {src:?}"));
-                        continue;
-                    };
-                    if !document_may_load(self.base_url.as_ref(), &url) {
-                        self.record_error(format!(
-                            "failed to fetch script {url}: {}",
-                            FetchError::Forbidden(url.clone())
-                        ));
-                        continue;
-                    }
-                    let fetch_result = self.fetcher.borrow().fetch(&url);
-                    let code = match fetch_result {
-                        Ok(code) => code,
-                        Err(error) => {
-                            self.record_error(format!("failed to fetch script {url}: {error}"));
-                            continue;
-                        }
-                    };
-                    (code, Some(url))
-                }
-                None => (script.inline_text, None),
+            let Some(src) = &script.src else {
+                self.runtime
+                    .run_classic(script.node, &script.text, "<inline script>");
+                continue;
             };
-
-            if script.is_module {
-                // Inline modules resolve imports against the document base URL
-                let module_url = url.or_else(|| self.base_url.clone());
-                self.runtime.eval_module(&code, module_url.as_ref());
-            } else {
-                let description = url
-                    .as_ref()
-                    .map(Url::as_str)
-                    .unwrap_or("<inline script>")
-                    .to_string();
-                self.runtime.eval(&code, &description);
-            }
+            let (description, result) = match self.runtime.ctx.resolve_url(src) {
+                None => (src.clone(), Err("the URL is invalid".to_string())),
+                Some(url) => {
+                    let result = if document_may_load(self.base_url.as_ref(), &url) {
+                        self.fetcher.borrow().fetch(&url)
+                    } else {
+                        Err(FetchError::Forbidden(url.clone()))
+                    };
+                    (url.to_string(), result.map_err(|error| error.to_string()))
+                }
+            };
+            let event = match result {
+                Ok(code) => {
+                    self.runtime.run_classic(script.node, &code, &description);
+                    "load"
+                }
+                Err(error) => {
+                    self.runtime.record_script_error(&description, &error);
+                    "error"
+                }
+            };
+            self.runtime.dispatch_script_event(script.node, event);
         }
 
         self.runtime
             .set_ready_state(crate::state::ReadyState::Interactive);
-        self.runtime.dispatch_document_event("DOMContentLoaded");
-        self.runtime
-            .set_ready_state(crate::state::ReadyState::Complete);
-        self.runtime.install_body_onload_attribute();
-        self.runtime.dispatch_window_event("load");
+        self.runtime.set_phase(Phase::Deferred);
+        self.runtime.run_loaded_scripts();
 
         self.request_redraw();
         self.arm_timer_thread();
     }
 
-    /// The resolved URLs of the document's external (`<script src="...">`) scripts,
-    /// in document order, omitting those the document may not load
-    /// (see [`document_may_load`]).
+    /// The resolved URLs of the external (`<script src="...">`) scripts that
+    /// [`execute_scripts`](Self::execute_scripts) needs, in document order, omitting those the
+    /// document may not load (see [`document_may_load`]). With a network provider, these are only
+    /// the ones that block others.
     ///
     /// The [`ScriptFetcher`] API is synchronous, so embedders with asynchronous
     /// networking can use this to prefetch script sources before calling
     /// [`execute_scripts`](Self::execute_scripts), and then serve them from memory
     /// via a custom fetcher (see [`with_fetcher`](Self::with_fetcher)).
     pub fn external_script_urls(&self) -> Vec<Url> {
-        self.collect_scripts()
+        let has_network = !self.inner.borrow().net_provider.is_noop();
+        let scripts = match &self.blocking_scripts {
+            Some(scripts) => scripts,
+            None => &self.collect_scripts(),
+        };
+        scripts
             .iter()
-            .filter_map(|script| script.src.as_deref())
-            .filter_map(|src| self.resolve_script_url(src))
+            .filter(|script| script.is_blocking() || !has_network)
+            .filter_map(|script| self.runtime.ctx.resolve_url(script.src.as_deref()?))
             .filter(|url| document_may_load(self.base_url.as_ref(), url))
             .collect()
-    }
-
-    /// Resolve a script `src` attribute against the document's base URL
-    fn resolve_script_url(&self, src: &str) -> Option<Url> {
-        match &self.base_url {
-            Some(base) => base.join(src).ok(),
-            None => Url::parse(src).ok(),
-        }
     }
 
     /// Evaluate arbitrary JavaScript code in the document's script context
@@ -297,13 +309,6 @@ impl ScriptDocument {
         std::mem::take(&mut self.runtime.ctx.state.borrow_mut().uncaught_errors)
     }
 
-    /// Record an error for collection via [`take_js_errors`](Self::take_js_errors)
-    fn record_error(&mut self, message: String) {
-        #[cfg(feature = "tracing")]
-        tracing::error!("blitz-vibey-script: {message}");
-        self.runtime.ctx.state.borrow_mut().record_error(message);
-    }
-
     /// Boa's runtime limits for this document's JavaScript: loop iterations,
     /// recursion depth and VM stack size.
     ///
@@ -328,10 +333,10 @@ impl ScriptDocument {
 
     /// When the document next needs a frame (a [`poll`](Document::poll) and a style
     /// resolve) for something other than a timer, if it does: now if it has queued events
-    /// to dispatch, and a frame interval from now if it is animating.
+    /// to dispatch or scripts to run, and a frame interval from now if it is animating.
     pub fn next_frame_deadline(&self) -> Option<Timestamp> {
         let inner = self.inner.borrow();
-        if inner.has_pending_events() {
+        if inner.has_pending_events() || self.runtime.has_loaded_scripts() {
             Some(self.clock_now())
         } else if inner.is_animating() {
             Some(self.clock_now() + FRAME_INTERVAL)
@@ -377,7 +382,7 @@ impl ScriptDocument {
     }
 
     /// Find `<script>` elements in document order
-    fn collect_scripts(&self) -> Vec<PendingScript> {
+    fn collect_scripts(&self) -> Vec<ScriptElement> {
         let doc = self.inner.borrow();
         let mut scripts = Vec::new();
         let mut stack = vec![doc.root_node().id];
@@ -386,25 +391,7 @@ impl ScriptDocument {
             let Some(node) = doc.get_node(node_id) else {
                 continue;
             };
-
-            if let Some(element) = node.element_data() {
-                if element.name.local == blitz_dom::local_name!("script") {
-                    // Skip non-JavaScript script types (e.g. JSON data blocks)
-                    let kind = crate::script_type::script_kind(element);
-                    if kind.is_some() {
-                        scripts.push(PendingScript {
-                            node_id,
-                            src: element
-                                .attr(blitz_dom::local_name!("src"))
-                                .map(str::to_string),
-                            inline_text: node.text_content(),
-                            is_module: kind == Some(crate::script_type::ScriptKind::Module),
-                        });
-                    }
-                    continue;
-                }
-            }
-
+            scripts.extend(ScriptElement::new(&doc, node_id));
             stack.extend(node.children.iter().rev().copied());
         }
 
@@ -521,6 +508,10 @@ impl Document for ScriptDocument {
 
         ran |= self.flush_pending_dom_events();
         if self.runtime.run_due_timers() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.run_loaded_scripts() {
             ran = true;
             ran |= self.flush_pending_dom_events();
         }

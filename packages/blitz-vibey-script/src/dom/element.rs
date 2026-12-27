@@ -119,6 +119,29 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         Some(form_controls::set_type),
         context,
     );
+    macro_rules! reflect {
+        ($name:literal, $attribute:literal) => {
+            define_accessor(
+                proto,
+                $name,
+                Some(|this, _, context| attributes::attr_getter($attribute, this, context)),
+                Some(|this, args, context| {
+                    attributes::attr_setter($attribute, this, args, context)
+                }),
+                context,
+            );
+        };
+    }
+    reflect!("rel", "rel");
+    reflect!("as", "as");
+    reflect!("integrity", "integrity");
+    define_accessor(
+        proto,
+        "crossOrigin",
+        Some(attributes::get_cross_origin),
+        Some(attributes::set_cross_origin),
+        context,
+    );
     define_accessor(
         proto,
         "autofocus",

@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::task::Waker;
 
 use blitz_dom::{BaseDocument, NodeId};
 use boa_engine::object::JsObject;
@@ -13,6 +15,7 @@ use url::Url;
 use crate::clock::ScriptClock;
 use crate::fetch::ScriptFetcher;
 use crate::runtime::NetworkRequests;
+use crate::runtime::scripts::{ScriptQueue, Sources};
 use crate::timers::TimerQueue;
 
 /// Prototype objects for the DOM wrapper classes
@@ -143,6 +146,17 @@ pub(crate) struct RuntimeState {
     /// `<script>` elements that have run (or been claimed to run): the HTML spec's "already started" flag. A
     /// script inserted into the document by JS runs once, when it is first connected.
     pub started_scripts: HashSet<NodeId>,
+    /// `<script>` elements for which a script has set `async` to `false`. Without that, those that
+    /// scripts create are `async`.
+    pub ordered_scripts: HashSet<NodeId>,
+    /// `<script>` elements that will run once they have been loaded
+    pub scripts: ScriptQueue,
+    /// What loads scripts
+    pub sources: Option<Rc<Sources>>,
+    /// The value of `document.currentScript`
+    pub current_script: Option<NodeId>,
+    /// Wakes the event loop, so that it polls the document
+    pub waker: Arc<Mutex<Option<Waker>>>,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between
@@ -162,6 +176,13 @@ impl RuntimeState {
                 .uncaught_errors
                 .push("(further errors suppressed)".to_string()),
             Ordering::Greater => {}
+        }
+    }
+
+    /// Make the event loop poll the document.
+    pub fn wake(&self) {
+        if let Some(waker) = self.waker.lock().unwrap().as_ref() {
+            waker.wake_by_ref();
         }
     }
 

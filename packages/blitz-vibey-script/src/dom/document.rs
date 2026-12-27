@@ -39,6 +39,7 @@ pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "defaultView", Some(default_view), None, context);
     define_accessor(proto, "title", Some(title), None, context);
     define_accessor(proto, "readyState", Some(ready_state), None, context);
+    define_accessor(proto, "currentScript", Some(current_script), None, context);
     define_accessor(proto, "styleSheets", Some(style_sheets), None, context);
     define_accessor(
         proto,
@@ -175,6 +176,14 @@ fn ready_state(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
     let _ = this_node_id(this)?;
     let ready_state = ctx.state.borrow().ready_state;
     Ok(super::js_str(ready_state.as_str()))
+}
+
+fn current_script(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let current_script = ctx.state.borrow().current_script;
+    Ok(current_script.map_or(JsValue::null(), |node_id| {
+        super::node_wrapper(&ctx, node_id, context).into()
+    }))
 }
 
 // === Node creation ===

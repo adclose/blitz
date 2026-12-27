@@ -17,6 +17,7 @@ use crate::state::{DomCtx, ReadyState};
 use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
 pub(crate) use events::report_js_error;
 use modules::BlitzModuleLoader;
+use scripts::Sources;
 
 mod bootstrap;
 mod css;
@@ -25,6 +26,7 @@ pub(crate) use events::dispatch_event;
 mod fetch;
 pub(crate) use fetch::NetworkRequests;
 mod modules;
+pub(crate) mod scripts;
 mod timers;
 pub(crate) use timers::FRAME_INTERVAL;
 mod window;
@@ -65,8 +67,13 @@ impl ScriptRuntime {
         base_url: Option<&Url>,
         fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
     ) -> Self {
-        let module_loader = Rc::new(BlitzModuleLoader::new(
+        let sources = Rc::new(Sources::new(
+            Rc::clone(&doc),
+            base_url.cloned(),
             Rc::clone(&fetcher),
+        ));
+        let module_loader = Rc::new(BlitzModuleLoader::new(
+            Rc::clone(&sources),
             base_url.cloned(),
         ));
         let ctx = DomCtx::new(doc);
@@ -74,6 +81,7 @@ impl ScriptRuntime {
             let mut state = ctx.state.borrow_mut();
             state.base_url = base_url.cloned();
             state.fetcher = Some(fetcher);
+            state.sources = Some(sources);
         }
         // Share the runtime's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers
