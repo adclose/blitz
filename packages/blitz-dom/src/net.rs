@@ -25,6 +25,7 @@ use blitz_traits::shell::ShellProvider;
 use parley::FontContext;
 use url::Url;
 
+use crate::animated_image::AnimatedImage;
 use crate::text::FaceDescriptors;
 pub use crate::text::FontFaceOverrides;
 use crate::{document::DocumentEvent, util::ImageType};
@@ -47,7 +48,13 @@ pub(crate) fn stylesheet_request(mut request: Request) -> Request {
 
 #[derive(Clone, Debug)]
 pub enum Resource {
-    Image(ImageType, u32, u32, Arc<Vec<u8>>),
+    Image(
+        ImageType,
+        u32,
+        u32,
+        Arc<Vec<u8>>,
+        Option<Arc<AnimatedImage>>,
+    ),
     #[cfg(feature = "svg")]
     Svg(ImageType, crate::node::SvgImageData),
     Css(DocumentStyleSheet),
@@ -605,6 +612,7 @@ impl ImageHandler {
                     width,
                     height,
                     Arc::new(raw_rgba8_data),
+                    AnimatedImage::new(bytes),
                 ));
             }
             Err(e) => e.to_string(),

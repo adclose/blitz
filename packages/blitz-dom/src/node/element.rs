@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
+use crate::animated_image::AnimatedImage;
 use crate::stylo::PresentationalHints;
 use crate::stylo::author_parser_context;
 use style::Atom;
@@ -1077,22 +1078,38 @@ impl ElementData {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct RasterImageData {
     /// The width of the image
     pub width: u32,
     /// The height of the image
     pub height: u32,
-    /// The raw image data in RGBA8 format
+    /// The raw image data in RGBA8 format, of the first frame if there are more
     pub data: Blob<u8>,
+    /// The other frames, for an animated image
+    pub(crate) animation: Option<Arc<AnimatedImage>>,
 }
+
+impl PartialEq for RasterImageData {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && self.data == other.data
+    }
+}
+
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
         Self {
             width,
             height,
             data: Blob::new(data),
+            animation: None,
         }
+    }
+
+    /// The pixels to paint now, in RGBA8 format
+    pub fn current_frame(&self) -> Blob<u8> {
+        let frame = self.animation.as_ref().and_then(|image| image.show());
+        frame.unwrap_or_else(|| self.data.clone())
     }
 }
 

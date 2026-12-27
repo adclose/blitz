@@ -472,6 +472,8 @@ pub struct BaseDocument {
 
     /// Cache of loaded images, keyed by URL. Allows reusing images across multiple
     /// elements without re-fetching from the network.
+    /// The animated images that nodes may show
+    pub(crate) image_playbacks: Vec<crate::animated_image::Playback>,
     pub(crate) image_cache: crate::image_cache::ImageCache,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
@@ -666,6 +668,7 @@ impl BaseDocument {
 
             has_changes: false,
             deferred_construction_nodes: Vec::new(),
+            image_playbacks: Vec::new(),
             image_cache: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
@@ -1894,9 +1897,14 @@ impl BaseDocument {
                 self.stylist
                     .force_stylesheet_origins_dirty(style::stylesheets::OriginSet::all());
             }
-            Resource::Image(_kind, width, height, image_data) => {
+            Resource::Image(_kind, width, height, image_data, animation) => {
+                if let Some(animation) = &animation {
+                    self.play_image(animation);
+                }
                 // Create the ImageData and cache it
-                let image = ImageData::Raster(RasterImageData::new(width, height, image_data));
+                let mut image = RasterImageData::new(width, height, image_data);
+                image.animation = animation;
+                let image = ImageData::Raster(image);
                 self.apply_loaded_image(&res.request_url, res.request_id, image);
             }
             #[cfg(feature = "svg")]
@@ -4963,7 +4971,8 @@ mod image_cache_tests {
     fn show(doc: &mut BaseDocument, img: NodeId, n: usize) {
         let url = format!("https://example.com/{n}.png");
         doc.mutate().set_attribute(img, qual_name!("src"), &url);
-        doc.apply_loaded_image(&url, image());
+        let id = doc.pending_images[&url].request_id;
+        doc.apply_loaded_image(&url, id, image());
     }
 
     fn shown(doc: &BaseDocument, img: NodeId) -> Option<u64> {

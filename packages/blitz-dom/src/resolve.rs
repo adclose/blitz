@@ -88,6 +88,7 @@ impl BaseDocument {
         }
 
         self.flush_form_states();
+        self.advance_images(self.frame_time);
         self.resolve_scroll_animation();
         self.wheel_gesture.resolve_end(self.frame_time);
 

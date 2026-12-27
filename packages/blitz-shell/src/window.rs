@@ -378,6 +378,7 @@ impl<Rend: WindowRenderer> View<Rend> {
         });
 
         drop(inner);
+        self.update_wakeup_deadline();
 
         if is_animating {
             self.request_animation_frame(Instant::now());
@@ -492,6 +493,7 @@ impl<Rend: WindowRenderer> View<Rend> {
         }
 
         drop(inner);
+        self.update_wakeup_deadline();
 
         if !is_blocked && is_visible && is_animating {
             self.request_animation_frame(frame_start);
