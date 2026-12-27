@@ -446,6 +446,5 @@ impl BaseDocument {
             .iter()
             .find(|entry| entry.node == id)?
             .backdrop
-            .clone()
     }
 }
