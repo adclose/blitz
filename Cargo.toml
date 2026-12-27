@@ -16,6 +16,7 @@ members = [
     "packages/blitz-test-harness",
     "packages/parley_code_editor",
     "packages/parley_web",
+    "packages/partial_window_renderer",
     "apps/browser",
     "apps/browser/persistence",
     "apps/readme",
@@ -55,6 +56,7 @@ parley_web = { version = "0.2.0", path = "./packages/parley_web", default-featur
 dioxus-native = { version = "0.7.0", path = "./packages/dioxus-native", default-features = false }
 dioxus-native-dom = { version = "0.7.0", path = "./packages/dioxus-native-dom", default-features = false }
 debug_timer = { version = "0.1.2", path = "./packages/debug_timer" }
+partial_window_renderer = { version = "0.1.0", path = "./packages/partial_window_renderer" }
 browser-persistence = { path = "./apps/browser/persistence" }
 blitz-test-harness = { path = "./packages/blitz-test-harness" }
 

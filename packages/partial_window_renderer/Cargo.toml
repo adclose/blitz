@@ -1,0 +1,23 @@
+[package]
+name = "partial_window_renderer"
+description = "AnyRender WindowRenderer that only redraws the parts of the window that changed"
+version = "0.1.0"
+license.workspace = true
+repository = "https://github.com/dioxuslabs/blitz"
+documentation = "https://docs.rs/partial_window_renderer"
+edition = "2024"
+
+[features]
+log_frame_times = ["debug_timer/enable"]
+
+[dependencies]
+anyrender = { workspace = true }
+raw-window-handle = "0.6"
+debug_timer = { workspace = true }
+kurbo = { workspace = true }
+peniko = { workspace = true }
+skrifa = { workspace = true }
+softbuffer = "0.4"
+
+[dev-dependencies]
+anyrender_vello_cpu = { workspace = true }
