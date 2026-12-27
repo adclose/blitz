@@ -244,7 +244,7 @@ impl ScriptClients {
                 status: status.as_u16(),
                 status_text,
                 headers,
-                body: response.bytes().await?,
+                body: crate::limit_body(response).bytes().await?,
             });
         }
     }

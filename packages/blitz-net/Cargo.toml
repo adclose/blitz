@@ -49,6 +49,8 @@ reqwest = { workspace = true, features = ["native-tls-vendored"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # For the reason phrases of responses. `reqwest` uses it as well.
 hyper = { version = "1", default-features = false }
+# Limits the size of responses. `reqwest` uses it as well.
+http-body-util = "0.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = { workspace = true }

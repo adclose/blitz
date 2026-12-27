@@ -39,6 +39,8 @@ anything else, use upstream. The licenses are unchanged.
   ([#196](https://github.com/DioxusLabs/blitz/issues/196)). This builds on #1998 below.
 - JavaScript runs on [adclose/boa](https://github.com/adclose/boa), with WebAssembly.
 - Responses can be compressed with gzip, deflate or Brotli.
+- The scripts of a page are fetched at the same time, and still run in order.
+- Responses larger than 256 MiB, after decompression, are refused.
 - `fetch()` and `XMLHttpRequest` work over the network, with `FormData` and abort signals. Other origins have to
   allow access with CORS, which `blitz-net` checks. Cookies are never sent to other origins. Bodies
   can't be streamed, and permissions from preflight requests aren't remembered.
