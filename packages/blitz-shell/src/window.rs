@@ -23,6 +23,7 @@ use winit_core::keyboard::PhysicalKey;
 use std::any::Any;
 use std::sync::Arc;
 use std::task::Waker;
+use std::time::Duration;
 use web_time::Instant;
 use winit_core::event::{ButtonSource, ElementState, MouseButton, PointerKind};
 use winit_core::event_loop::{ActiveEventLoop, DndAction};
@@ -120,6 +121,8 @@ pub struct View<Rend: WindowRenderer> {
 
     /// When the document next needs a redraw without further input (see `needs_wakeup_at`)
     pub(crate) wakeup_deadline: Option<Instant>,
+    /// When to draw the next frame of an ongoing animation
+    pub(crate) next_frame: Option<Instant>,
 }
 
 impl<Rend: WindowRenderer> Drop for View<Rend> {
@@ -230,6 +233,7 @@ impl<Rend: WindowRenderer> View<Rend> {
             ios_request_redraw: std::cell::Cell::new(false),
 
             wakeup_deadline: None,
+            next_frame: None,
         }
     }
 
@@ -376,7 +380,7 @@ impl<Rend: WindowRenderer> View<Rend> {
         drop(inner);
 
         if is_animating {
-            self.request_redraw();
+            self.request_animation_frame(Instant::now());
         }
 
         true
@@ -410,6 +414,26 @@ impl<Rend: WindowRenderer> View<Rend> {
         }
     }
 
+    /// Request the frame after the one that started at `frame_start`, for an animation.
+    fn request_animation_frame(&mut self, frame_start: Instant) {
+        // On these platforms, redraws are already in step with the display.
+        if cfg!(any(target_vendor = "apple", target_arch = "wasm32")) {
+            self.request_redraw();
+            return;
+        }
+
+        // Elsewhere, nothing may keep us from drawing more frames than the display can show.
+        let refresh_rate = self
+            .window
+            .current_monitor()
+            .and_then(|monitor| monitor.current_video_mode()?.refresh_rate_millihertz())
+            .map_or(60.0, |rate| f64::from(rate.get()) / 1000.0)
+            .max(1.0);
+        // Renderers that do wait for the display must not miss a refresh because of this.
+        let interval = (1.0 / refresh_rate - 0.0005).max(0.0);
+        self.next_frame = Some(frame_start + Duration::from_secs_f64(interval));
+    }
+
     pub fn redraw(&mut self) {
         #[cfg(target_os = "ios")]
         self.ios_request_redraw.set(false);
@@ -424,6 +448,8 @@ impl<Rend: WindowRenderer> View<Rend> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         self.refresh_safe_area();
 
+        let frame_start = Instant::now();
+        self.next_frame = None;
         let now = self.now();
         let is_visible = self.is_visible;
 
@@ -468,7 +494,7 @@ impl<Rend: WindowRenderer> View<Rend> {
         drop(inner);
 
         if !is_blocked && is_visible && is_animating {
-            self.request_redraw();
+            self.request_animation_frame(frame_start);
         }
     }
 
