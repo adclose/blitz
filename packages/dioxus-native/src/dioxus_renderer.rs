@@ -11,6 +11,10 @@ cfg_if::cfg_if! {
         use anyrender_vello::{
             VelloRendererOptions as InnerRendererOptions, VelloWindowRenderer as InnerRenderer,
         };
+    } else if #[cfg(all(feature = "vello-cpu-softbuffer", not(feature = "vello-cpu-pixels")))] {
+        type InnerRenderer = partial_window_renderer::PartialWindowRenderer<
+            anyrender_vello_cpu::VelloCpuImageRenderer,
+        >;
     } else if #[cfg(feature = "vello-cpu-base")] {
         use anyrender_vello_cpu::VelloCpuWindowRenderer as InnerRenderer;
     } else if #[cfg(feature = "skia")] {

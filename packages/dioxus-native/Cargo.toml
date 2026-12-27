@@ -42,7 +42,7 @@ skia-softbuffer = ["skia-raster-base", "anyrender_skia/softbuffer_window_rendere
 skia-raster-base = ["dep:anyrender_skia"]
 vello-cpu = ["vello-cpu-pixels"]
 vello-cpu-pixels = ["vello-cpu-base", "anyrender_vello_cpu/pixels_window_renderer"]
-vello-cpu-softbuffer = ["vello-cpu-base", "anyrender_vello_cpu/softbuffer_window_renderer"]
+vello-cpu-softbuffer = ["vello-cpu-base", "dep:partial_window_renderer"]
 vello-cpu-base = ["dep:anyrender_vello_cpu"]
 
 font-embolden = ["blitz-paint/font-embolden"]
@@ -66,6 +66,7 @@ log-times = ["log-phase-times", "log-frame-times"]
 log-phase-times = ["blitz-dom/log-phase-times"]
 log-frame-times = [
   "anyrender_vello_cpu?/log_frame_times",
+  "partial_window_renderer?/log_frame_times",
   "anyrender_vello?/log_frame_times",
   "anyrender_vello_gpu?/log_frame_times",
   "anyrender_skia?/log_frame_times",
@@ -87,6 +88,7 @@ peniko = { workspace = true }
 anyrender_vello = { workspace = true, optional = true}
 anyrender_vello_gpu = { workspace = true, optional = true}
 anyrender_vello_cpu = { workspace = true, optional = true}
+partial_window_renderer = { workspace = true, optional = true }
 anyrender_skia = { workspace = true, optional = true}
 wgpu_context = { workspace = true, optional = true}
 
