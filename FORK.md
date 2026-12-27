@@ -20,6 +20,7 @@ anything else, use upstream. The licenses are unchanged.
     in a disabled `<fieldset>` are disabled.
   - `feat/range-input` ([#456](https://github.com/DioxusLabs/blitz/issues/456)): sliders,
     `<input type="range">`.
+  - `fix/table-border`: the `border` attribute of tables gives them and their cells borders.
 - Table cells that span columns share their width among those as other browsers do
   ([#1813](https://github.com/DioxusLabs/blitz/issues/1813),
   [#1844](https://github.com/DioxusLabs/blitz/issues/1844),
