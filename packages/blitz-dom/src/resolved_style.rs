@@ -15,7 +15,7 @@ use style::properties::declaration_block::{Importance, parse_style_attribute};
 use style::properties::{
     ComputedValues, NonCustomPropertyId, PropertyDeclaration, PropertyDeclarationBlock,
     PropertyDeclarationId, PropertyId, ShorthandId, SourcePropertyDeclaration,
-    parse_one_declaration_into,
+    SourcePropertyDeclarationUpdate, parse_one_declaration_into,
 };
 use style::servo_arc::Arc as ServoArc;
 use style::stylesheets::supports_rule::parse_condition_or_declaration;
@@ -224,8 +224,8 @@ impl BaseDocument {
     /// (`CSSStyleDeclaration.setProperty()`), expanding shorthands.
     ///
     /// Returns the new (canonically serialized) style attribute, or `None` if
-    /// the declaration was invalid (in which case the style is unchanged, per
-    /// CSSOM). An empty `value` removes the property.
+    /// it stays the same: the declaration was invalid, or there already. An
+    /// empty `value` removes the property.
     pub fn style_attr_set_property(
         &self,
         style_attr: &str,
@@ -237,9 +237,8 @@ impl BaseDocument {
         let mut block = self.parse_style_attr_block(style_attr);
 
         if value.trim().is_empty() {
-            if let Some(first_declaration) = block.first_declaration_to_remove(&property_id) {
-                block.remove_property(&property_id, first_declaration);
-            }
+            let first_declaration = block.first_declaration_to_remove(&property_id)?;
+            block.remove_property(&property_id, first_declaration);
         } else {
             let mut source = SourcePropertyDeclaration::default();
             parse_one_declaration_into(
@@ -259,6 +258,10 @@ impl BaseDocument {
             } else {
                 Importance::Normal
             };
+            let mut updates = SourcePropertyDeclarationUpdate::default();
+            if !block.prepare_for_update(&source, importance, &mut updates) {
+                return None;
+            }
             // CSSOM `setProperty` replaces the declaration, priority included: extending the block keeps an existing
             // `!important` declaration over a normal one, so a property once set important could never be set back.
             if let Some(first_declaration) = block.first_declaration_to_remove(&property_id) {
@@ -277,7 +280,7 @@ impl BaseDocument {
     /// is a shorthand.
     ///
     /// Returns the new (canonically serialized) style attribute and the removed
-    /// property's previous serialized value.
+    /// property's previous serialized value, or `None` if it isn't set.
     pub fn style_attr_remove_property(
         &self,
         style_attr: &str,
@@ -288,9 +291,8 @@ impl BaseDocument {
 
         let mut removed_value = CssStringWriter::new();
         let _ = block.property_value_to_css(&property_id, &mut removed_value);
-        if let Some(first_declaration) = block.first_declaration_to_remove(&property_id) {
-            block.remove_property(&property_id, first_declaration);
-        }
+        let first_declaration = block.first_declaration_to_remove(&property_id)?;
+        block.remove_property(&property_id, first_declaration);
 
         let mut css = CssStringWriter::new();
         let _ = block.to_css(&mut css);
