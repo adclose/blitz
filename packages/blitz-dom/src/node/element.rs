@@ -11,7 +11,10 @@ use std::sync::{Arc, OnceLock};
 use crate::stylo::PresentationalHints;
 use crate::stylo::author_parser_context;
 use style::Atom;
-use style::properties::{Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration};
+use style::properties::{
+    Importance, PropertyDeclaration, PropertyId, SourcePropertyDeclaration,
+    SourcePropertyDeclarationUpdate,
+};
 use style::stylesheets::{DocumentStyleSheet, UrlExtraData};
 use style::values::computed::Display as StyloDisplay;
 use style::{
@@ -800,6 +803,17 @@ impl ElementData {
             tracing::warn!(property = name, value, "Invalid property value");
             return false;
         };
+
+        if let Some(style) = &self.style_attribute {
+            let changes = style.read_with(&guard.read()).prepare_for_update(
+                &source_property_declaration,
+                Importance::Normal,
+                &mut SourcePropertyDeclarationUpdate::default(),
+            );
+            if !changes {
+                return false;
+            }
+        }
 
         self.mutable_style_attribute(guard)
             .write_with(&mut guard.write())

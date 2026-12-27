@@ -122,3 +122,14 @@ fn set_style_property_after_undamaged_style_attr_update() {
         "style traversal was skipped due to a stale dirty_descendants flag"
     );
 }
+
+#[test]
+fn setting_the_same_value_changes_nothing() {
+    let doc = make_doc();
+    let set = |attr: &str, value| doc.style_attr_set_property(attr, "color", value, false);
+    assert_eq!(set("", "red").as_deref(), Some("color: red;"));
+    assert_eq!(set("color: red;", "red"), None);
+    assert_eq!(set("color: red;", "blue").as_deref(), Some("color: blue;"));
+    assert_eq!(set("width: 1px;", ""), None);
+    assert_eq!(doc.style_attr_remove_property("width: 1px;", "color"), None);
+}
