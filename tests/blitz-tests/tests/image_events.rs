@@ -213,7 +213,7 @@ fn stale_img_response_and_non_image_failure_do_not_misfire() {
         r#"<html><body>
             <img id="swap" src="https://example.test/old.png">
             <img id="shared" src="https://example.test/shared">
-            <link rel="stylesheet" href="https://example.test/shared">
+            <link id="css" rel="stylesheet" href="https://example.test/shared">
         </body></html>"#,
         DocumentConfig {
             net_provider: Some(net.clone()),
@@ -222,6 +222,7 @@ fn stale_img_response_and_non_image_failure_do_not_misfire() {
     );
     let swap = doc.get_element_by_id("swap").unwrap();
     let shared = doc.get_element_by_id("shared").unwrap();
+    let css = doc.get_element_by_id("css").unwrap();
 
     let mut initial_reqs = net.take_all();
     assert_eq!(initial_reqs.len(), 3);
@@ -247,7 +248,7 @@ fn stale_img_response_and_non_image_failure_do_not_misfire() {
     doc.resolve_at_time_origin();
 
     let mut recorder = ImageEventRecorder::default();
-    assert!(recorder.flush(&mut doc).is_empty());
+    assert_eq!(recorder.flush(&mut doc), [(css, "error")]);
     assert!(!has_image_data(&doc, swap));
 
     // Now deliver the current `swap` image and the `shared` image.
