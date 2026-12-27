@@ -1,11 +1,11 @@
 //! Element attributes and reflected HTML attributes.
 
 use crate::dom::{define_value, js_str, to_rust_string};
-use crate::dom::{dom_ctx, this_node_id};
+use crate::dom::{dom_ctx, dom_exception, this_node_id};
 use crate::state::DomCtx;
-use blitz_dom::{LocalName, NodeId, QualName};
+use blitz_dom::{LocalName, Namespace, NodeId, Prefix, QualName};
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsArgs, JsResult, JsValue};
 
 /// Construct a `QualName` for an attribute (no namespace)
 pub(crate) fn attr_name(local: &str) -> QualName {
@@ -56,6 +56,56 @@ pub(super) fn attr_setter(
 
 // === Attributes ===
 
+/// The name of an attribute as scripts see it, like `xlink:href`
+fn qualified_name(name: &QualName) -> String {
+    match &name.prefix {
+        Some(prefix) if !prefix.is_empty() => format!("{prefix}:{}", name.local),
+        _ => name.local.to_string(),
+    }
+}
+
+/// The first argument as the name of an attribute, in lower case for HTML elements
+fn name_arg(
+    ctx: &DomCtx,
+    node_id: NodeId,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<String> {
+    let name = to_rust_string(args.get_or_undefined(0), context)?;
+    let doc = ctx.doc.borrow();
+    let element = doc.get_node(node_id).and_then(|node| node.element_data());
+    let is_html = element.is_none_or(|element| element.name.ns == markup5ever::ns!(html));
+    Ok(if is_html {
+        name.to_ascii_lowercase()
+    } else {
+        name
+    })
+}
+
+/// The first attribute that `matches`
+fn find_attr(
+    ctx: &DomCtx,
+    node_id: NodeId,
+    matches: impl Fn(&QualName) -> bool,
+) -> Option<blitz_dom::Attribute> {
+    let doc = ctx.doc.borrow();
+    let attrs = doc.get_node(node_id)?.element_data()?.attrs();
+    attrs.iter().find(|attr| matches(&attr.name)).cloned()
+}
+
+fn find_attr_by_name(ctx: &DomCtx, node_id: NodeId, name: &str) -> Option<blitz_dom::Attribute> {
+    find_attr(ctx, node_id, |other| {
+        // Without the allocation of `qualified_name`
+        match &other.prefix {
+            Some(prefix) if !prefix.is_empty() => name
+                .strip_prefix(&**prefix)
+                .and_then(|rest| rest.strip_prefix(':'))
+                .is_some_and(|local| local == &*other.local),
+            _ => &*other.local == name,
+        }
+    })
+}
+
 pub(super) fn get_attribute(
     this: &JsValue,
     args: &[JsValue],
@@ -63,12 +113,117 @@ pub(super) fn get_attribute(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
-        .to_ascii_lowercase();
-    match read_attr(&ctx, node_id, &name) {
-        Some(value) => Ok(js_str(&value)),
-        None => Ok(JsValue::null()),
+    let name = name_arg(&ctx, node_id, args, context)?;
+    let attr = find_attr_by_name(&ctx, node_id, &name);
+    Ok(attr.map_or(JsValue::null(), |attr| js_str(&attr.value)))
+}
+
+// === Attributes with a namespace ===
+
+/// The first two arguments: a namespace, which can be `null`, and a name
+fn ns_args(args: &[JsValue], context: &mut Context) -> JsResult<(Namespace, String)> {
+    let namespace = match args.get_or_undefined(0) {
+        value if value.is_null_or_undefined() => String::new(),
+        value => to_rust_string(value, context)?,
+    };
+    let name = to_rust_string(args.get_or_undefined(1), context)?;
+    Ok((Namespace::from(namespace), name))
+}
+
+fn find_attr_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<Option<blitz_dom::Attribute>> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let (namespace, local) = ns_args(args, context)?;
+    Ok(find_attr(&ctx, node_id, |name| {
+        name.ns == namespace && *name.local == *local
+    }))
+}
+
+pub(super) fn get_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let attr = find_attr_ns(this, args, context)?;
+    Ok(attr.map_or(JsValue::null(), |attr| js_str(&attr.value)))
+}
+
+pub(super) fn has_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    Ok(find_attr_ns(this, args, context)?.is_some().into())
+}
+
+pub(super) fn remove_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    if let Some(attr) = find_attr_ns(this, args, context)? {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate().clear_attribute(node_id, attr.name);
     }
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn set_attribute_ns(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let (namespace, name) = ns_args(args, context)?;
+    let value = to_rust_string(args.get_or_undefined(2), context)?;
+
+    let (prefix, local) = match name.split_once(':') {
+        Some((prefix, local)) => (Some(prefix), local),
+        None => (None, &*name),
+    };
+    let is_invalid =
+        |part: &str| part.is_empty() || part.contains(|c: char| " \t\n\x0C\r\0/=>".contains(c));
+    if is_invalid(local) || prefix.is_some_and(is_invalid) {
+        let message = format!("{name:?} is not a valid name");
+        return Err(dom_exception(context, "InvalidCharacterError", &message));
+    }
+    let is_xmlns = prefix.unwrap_or(local) == "xmlns";
+    if (prefix.is_some() && namespace.is_empty())
+        || (prefix == Some("xml") && namespace != markup5ever::ns!(xml))
+        || is_xmlns != (namespace == markup5ever::ns!(xmlns))
+    {
+        let message = "the name doesn't match the namespace";
+        return Err(dom_exception(context, "NamespaceError", message));
+    }
+
+    // An existing attribute keeps its prefix.
+    let existing = find_attr(&ctx, node_id, |other| {
+        other.ns == namespace && *other.local == *local
+    });
+    let name = existing.map_or_else(
+        || QualName::new(prefix.map(Prefix::from), namespace, LocalName::from(local)),
+        |attr| attr.name,
+    );
+    let mut doc = ctx.doc.borrow_mut();
+    doc.mutate().set_attribute(node_id, name, &value);
+    Ok(JsValue::undefined())
+}
+
+pub(super) fn has_attributes(
+    this: &JsValue,
+    _: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    Ok(find_attr(&ctx, node_id, |_| true).is_some().into())
 }
 
 /// All attributes of the element as `(name, value)` pairs, in order.
@@ -80,7 +235,7 @@ fn read_attrs(ctx: &DomCtx, node_id: NodeId) -> Vec<(String, String)> {
             element
                 .attrs()
                 .iter()
-                .map(|attr| (attr.name.local.to_string(), attr.value.clone()))
+                .map(|attr| (qualified_name(&attr.name), attr.value.clone()))
                 .collect()
         })
         .unwrap_or_default()
@@ -134,10 +289,13 @@ pub(super) fn set_attribute(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
-        .to_ascii_lowercase();
+    let name = name_arg(&ctx, node_id, args, context)?;
     let value = to_rust_string(args.get(1).unwrap_or(&JsValue::undefined()), context)?;
-    write_attr(&ctx, node_id, &name, &value);
+    let existing = find_attr_by_name(&ctx, node_id, &name);
+    let qual_name = existing.map_or_else(|| attr_name(&name), |attr| attr.name);
+    let mut doc = ctx.doc.borrow_mut();
+    doc.mutate().set_attribute(node_id, qual_name, &value);
+    drop(doc);
     if name == "src" {
         // A script that had no content so far runs now.
         crate::dom::node::run_inserted_scripts(&ctx, &[node_id], context);
@@ -152,9 +310,11 @@ pub(super) fn remove_attribute(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
-        .to_ascii_lowercase();
-    clear_attr(&ctx, node_id, &name);
+    let name = name_arg(&ctx, node_id, args, context)?;
+    if let Some(attr) = find_attr_by_name(&ctx, node_id, &name) {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate().clear_attribute(node_id, attr.name);
+    }
     Ok(JsValue::undefined())
 }
 
@@ -165,9 +325,8 @@ pub(super) fn has_attribute(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
-        .to_ascii_lowercase();
-    Ok(JsValue::from(read_attr(&ctx, node_id, &name).is_some()))
+    let name = name_arg(&ctx, node_id, args, context)?;
+    Ok(find_attr_by_name(&ctx, node_id, &name).is_some().into())
 }
 
 // === Reflected DOM properties ===

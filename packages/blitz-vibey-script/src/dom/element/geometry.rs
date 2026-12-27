@@ -187,7 +187,13 @@ pub(super) fn scroll_height(
 }
 
 /// Build a `DOMRect`-shaped object
-fn make_rect_object(context: &mut Context, x: f64, y: f64, width: f64, height: f64) -> JsObject {
+pub(crate) fn make_rect_object(
+    context: &mut Context,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> JsObject {
     ObjectInitializer::new(context)
         .property(js_string!("x"), x, PropAttribute::all())
         .property(js_string!("y"), y, PropAttribute::all())
@@ -202,7 +208,7 @@ fn make_rect_object(context: &mut Context, x: f64, y: f64, width: f64, height: f
 
 /// Does the node generate any boxes? (`getClientRects()` returns an empty list
 /// for boxless nodes, e.g. `display: none` or detached elements)
-fn node_has_boxes(doc: &blitz_dom::BaseDocument, node_id: NodeId) -> bool {
+pub(crate) fn node_has_boxes(doc: &blitz_dom::BaseDocument, node_id: NodeId) -> bool {
     doc.get_node(node_id).is_some_and(|node| node.has_boxes())
 }
 

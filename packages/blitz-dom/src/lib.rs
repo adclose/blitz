@@ -53,8 +53,10 @@ mod iframe;
 mod image_cache;
 /// Integration of taffy and the DOM.
 mod layout;
+mod live_range;
 mod media;
 mod mutation_observer;
+pub use live_range::{BoundaryPoint, LiveRange};
 mod mutator;
 pub use mutation_observer::{MutationObserverOptions, ObservedMutation, ObservedMutationKind};
 mod query_selector;

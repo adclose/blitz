@@ -195,7 +195,21 @@ impl Node {
 
         match &self.data {
             NodeData::Document(_) => {}
-            NodeData::Comment { .. } => {}
+            // Images don't need them.
+            NodeData::Comment { .. } if opts.xml_namespaces => {}
+            NodeData::Comment { contents } => {
+                if matches!(style, OutputStyle::Pretty) {
+                    for _ in 0..nesting {
+                        writer.push_str(INDENT);
+                    }
+                }
+                writer.push_str("<!--");
+                writer.push_str(contents);
+                writer.push_str("-->");
+                if matches!(style, OutputStyle::Pretty) {
+                    writer.push('\n');
+                }
+            }
             NodeData::AnonymousBlock(_) => {}
             // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {
@@ -316,7 +330,10 @@ impl Node {
                 }
 
                 if !self_close && !is_void {
-                    for &child_id in &self.children {
+                    // The content of a template is in a fragment of its own.
+                    let contents = data.template_contents.and_then(|id| self.tree().get(id));
+                    let children = contents.map_or(&self.children, |contents| &contents.children);
+                    for &child_id in children {
                         self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
                     }
 

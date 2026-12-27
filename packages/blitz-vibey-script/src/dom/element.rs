@@ -15,6 +15,8 @@ mod selectors;
 mod top_layer;
 
 pub(crate) use attributes::{attr_name, read_attr, write_attr};
+pub(crate) use geometry::{make_rect_object, node_has_boxes};
+pub(crate) use markup::parse_fragment_with_scripts;
 pub(crate) use scrolling::parse_scroll_to_args;
 
 pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
@@ -178,7 +180,7 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         proto,
         "outerHTML",
         Some(markup::get_outer_html),
-        None,
+        Some(markup::set_outer_html),
         context,
     );
     // The setter is approximated with `textContent` semantics (no `<br>` insertion)
@@ -359,7 +361,64 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         context,
     );
 
+    define_method(
+        proto,
+        "insertAdjacentHTML",
+        2,
+        markup::insert_adjacent_html,
+        context,
+    );
+    define_method(
+        proto,
+        "insertAdjacentElement",
+        2,
+        markup::insert_adjacent_element,
+        context,
+    );
+    define_method(
+        proto,
+        "insertAdjacentText",
+        2,
+        markup::insert_adjacent_text,
+        context,
+    );
+
     define_method(proto, "getAttribute", 1, attributes::get_attribute, context);
+    define_method(
+        proto,
+        "getAttributeNS",
+        2,
+        attributes::get_attribute_ns,
+        context,
+    );
+    define_method(
+        proto,
+        "setAttributeNS",
+        3,
+        attributes::set_attribute_ns,
+        context,
+    );
+    define_method(
+        proto,
+        "removeAttributeNS",
+        2,
+        attributes::remove_attribute_ns,
+        context,
+    );
+    define_method(
+        proto,
+        "hasAttributeNS",
+        2,
+        attributes::has_attribute_ns,
+        context,
+    );
+    define_method(
+        proto,
+        "hasAttributes",
+        0,
+        attributes::has_attributes,
+        context,
+    );
     define_method(proto, "setAttribute", 2, attributes::set_attribute, context);
     define_method(
         proto,
@@ -509,7 +568,7 @@ fn tag_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<Js
     let name = doc
         .get_node(node_id)
         .and_then(|node| node.element_data())
-        .map(|element| element.name.local.to_uppercase())
+        .map(super::node::qualified_tag_name)
         .unwrap_or_default();
     Ok(js_str(&name))
 }

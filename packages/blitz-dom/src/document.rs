@@ -422,6 +422,8 @@ pub struct BaseDocument {
     pub(crate) resize_observers: HashMap<NodeId, ResizeObserverEntry>,
 
     pub(crate) mutation_observers: crate::mutation_observer::MutationObservers,
+
+    pub(crate) live_ranges: crate::live_range::LiveRanges,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
 
@@ -701,6 +703,7 @@ impl BaseDocument {
             pending_selectionchange: Vec::new(),
             resize_observers: HashMap::new(),
             mutation_observers: Default::default(),
+            live_ranges: Default::default(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
@@ -1642,6 +1645,12 @@ impl BaseDocument {
         }
 
         let children = node.children.clone();
+
+        if let NodeData::Element(elem) = &mut data
+            && let Some(contents_id) = elem.template_contents
+        {
+            elem.template_contents = Some(self.deep_clone_node(contents_id));
+        }
 
         // Create new node
         let new_node_id = self.create_node(data);
@@ -3765,6 +3774,44 @@ impl BaseDocument {
             Some(rects) => rects.collect(),
             None => self.get_client_bounding_rect(node_id).into_iter().collect(),
         }
+    }
+
+    /// The boxes of a part of the text of `inline_root_id`, in one or more lines, relative to the
+    /// viewport. The offsets are those into the text of its inline layout.
+    pub fn text_client_rects(
+        &self,
+        inline_root_id: NodeId,
+        start: usize,
+        end: usize,
+    ) -> Vec<BoundingRect> {
+        let Some(root) = self.get_node(inline_root_id) else {
+            return Vec::new();
+        };
+        let inline = root.element_data();
+        let Some(inline) = inline.and_then(|element| element.inline_layout_data.as_ref()) else {
+            return Vec::new();
+        };
+        let layout = &inline.layout;
+        let scale = layout.scale() as f64;
+        let (pos, _) = self.physical_unrounded_geometry(inline_root_id);
+        let scroll = self.client_scroll_offset(root);
+        let root_layout = root.unrounded_layout();
+        let inset = root_layout.padding + root_layout.border;
+        let x = (pos.x + inset.left) as f64 - scroll.x;
+        let y = (pos.y + inset.top + inline.block_offset) as f64 - scroll.y;
+
+        let anchor = parley::Cursor::from_byte_index(layout, start, parley::Affinity::Downstream);
+        let focus = parley::Cursor::from_byte_index(layout, end, parley::Affinity::Upstream);
+        let selection = parley::Selection::new(anchor, focus);
+        let rects = selection.geometry(layout).into_iter();
+        rects
+            .map(|(rect, _)| BoundingRect {
+                x: snap_to_layout_unit(x + rect.x0 / scale),
+                y: snap_to_layout_unit(y + rect.y0 / scale),
+                width: snap_to_layout_unit((rect.x1 - rect.x0) / scale),
+                height: snap_to_layout_unit((rect.y1 - rect.y0) / scale),
+            })
+            .collect()
     }
 
     /// Computes per-line-box fragment rects for a non-atomic inline element by walking

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use blitz_dom::node::NodeData;
 use blitz_dom::{BaseDocument, Node, NodeId};
 use boa_engine::{
-    Context, Finalize, JsData, JsNativeError, JsResult, JsValue, Trace, object::JsObject,
+    Context, Finalize, JsData, JsNativeError, JsResult, JsValue, Trace, js_string, object::JsObject,
 };
 
 use super::{define_method, dom_ctx, dom_exception, js_str, node_id_of_value};
@@ -46,6 +46,7 @@ pub(crate) fn get_selection(
     );
     define_method(&selection, "toString", 0, to_string, context);
     define_method(&selection, "removeAllRanges", 0, remove_all_ranges, context);
+    define_method(&selection, "addRange", 1, add_range, context);
     define_method(&selection, "empty", 0, remove_all_ranges, context);
     ctx.state.borrow_mut().selection = Some(selection.clone());
     Ok(selection.into())
@@ -252,6 +253,45 @@ fn adjacent_point(doc: &BaseDocument, mut id: NodeId, root: NodeId) -> Option<Po
         id = parent.id;
     }
     Some((root, 0))
+}
+
+/// The boxes of a part of a text node, relative to the viewport. The offsets are in UTF-16.
+pub(super) fn text_rects(
+    doc: &BaseDocument,
+    node_id: NodeId,
+    start: usize,
+    end: usize,
+) -> Vec<blitz_dom::BoundingRect> {
+    match (
+        own_point(doc, (node_id, start)),
+        own_point(doc, (node_id, end)),
+    ) {
+        (Some((root, start)), Some((end_root, end))) if root == end_root => {
+            doc.text_client_rects(root, start, end)
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `addRange()`. The selection doesn't follow later changes of the range.
+fn add_range(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let range = args.first().and_then(JsValue::as_object);
+    let range = range.ok_or_else(|| JsNativeError::typ().with_message("not a Range"))?;
+    let points = [
+        range.get(js_string!("startContainer"), context)?,
+        range.get(js_string!("startOffset"), context)?,
+        range.get(js_string!("endContainer"), context)?,
+        range.get(js_string!("endOffset"), context)?,
+    ];
+    let selection = selection_object(this)?;
+    // Only one range is supported, as in most browsers, and the first one stays.
+    let is_empty = selection
+        .downcast_ref::<Selection>()
+        .is_none_or(|data| data.points.get().is_none());
+    if !is_empty {
+        return Ok(JsValue::undefined());
+    }
+    set_base_and_extent(this, &points, context)
 }
 
 fn inline_root(doc: &BaseDocument, mut id: NodeId) -> Option<NodeId> {

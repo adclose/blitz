@@ -12,9 +12,11 @@ pub(crate) mod event;
 pub(crate) mod hyperlink;
 pub(crate) mod mutation_observer;
 pub(crate) mod node;
+pub(crate) mod range;
 pub(crate) mod selection;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
+mod tree;
 
 use blitz_dom::node::NodeData;
 use blitz_dom::{LocalName, Namespace, NodeId, QualName};

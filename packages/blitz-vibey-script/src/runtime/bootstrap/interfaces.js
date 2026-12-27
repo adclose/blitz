@@ -45,6 +45,14 @@
             globalThis[name] = makeInterface(name, {});
         }
     }
+    // These share a prototype too, but can be told apart.
+    for (const [name, types] of Object.entries({
+        CharacterData: [3, 8], Text: [3], Comment: [8], DocumentFragment: [11],
+    })) {
+        Object.defineProperty(globalThis[name], Symbol.hasInstance, {
+            value: (node) => node instanceof Node && types.includes(node.nodeType),
+        });
+    }
     if (document.documentElement) {
         const elementProto = Object.getPrototypeOf(document.documentElement);
         globalThis.Element = makeInterface("Element", elementProto);

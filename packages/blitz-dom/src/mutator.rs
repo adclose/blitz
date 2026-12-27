@@ -219,7 +219,7 @@ impl DocumentMutator<'_> {
     // Node mutation methods
 
     /// Set the text of a text or comment node
-    pub fn set_node_text(&mut self, node_id: NodeId, value: &str) {
+    pub(crate) fn write_node_text(&mut self, node_id: NodeId, value: &str) {
         self.doc.record_text_mutation(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let node = &mut self.doc.nodes[node_id];
@@ -730,6 +730,8 @@ impl DocumentMutator<'_> {
                     MutationRecord::NodeRemoved(NodeRemoved { parent_id, node_id })
                 );
             }
+            self.doc
+                .update_ranges_for_removal(parent_id, node_id, index);
             self.doc.record_removal(parent_id, node_id, index);
             self.maybe_record_node(parent_id);
         }
@@ -1015,6 +1017,8 @@ impl DocumentMutator<'_> {
                 );
             }
 
+            self.doc
+                .update_ranges_for_removal(old_parent_id, child_id, index);
             self.doc.record_removal(old_parent_id, child_id, index);
             self.maybe_record_node(old_parent_id);
         }
@@ -1022,6 +1026,8 @@ impl DocumentMutator<'_> {
         let new_parent = &mut self.doc.nodes[parent_id];
         new_parent.insert_damage(ALL_DAMAGE);
         let index = insert_children_fn(new_parent, child_ids);
+        self.doc
+            .update_ranges_for_insertion(parent_id, index, child_ids.len());
         self.doc.record_insertion(parent_id, child_ids, index);
 
         if new_parent_is_in_document {
@@ -1132,8 +1138,7 @@ impl DocumentMutator<'_> {
             self.doc
                 .start_replacement(parent_id, previous_sibling, next_sibling);
         }
-        self.insert_nodes_before(anchor_node_id, new_node_ids);
-        self.remove_node(anchor_node_id);
+        self.insert_and_remove_anchor(anchor_node_id, new_node_ids);
         self.doc.finish_replacement();
     }
 

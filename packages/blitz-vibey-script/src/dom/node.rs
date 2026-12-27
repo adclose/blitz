@@ -46,6 +46,7 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
         context,
     );
 
+    super::tree::init_node_methods(proto, context);
     define_method(proto, "appendChild", 1, append_child, context);
     define_method(proto, "insertBefore", 2, insert_before, context);
     define_method(proto, "removeChild", 1, remove_child, context);
@@ -83,6 +84,15 @@ pub(crate) fn init_character_data_proto(proto: &JsObject, context: &mut Context)
         Some(set_node_value),
         context,
     );
+    super::tree::init_character_data_methods(proto, context);
+}
+
+/// The first argument as a string, with an empty one for `null`
+pub(crate) fn text_arg(args: &[JsValue], context: &mut Context) -> JsResult<String> {
+    match args.first() {
+        Some(value) if value.is_null() => Ok(String::new()),
+        value => to_rust_string(value.unwrap_or(&JsValue::undefined()), context),
+    }
 }
 
 // === Read-only tree structure ===
@@ -111,13 +121,22 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         // Fragments' special `#document-fragment` name is not uppercased
         Some(NodeData::Element(data)) if is_fragment(&doc, node_id) => data.name.local.to_string(),
         Some(NodeData::Element(data)) | Some(NodeData::AnonymousBlock(data)) => {
-            data.name.local.to_uppercase()
+            qualified_tag_name(data)
         }
         Some(NodeData::Text(_)) => "#text".to_string(),
         Some(NodeData::Comment { .. }) => "#comment".to_string(),
         None => String::new(),
     };
     Ok(js_str(&name))
+}
+
+/// The name of an element as in `tagName`, which is in upper case for HTML only
+pub(crate) fn qualified_tag_name(element: &blitz_dom::ElementData) -> String {
+    if element.name.ns == markup5ever::ns!(html) {
+        element.name.local.to_ascii_uppercase().to_string()
+    } else {
+        element.name.local.to_string()
+    }
 }
 
 fn parent_node(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -237,7 +256,11 @@ pub(crate) fn set_text_content(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let text = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    // `innerText` and `script.text` share this, for which `undefined` hardly ever is on purpose.
+    let text = match args.first() {
+        Some(value) if !value.is_undefined() => text_arg(args, context)?,
+        _ => String::new(),
+    };
 
     let is_text_like = {
         let doc = ctx.doc.borrow();
@@ -274,7 +297,7 @@ fn node_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
     let doc = ctx.doc.borrow();
     match doc.get_node(node_id).map(|node| &node.data) {
         Some(NodeData::Text(data)) => Ok(js_str(&data.content)),
-        Some(NodeData::Comment { .. }) => Ok(js_str("")),
+        Some(NodeData::Comment { contents }) => Ok(js_str(contents)),
         _ => Ok(JsValue::null()),
     }
 }
@@ -282,7 +305,7 @@ fn node_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
 fn set_node_value(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let text = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    let text = text_arg(args, context)?;
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().set_node_text(node_id, &text);
     Ok(JsValue::undefined())
@@ -412,10 +435,53 @@ pub(crate) fn mark_scripts_started(ctx: &crate::state::DomCtx, root: NodeId) {
     }
 }
 
+/// Nodes can't be inserted into themselves or their descendants, nor into text.
+pub(super) fn check_insertion(
+    ctx: &crate::state::DomCtx,
+    parent_id: NodeId,
+    node_id: NodeId,
+    context: &mut Context,
+) -> JsResult<()> {
+    let is_valid = {
+        let doc = ctx.doc.borrow();
+        let is_document = |id| {
+            let node = doc.get_node(id);
+            node.is_some_and(|node| matches!(node.data, NodeData::Document(_)))
+        };
+        doc.character_data(parent_id).is_none()
+            && !is_document(node_id)
+            && !doc.is_inclusive_ancestor(node_id, parent_id)
+    };
+    if is_valid {
+        return Ok(());
+    }
+    let message = "the node can't be inserted here";
+    Err(super::dom_exception(
+        context,
+        "HierarchyRequestError",
+        message,
+    ))
+}
+
+fn check_is_child(
+    ctx: &crate::state::DomCtx,
+    parent_id: NodeId,
+    node_id: NodeId,
+    context: &mut Context,
+) -> JsResult<()> {
+    let actual_parent = ctx.doc.borrow().get_node(node_id).and_then(|n| n.parent);
+    if actual_parent == Some(parent_id) {
+        return Ok(());
+    }
+    let message = "the node is not a child of this node";
+    Err(super::dom_exception(context, "NotFoundError", message))
+}
+
 fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
+    check_insertion(&ctx, parent_id, child_id, context)?;
     // Inserting a DocumentFragment moves its children
     let node_ids = insertable_node_ids(&ctx, child_id);
 
@@ -445,6 +511,10 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         Some(arg_node_id(args, 1)?)
     };
 
+    check_insertion(&ctx, parent_id, new_id, context)?;
+    if let Some(ref_id) = ref_id {
+        check_is_child(&ctx, parent_id, ref_id, context)?;
+    }
     // Inserting a node before itself is a no-op
     if ref_id == Some(new_id) {
         return Ok(args[0].clone());
@@ -470,8 +540,9 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 
 fn remove_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _parent_id = this_node_id(this)?;
+    let parent_id = this_node_id(this)?;
     let child_id = arg_node_id(args, 0)?;
+    check_is_child(&ctx, parent_id, child_id, context)?;
 
     let mut doc = ctx.doc.borrow_mut();
     // Note: the node is detached rather than dropped so that JS wrappers
@@ -508,7 +579,16 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         }
     }
 
-    if new_id != old_id {
+    if new_id == old_id {
+        let next_id = sibling(&ctx, old_id, 1);
+        let mut doc = ctx.doc.borrow_mut();
+        let mut mutr = doc.mutate();
+        mutr.remove_node(old_id);
+        match next_id {
+            Some(next_id) => mutr.insert_nodes_before(next_id, &[old_id]),
+            None => mutr.append_children(parent_id, &[old_id]),
+        }
+    } else {
         // Inserting a DocumentFragment moves its children
         let node_ids = insertable_node_ids(&ctx, new_id);
 
@@ -548,7 +628,7 @@ pub(crate) fn is_fragment(doc: &blitz_dom::BaseDocument, node_id: NodeId) -> boo
 /// Resolve a node argument for insertion, per the DOM spec's "insert a node"
 /// steps: DocumentFragments are expanded into (and their children detached
 /// from) their children; other nodes insert as themselves.
-fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeId> {
+pub(super) fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeId> {
     let mut doc = ctx.doc.borrow_mut();
     if !is_fragment(&doc, node_id) {
         return vec![node_id];
@@ -718,7 +798,7 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
     enum CloneSrc {
         Element(blitz_dom::QualName, Vec<blitz_dom::Attribute>),
         Text(String),
-        Other,
+        Comment(String),
     }
 
     let new_node_id = {
@@ -731,13 +811,14 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
                     CloneSrc::Element(data.name.clone(), data.attrs().to_vec())
                 }
                 Some(NodeData::Text(data)) => CloneSrc::Text(data.content.clone()),
-                _ => CloneSrc::Other,
+                Some(NodeData::Comment { contents }) => CloneSrc::Comment(contents.clone()),
+                _ => CloneSrc::Comment(String::new()),
             };
             let mut mutr = doc.mutate();
             match src {
                 CloneSrc::Element(name, attrs) => mutr.create_element(name, attrs),
                 CloneSrc::Text(content) => mutr.create_text_node(&content),
-                CloneSrc::Other => mutr.create_comment_node(""),
+                CloneSrc::Comment(content) => mutr.create_comment_node(&content),
             }
         }
     };

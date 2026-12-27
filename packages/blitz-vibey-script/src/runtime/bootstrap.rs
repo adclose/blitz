@@ -35,6 +35,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/implementation.js"),
     "\n",
+    include_str!("bootstrap/range.js"),
+    "\n",
     include_str!("bootstrap/css.js"),
     "\n",
     include_str!("bootstrap/stylesheets.js"),
@@ -125,6 +127,23 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // Resource fetch backing the bootstrap's `fetch()`
     register_global_fn(context, "__blitz_fetch", 6, fetch::fetch);
     register_global_fn(context, "__blitz_decode", 2, fetch::decode);
+
+    // `Range`
+    use crate::dom::range;
+    register_global_fn(context, "__blitz_create_range", 2, range::create);
+    register_global_fn(context, "__blitz_range_points", 1, range::points);
+    register_global_fn(context, "__blitz_set_range_start", 3, range::set_start);
+    register_global_fn(context, "__blitz_set_range_end", 3, range::set_end);
+    register_global_fn(context, "__blitz_compare_points", 4, range::compare);
+    register_global_fn(context, "__blitz_node_index", 1, range::node_index);
+    register_global_fn(context, "__blitz_range_rects", 1, range::rects);
+    register_global_fn(context, "__blitz_range_bounds", 1, range::bounds);
+    register_global_fn(
+        context,
+        "__blitz_parse_fragment",
+        2,
+        crate::dom::element::parse_fragment_with_scripts,
+    );
 
     // `MutationObserver`
     use crate::dom::mutation_observer;

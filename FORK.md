@@ -46,6 +46,11 @@ anything else, use upstream. The licenses are unchanged.
   builds on #2056 below.
 - `MutationObserver`. Nothing is recorded unless something observes the DOM. Changes that the parser
   makes aren't reported, as scripts run after the page has been parsed.
+- `insertAdjacentHTML`, `outerHTML`, `setAttributeNS`, `normalize`, `compareDocumentPosition`,
+  editing of text nodes, `TreeWalker`, and `Range`, whose boundaries follow the changes of the DOM.
+  `getSelection()` accepts ranges but doesn't return any. There is no `NodeIterator`.
+- The scripts of a page know the size of the window from the start.
+- Selectors like `svg[viewBox]` and `linearGradient` match SVG elements.
 - Setting a style property to the value that it already has doesn't restyle the element.
 - Responses larger than 256 MiB, after decompression, are refused.
 - `fetch()` and `XMLHttpRequest` work over the network, with `FormData` and abort signals. Other origins have to
@@ -94,6 +99,7 @@ Their commits are merged with the original authorship. Thank you!
 | [#1519](https://github.com/DioxusLabs/blitz/pull/1519) | Respect readonly and password in text inputs | Nico Burns |
 | [#1567](https://github.com/DioxusLabs/blitz/pull/1567) | Implement :focus-visible modality tracking and FocusOptions | GoCoder |
 | [#1997](https://github.com/DioxusLabs/blitz/pull/1997), [#1998](https://github.com/DioxusLabs/blitz/pull/1998) | Open popovers in the top layer and support CSS anchor positioning | Phoenix |
+| [#2082](https://github.com/DioxusLabs/blitz/pull/2082) | Add document.implementation.createHTMLDocument | Rothy |
 | [#2056](https://github.com/DioxusLabs/blitz/pull/2056) | Run a script inserted by script when it is first connected | Matthew Hall |
 | [#1221](https://github.com/DioxusLabs/blitz/pull/1221) | Drop cached images that no node shows any more | Till0196 |
 

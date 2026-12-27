@@ -130,16 +130,18 @@ fn a_clone_of_a_script_that_ran_does_not_run() {
 }
 
 #[test]
-fn appending_a_node_into_its_own_child_does_not_hang() {
-    // Pre-insertion validity isn't checked, so this leaves a cycle; looking for scripts to run must still end.
+fn appending_a_node_into_its_own_child_fails() {
     let messages = run(r#"
         <div id="a"><div id="b"></div></div>
         <script>
-            document.getElementById("b").appendChild(document.getElementById("a"));
-            __blitz_send_message("done");
+            try {
+                document.getElementById("b").appendChild(document.getElementById("a"));
+            } catch (error) {
+                __blitz_send_message(error.name);
+            }
         </script>
     "#);
-    assert_eq!(messages, ["done"]);
+    assert_eq!(messages, ["HierarchyRequestError"]);
 }
 
 #[test]
