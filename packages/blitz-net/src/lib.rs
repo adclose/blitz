@@ -13,6 +13,15 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod body_limit;
+#[cfg(not(target_arch = "wasm32"))]
+use body_limit::limit_body;
+#[cfg(target_arch = "wasm32")]
+fn limit_body(response: reqwest::Response) -> reqwest::Response {
+    response
+}
+
 #[cfg(feature = "cache")]
 use http_cache_reqwest::{
     CACacheManager, Cache, CacheMode, CacheOptions, HttpCache, HttpCacheOptions,
@@ -57,6 +66,15 @@ fn get_cache_path() -> std::path::PathBuf {
     #[cfg(feature = "tracing")]
     tracing::info!(path = ?path.display(), "Using cache dir");
     path
+}
+
+#[cfg(feature = "cache")]
+fn limit_response<'a>(
+    request: reqwest::Request,
+    extensions: &'a mut blitz_traits::net::http::Extensions,
+    next: reqwest_middleware::Next<'a>,
+) -> Pin<Box<dyn Future<Output = reqwest_middleware::Result<reqwest::Response>> + Send + 'a>> {
+    Box::pin(async move { next.run(request, extensions).await.map(limit_body) })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -113,6 +131,8 @@ impl Provider {
                     ..Default::default()
                 },
             }))
+            // The cache reads responses as a whole, so this has to come before it.
+            .with(limit_response)
             .build();
 
         let waker = waker.unwrap_or(Arc::new(DummyNetWaker));
@@ -213,7 +233,7 @@ impl Provider {
         let final_url = response.url().to_string();
 
         if status.is_success() {
-            return Ok((final_url, response.bytes().await?));
+            return Ok((final_url, limit_body(response).bytes().await?));
         }
 
         #[cfg(feature = "tracing")]
@@ -542,5 +562,28 @@ mod tests {
         let error = fetch(&format!("http://{addr}/missing.css")).unwrap_err();
         assert!(error.contains("404"), "{error}");
         server.join().unwrap();
+    }
+
+    /// Whether or not the server says how large they are
+    #[test]
+    fn responses_have_a_maximum_size() {
+        let respond = |head: &str, body: Vec<u8>| {
+            let head = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{head}\r\n");
+            let response = [head.into_bytes(), body].concat();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                // The client may stop reading.
+                let _ = stream.write_all(&response);
+            });
+            fetch(&url)
+        };
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(respond("", vec![b'a'; MIB]).unwrap().len(), MIB);
+        assert!(respond("", vec![b'a'; MIB + 1]).is_err());
+        let len = format!("Content-Length: {}\r\n", MIB + 1);
+        assert!(respond(&len, vec![b'a'; 10]).is_err());
     }
 }

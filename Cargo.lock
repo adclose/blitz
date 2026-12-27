@@ -868,6 +868,7 @@ dependencies = [
  "blitz-traits",
  "data-url",
  "directories",
+ "http-body-util",
  "http-cache",
  "http-cache-reqwest",
  "reqwest",
