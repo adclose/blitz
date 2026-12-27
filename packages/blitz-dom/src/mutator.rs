@@ -1189,7 +1189,10 @@ impl<'doc> DocumentMutator<'doc> {
 
         // Add/Update inline stylesheets (<style> elements)
         for id in self.style_nodes.drain() {
-            self.doc.process_style_element(id);
+            let node = self.doc.get_node(id);
+            if node.is_some_and(|node| node.flags.is_in_document()) {
+                self.doc.process_style_element(id);
+            }
         }
 
         for id in self.form_nodes.drain() {
@@ -1370,6 +1373,10 @@ impl<'doc> DocumentMutator<'doc> {
         let Some(node_id) = node_id.into() else {
             return;
         };
+        // `process_added_subtree` records the node once it gets into the document.
+        if !self.doc.nodes[node_id].flags.is_in_document() {
+            return;
+        }
 
         let Some(tag_name) = self.doc.nodes[node_id]
             .data
@@ -3143,5 +3150,26 @@ mod test {
                 m.insert_nodes_before(ids[1], &[new]);
             },
         );
+    }
+
+    #[test]
+    fn style_elements_only_apply_within_the_document() {
+        let mut document = BaseDocument::new(DocumentConfig::default());
+        let root_id = document.root_node().id;
+        let mut mutator = document.mutate();
+        let html = mutator.create_element(qual_name!("html"), vec![]);
+        let style = mutator.create_element(qual_name!("style"), vec![]);
+        let text = mutator.create_text_node("html { width: 1px }");
+        mutator.append_children(root_id, &[html]);
+        mutator.append_children(style, &[text]);
+        drop(mutator);
+        assert!(!document.node_has_stylesheet(style));
+
+        document.mutate().append_children(html, &[style]);
+        assert!(document.node_has_stylesheet(style));
+
+        document.mutate().remove_node(style);
+        document.mutate().set_node_text(text, "html { width: 2px }");
+        assert!(!document.node_has_stylesheet(style));
     }
 }
