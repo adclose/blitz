@@ -16,6 +16,15 @@ anything else, use upstream. The licenses are unchanged.
     hidden subtrees no longer refer to nodes that were removed.
   - `fix/gradient-many-tiles` ([#1496](https://github.com/DioxusLabs/blitz/issues/1496)): gradient
     backgrounds with more than 500 tiles are painted.
+  - `fix/disabled-fieldset` ([#1873](https://github.com/DioxusLabs/blitz/issues/1873)): the controls
+    in a disabled `<fieldset>` are disabled.
+  - `feat/range-input` ([#456](https://github.com/DioxusLabs/blitz/issues/456)): sliders,
+    `<input type="range">`.
+- Table cells that span columns share their width among those as other browsers do
+  ([#1813](https://github.com/DioxusLabs/blitz/issues/1813),
+  [#1844](https://github.com/DioxusLabs/blitz/issues/1844),
+  [#1935](https://github.com/DioxusLabs/blitz/issues/1935),
+  [#1936](https://github.com/DioxusLabs/blitz/issues/1936)). This builds on #1700 below.
 - JavaScript runs on [adclose/boa](https://github.com/adclose/boa).
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
@@ -55,6 +64,7 @@ Their commits are merged with the original authorship. Thank you!
 | [#1440](https://github.com/DioxusLabs/blitz/pull/1440) | Drop OpenSSL from the build prerequisites now blitz-net uses rustls | connorburgess |
 | [#1234](https://github.com/DioxusLabs/blitz/pull/1234) | Clear stale layout children when an element becomes inline | Dietmar Maurer |
 | [#1725](https://github.com/DioxusLabs/blitz/pull/1725) | Support decimal-leading-zero list markers | zhangzhaohong-dev |
+| [#1700](https://github.com/DioxusLabs/blitz/pull/1700) | Size auto-layout table columns as Chromium does | Bahadır |
 
 ## Reviewed but not merged
 
