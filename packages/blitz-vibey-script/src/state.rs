@@ -128,7 +128,9 @@ pub(crate) struct RuntimeState {
     /// The lists that scripts have asked for, by the node and what is in the list
     pub live_lists: HashMap<(NodeId, crate::dom::collections::Query), JsObject>,
     /// The document's single JS Selection wrapper.
-    pub selection: Option<JsObject>,
+    pub selection: crate::dom::selection::KnownSelection,
+    /// The function that edits content when the user presses keys in it
+    pub editor: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
     /// When the user last clicked or pressed a key, which allows the page to do more
     pub last_activation: Option<web_time::Instant>,

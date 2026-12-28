@@ -216,3 +216,79 @@ fn base_elements_change_what_urls_are_relative_to() {
         ]
     );
 }
+
+#[test]
+fn fonts_can_be_added() {
+    let html = "<body><script>
+        const log = (...values) => __blitz_send_message(values.join(' '));
+        log([...document.fonts].length, document.fonts.status, document.fonts instanceof FontFaceSet);
+        const face = new FontFace('Mine', new Uint8Array(4), { weight: '700' });
+        log(face.family, face.status, face.weight, face.style);
+        document.fonts.add(face);
+        log(document.fonts.size, document.fonts.has(face), [...document.fonts][0] === face);
+        document.fonts.ready.then((fonts) => log('ready', fonts === document.fonts));
+        document.fonts.delete(face);
+        log(document.fonts.size);
+        new FontFace('Other', 'nothing').loaded.catch((error) => log(error.name));
+        </script>";
+    let doc = ScriptDocument::from_html(html, DocumentConfig::default());
+    let mut doc = doc.with_virtual_time().without_timer_thread();
+    doc.execute_scripts();
+    doc.poll(None);
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    let mut messages = doc.take_messages();
+    messages.sort();
+    assert_eq!(
+        messages,
+        [
+            "0",
+            "0 loaded true",
+            "1 true true",
+            "Mine loaded 700 normal",
+            "SyntaxError",
+            "ready true"
+        ]
+    );
+}
+
+/// Frameworks replace or borrow the functions of `EventTarget`.
+#[test]
+fn event_targets_share_their_functions() {
+    let html = "<body><p></p><script>
+        const log = (...values) => __blitz_send_message(values.join(' '));
+        const p = document.querySelector('p');
+        const { addEventListener, dispatchEvent, removeEventListener } = EventTarget.prototype;
+        const listener = (event) => log(event.type, event.currentTarget?.localName ?? 'window');
+        addEventListener.call(p, 'a', listener);
+        addEventListener.call(window, 'a', listener);
+        dispatchEvent.call(p, new Event('a', { bubbles: true }));
+        removeEventListener.call(p, 'a', listener);
+        dispatchEvent.call(p, new Event('a'));
+        EventTarget.prototype.addEventListener = function (type, ...rest) {
+            log('patched', type);
+            return addEventListener.call(this, type, ...rest);
+        };
+        p.addEventListener('b', listener);
+        p.dispatchEvent(new Event('b'));
+        document.addEventListener('c', () => {});
+        const own = new EventTarget();
+        own.addEventListener('d', () => log('own'));
+        own.dispatchEvent(new Event('d'));
+        </script>";
+    let doc = ScriptDocument::from_html(html, DocumentConfig::default());
+    let mut doc = doc.with_virtual_time().without_timer_thread();
+    doc.execute_scripts();
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(
+        doc.take_messages(),
+        [
+            "a p",
+            "a window",
+            "patched b",
+            "b p",
+            "patched c",
+            "patched d",
+            "own"
+        ]
+    );
+}

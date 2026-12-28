@@ -83,11 +83,21 @@
             },
             get designMode() { return "off"; },
             set designMode(_) {},
-            execCommand: noCommand,
-            queryCommandEnabled: noCommand,
+            execCommand(...args) { return selections().execCommand(...args); },
+            queryCommandEnabled(name) { return selections().isSupported(name) && Boolean(selections().editable()); },
             queryCommandIndeterm: noCommand,
-            queryCommandState: noCommand,
-            queryCommandSupported: noCommand,
+            queryCommandState(name) { return selections().commandState(name); },
+            queryCommandSupported(name) { return selections().isSupported(name); },
+            getSelection() { return selections().selection; },
+            caretPositionFromPoint(x, y) { return selections().caretPositionFromPoint(x, y); },
+            caretRangeFromPoint(x, y) {
+                const position = selections().caretPositionFromPoint(x, y);
+                if (!position) return null;
+                const range = document.createRange();
+                range.setStart(position.offsetNode, position.offset);
+                range.collapse(true);
+                return range;
+            },
             queryCommandValue() { return ""; },
             get fullscreenElement() { return null; },
             get fullscreenEnabled() { return false; },

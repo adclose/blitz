@@ -122,6 +122,9 @@ anything else, use upstream. The licenses are unchanged.
   `BroadcastChannel`. Message ports can't be sent to workers, and a worker that never pauses can't be stopped.
 - Style sheets apply to the elements within an `<svg>`, and `<use>` finds icons anywhere in the document. Scripts can
   measure these elements (`getBBox()`, `getScreenCTM()`, `getTotalLength()`), and they get events and `:hover`.
+- Text in elements with `contenteditable` can be edited, with a caret, `beforeinput` and `input` events and the most common
+  commands of `document.execCommand()`. The selection is that of the specification. Input methods don't work there yet.
+- `document.fonts` and `FontFace`.
 - XPath: `document.evaluate()` and its relatives.
 - `indexedDB`, which only lasts as long as the page at the moment.
 - `Intl` with the data of all languages: numbers, currencies, percentages, units, dates, time zones, relative times and

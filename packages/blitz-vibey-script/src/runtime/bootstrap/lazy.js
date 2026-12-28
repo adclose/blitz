@@ -75,3 +75,12 @@
 
     const xpath = loadLazily(6);
     defineLazily(["XPathResult", "XPathExpression", "XPathEvaluator"], xpath);
+
+    // Only the document of a page has a selection.
+    const selectionFunctions = __blitz_selection;
+    delete globalThis.__blitz_selection;
+    const comparePoints = globalThis.__blitz_compare_points;
+    const selections = loadLazily(7, () => ({ natives: selectionFunctions, document, compare: comparePoints }));
+    defineLazily(["Selection"], selections);
+    globalThis.getSelection = () => document.getSelection();
+    selectionFunctions[6]((...args) => selections().edit(...args));

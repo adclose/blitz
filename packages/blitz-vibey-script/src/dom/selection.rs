@@ -1,169 +1,175 @@
-//! Selection API bindings and DOM-to-rendered text offset mapping.
+//! The selection of text for scripts, and where it is on the page: see
+//! `runtime/bootstrap/selection.js`.
 
-use std::cell::Cell;
+use blitz_dom::node::{Affinity, NodeData};
+use blitz_dom::{BaseDocument, NodeId, TextSelection};
+use boa_engine::object::builtins::JsArray;
+use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
 
-use blitz_dom::node::NodeData;
-use blitz_dom::{BaseDocument, Node, NodeId};
-use boa_engine::{
-    Context, Finalize, JsData, JsNativeError, JsResult, JsValue, Trace, js_string, object::JsObject,
-};
-
-use super::{define_method, dom_ctx, dom_exception, js_str, node_id_of_value};
+use super::{NativeFnPtr, dom_ctx, js_str, node_id_of_value, node_wrapper};
 
 type Point = (NodeId, usize);
-type Range = (NodeId, Option<usize>, usize, usize);
 
-#[derive(Trace, Finalize, JsData)]
-struct Selection {
-    #[unsafe_ignore_trace]
-    points: Cell<Option<[Point; 2]>>,
-    #[unsafe_ignore_trace]
-    rendered_range: Cell<Option<[Range; 2]>>,
+/// What the script engine last knew about the selection
+#[derive(Default)]
+pub(crate) struct KnownSelection {
+    points: Option<[Point; 2]>,
+    rendered: TextSelection,
 }
 
-pub(crate) fn get_selection(
-    _: &JsValue,
-    _: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    if let Some(selection) = &ctx.state.borrow().selection {
-        return Ok(selection.clone().into());
-    }
-    let selection = JsObject::from_proto_and_data(
-        Some(context.intrinsics().constructors().object().prototype()),
-        Selection {
-            points: Cell::new(None),
-            rendered_range: Cell::new(None),
-        },
-    );
-    define_method(
-        &selection,
-        "setBaseAndExtent",
-        4,
-        set_base_and_extent,
-        context,
-    );
-    define_method(&selection, "toString", 0, to_string, context);
-    define_method(&selection, "removeAllRanges", 0, remove_all_ranges, context);
-    define_method(&selection, "addRange", 1, add_range, context);
-    define_method(&selection, "empty", 0, remove_all_ranges, context);
-    ctx.state.borrow_mut().selection = Some(selection.clone());
-    Ok(selection.into())
+pub(crate) const FUNCTIONS: &[NativeFnPtr] = &[
+    select,
+    clear,
+    read,
+    text,
+    position_at,
+    caret_rect,
+    set_editor,
+];
+
+fn point_of(args: &[JsValue], index: usize, context: &mut Context) -> JsResult<Point> {
+    let node = node_id_of_value(args.get_or_undefined(index))
+        .ok_or_else(|| JsNativeError::typ().with_message("This isn't a Node"))?;
+    let offset = args.get_or_undefined(index + 1).to_u32(context)?;
+    Ok((node, offset as usize))
 }
 
-fn selection_object(this: &JsValue) -> JsResult<JsObject> {
-    this.as_object()
-        .filter(|object| object.is::<Selection>())
-        .ok_or_else(|| {
-            JsNativeError::typ()
-                .with_message("`this` is not a Selection")
-                .into()
-        })
-}
-
-fn set_base_and_extent(
-    this: &JsValue,
-    args: &[JsValue],
-    context: &mut Context,
-) -> JsResult<JsValue> {
-    let selection = selection_object(this)?;
-    if args.len() < 4 {
-        return Err(JsNativeError::typ()
-            .with_message("setBaseAndExtent requires four arguments")
-            .into());
-    }
-    let anchor = node_id_of_value(&args[0])
-        .ok_or_else(|| JsNativeError::typ().with_message("anchorNode is not a Node"))?;
-    let focus = node_id_of_value(&args[2])
-        .ok_or_else(|| JsNativeError::typ().with_message("focusNode is not a Node"))?;
-    let points = [
-        (anchor, args[1].to_u32(context)? as usize),
-        (focus, args[3].to_u32(context)? as usize),
-    ];
+/// Show the selection between two points. The script has checked them.
+fn select(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let points = [point_of(args, 0, context)?, point_of(args, 2, context)?];
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
-    for &(id, offset) in &points {
-        let Some(node) = doc.get_node(id) else {
-            return Ok(JsValue::undefined());
-        };
-        let length = match &node.data {
-            NodeData::Text(text) => text.content.encode_utf16().count(),
-            NodeData::Comment { contents } => contents.encode_utf16().count(),
-            _ => node.children.len(),
-        };
-        if offset > length {
-            return Err(dom_exception(
-                context,
-                "IndexSizeError",
-                "Selection offset exceeds the node's length",
-            ));
-        }
-    }
-    if points.iter().any(|&(id, _)| {
-        !doc.get_node(id)
-            .is_some_and(|node| node.flags.is_in_document())
-    }) {
-        return Ok(JsValue::undefined());
-    }
     doc.resolve_at_frame_time();
     apply_points(&mut doc, points);
-    let data = selection.downcast_ref::<Selection>().unwrap();
-    data.points.set(Some(points));
-    data.rendered_range.set(range_endpoints(&doc));
+    ctx.state.borrow_mut().selection = KnownSelection {
+        points: Some(points),
+        rendered: doc.text_selection().clone(),
+    };
     Ok(JsValue::undefined())
 }
 
-fn remove_all_ranges(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let object = selection_object(this)?;
-    let data = object.downcast_ref::<Selection>().unwrap();
-    data.points.set(None);
-    data.rendered_range.set(None);
-    dom_ctx(context)?.doc.borrow_mut().clear_text_selection();
+fn clear(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    ctx.doc.borrow_mut().clear_text_selection();
+    ctx.state.borrow_mut().selection = KnownSelection::default();
     Ok(JsValue::undefined())
 }
 
-fn to_string(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let object = selection_object(this)?;
-    let data = object.downcast_ref::<Selection>().unwrap();
+/// Nothing if the user hasn't changed the selection, and otherwise a list with its two points,
+/// or an empty one
+fn read(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let points = {
+        let doc = ctx.doc.borrow();
+        let mut state = ctx.state.borrow_mut();
+        if *doc.text_selection() == state.selection.rendered {
+            return Ok(JsValue::undefined());
+        }
+        let points = doc.text_selection_points().and_then(|[anchor, focus]| {
+            let is_forward = anchor.0 != focus.0 || anchor.1 <= focus.1;
+            let (before, after) = (Affinity::Upstream, Affinity::Downstream);
+            let (first, second) = match (anchor == focus, is_forward) {
+                // A caret after a character belongs to its text.
+                (true, _) => (before, before),
+                (_, true) => (after, before),
+                (_, false) => (before, after),
+            };
+            Some([
+                source_point(&doc, anchor, first)?,
+                source_point(&doc, focus, second)?,
+            ])
+        });
+        state.selection = KnownSelection {
+            points,
+            rendered: doc.text_selection().clone(),
+        };
+        points
+    };
+    let mut values = Vec::new();
+    for (node, offset) in points.into_iter().flatten() {
+        values.push(node_wrapper(&ctx, node, context).into());
+        values.push(JsValue::from(offset as u32));
+    }
+    Ok(JsArray::from_iter(values, context).into())
+}
+
+fn text(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let mut doc = ctx.doc.borrow_mut();
+    let mut state = ctx.state.borrow_mut();
+    let known = &mut state.selection;
     // A pointer selection replaces a selection previously made by script.
-    if range_endpoints(&doc) != data.rendered_range.get() {
-        data.points.set(None);
+    if *doc.text_selection() != known.rendered {
+        known.points = None;
     }
     doc.resolve_at_frame_time();
-    if let Some(points) = data.points.get() {
+    if let Some(points) = known.points {
         apply_points(&mut doc, points);
-        data.rendered_range.set(range_endpoints(&doc));
+        known.rendered = doc.text_selection().clone();
     }
     Ok(js_str(&doc.get_selected_text().unwrap_or_default()))
 }
 
-fn range_endpoints(doc: &BaseDocument) -> Option<[Range; 2]> {
-    let ranges = doc.get_text_selection_ranges();
-    let stable_range = |&(id, start, end): &(NodeId, usize, usize)| {
-        let node = doc.get_node(id)?;
-        // Anonymous inline roots are rebuilt, so compare their stable location.
-        let (id, index) = if node.is_anonymous() {
-            let parent = doc.get_node(node.parent?)?;
-            let children = parent.layout_children.borrow();
-            let index = children
-                .as_ref()?
-                .iter()
-                .take_while(|&&child| child != node.id)
-                .filter(|&&child| doc.get_node(child).is_some_and(Node::is_anonymous))
-                .count();
-            (parent.id, Some(index))
-        } else {
-            (id, None)
-        };
-        Some((id, index, start, end))
+/// The node and offset at some coordinates of the window
+fn position_at(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let x = args.get_or_undefined(0).to_number(context)?;
+    let y = args.get_or_undefined(1).to_number(context)?;
+    let ctx = dom_ctx(context)?;
+    let point = {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.resolve_at_frame_time();
+        let point = doc.find_text_position(x as f32, y as f32);
+        point.and_then(|point| source_point(&doc, point, Affinity::Upstream))
     };
-    Some([
-        stable_range(ranges.first()?)?,
-        stable_range(ranges.last()?)?,
-    ])
+    let Some((node, offset)) = point else {
+        return Ok(JsValue::null());
+    };
+    let node = node_wrapper(&ctx, node, context).into();
+    Ok(JsArray::from_iter([node, JsValue::from(offset as u32)], context).into())
+}
+
+/// The left, top and height of the caret at a point
+fn caret_rect(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let point = point_of(args, 0, context)?;
+    let ctx = dom_ctx(context)?;
+    let rect = {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.resolve_at_frame_time();
+        rendered_point(&doc, point).and_then(|(root, offset)| doc.caret_client_rect(root, offset))
+    };
+    Ok(match rect {
+        Some(rect) => {
+            let numbers = [rect.x, rect.y, rect.height].map(JsValue::from);
+            JsArray::from_iter(numbers, context).into()
+        }
+        None => JsValue::null(),
+    })
+}
+
+/// Set the function that edits content when the user presses keys in it.
+fn set_editor(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    ctx.state.borrow_mut().editor = args.get_or_undefined(0).as_object();
+    Ok(JsValue::undefined())
+}
+
+/// The point in the document of an offset into the text of an inline layout
+fn source_point(doc: &BaseDocument, (root, offset): Point, affinity: Affinity) -> Option<Point> {
+    let layout = doc
+        .get_node(root)?
+        .element_data()?
+        .inline_layout_data
+        .as_ref()?;
+    let (node, source) = layout.offset_map.source_position(offset, affinity)?;
+    let node = doc.get_node(NodeId::from_u64(node))?;
+    if let NodeData::Text(text) = &node.data {
+        let source = text.content.floor_char_boundary(source);
+        return Some((node.id, text.content[..source].encode_utf16().count()));
+    }
+    // Before or after an element that is a unit
+    let parent = doc.get_node(node.parent?)?;
+    let index = parent.children.iter().position(|id| *id == node.id)?;
+    Some((parent.id, index + usize::from(source > 0)))
 }
 
 fn apply_points(doc: &mut BaseDocument, points: [Point; 2]) {
@@ -271,27 +277,6 @@ pub(super) fn text_rects(
         }
         _ => Vec::new(),
     }
-}
-
-/// `addRange()`. The selection doesn't follow later changes of the range.
-fn add_range(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let range = args.first().and_then(JsValue::as_object);
-    let range = range.ok_or_else(|| JsNativeError::typ().with_message("not a Range"))?;
-    let points = [
-        range.get(js_string!("startContainer"), context)?,
-        range.get(js_string!("startOffset"), context)?,
-        range.get(js_string!("endContainer"), context)?,
-        range.get(js_string!("endOffset"), context)?,
-    ];
-    let selection = selection_object(this)?;
-    // Only one range is supported, as in most browsers, and the first one stays.
-    let is_empty = selection
-        .downcast_ref::<Selection>()
-        .is_none_or(|data| data.points.get().is_none());
-    if !is_empty {
-        return Ok(JsValue::undefined());
-    }
-    set_base_and_extent(this, &points, context)
 }
 
 fn inline_root(doc: &BaseDocument, mut id: NodeId) -> Option<NodeId> {

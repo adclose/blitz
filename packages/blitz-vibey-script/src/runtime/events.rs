@@ -166,6 +166,57 @@ impl ScriptRuntime {
         any_called
     }
 
+    /// Keys and the clipboard edit the content of an element with `contenteditable`. Returns
+    /// whether that was what the event was for.
+    pub fn edit(&mut self, event: &DomEvent) -> bool {
+        use blitz_traits::events::DomEventData as Data;
+
+        let (kind, key, modifiers) = match &event.data {
+            Data::KeyDown(key) => ("keydown", key.key.to_string(), Some(key.modifiers)),
+            Data::KeyPress(key) => ("keypress", key.key.to_string(), Some(key.modifiers)),
+            Data::Cut(_) => ("cut", String::new(), None),
+            Data::Paste(paste) => {
+                let text = paste.clipboard_data().get_data("text/plain");
+                ("paste", text.unwrap_or_default().to_string(), None)
+            }
+            _ => return false,
+        };
+        let ctx = self.ctx.clone();
+        let Some(focused) = ctx.doc.borrow().focused_editable() else {
+            return false;
+        };
+        let Some(editor) = ctx.state.borrow().editor.clone() else {
+            return false;
+        };
+        if kind == "cut"
+            && let Some(text) = ctx.doc.borrow().get_selected_text()
+        {
+            let _ = ctx.doc.borrow().shell_provider.set_clipboard_text(text);
+        }
+        let flags = modifiers.map_or(0, |modifiers| {
+            use keyboard_types::Modifiers;
+            i32::from(modifiers.contains(Modifiers::SHIFT))
+                | i32::from(modifiers.intersects(Modifiers::CONTROL | Modifiers::META)) << 1
+                | i32::from(modifiers.contains(Modifiers::ALT)) << 2
+        });
+        let context = &mut self.context;
+        let target = node_wrapper(&ctx, focused, context).into();
+        let args = [target, js_str(kind), js_str(&key), JsValue::from(flags)];
+        let result = editor.call(&JsValue::undefined(), &args, context);
+        let is_done = match result {
+            Ok(value) => value.to_boolean(),
+            Err(error) => {
+                report_js_error(&ctx, context, "editing", &error);
+                false
+            }
+        };
+        if is_done {
+            ctx.doc.borrow().shell_provider.request_redraw();
+            self.run_jobs("editing");
+        }
+        is_done
+    }
+
     /// Dispatch an event named `name` along `chain`, using `make_event` to lazily
     /// construct the JS event object. Returns `true` if any listener was invoked.
     fn dispatch_event_inner(

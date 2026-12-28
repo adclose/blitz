@@ -2812,7 +2812,7 @@ impl BaseDocument {
             .is_some_and(|node| node.is_focus_visible())
     }
 
-    fn is_node_contenteditable(&self, node_id: NodeId) -> bool {
+    pub(crate) fn is_node_contenteditable(&self, node_id: NodeId) -> bool {
         let mut current = Some(node_id);
         while let Some(id) = current {
             let Some(node) = self.get_node(id) else {
@@ -4043,7 +4043,7 @@ impl BaseDocument {
     /// The page scroll to take off a node's position to get client coordinates. Zero for a
     /// box anchored to the viewport (see [`Node::is_viewport_anchored`]), which does not move
     /// with the page.
-    fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
+    pub(crate) fn client_scroll_offset(&self, node: &Node) -> crate::Point<f64> {
         match node.is_viewport_anchored() {
             true => crate::Point::ZERO,
             false => self.viewport_scroll(),
@@ -4466,7 +4466,7 @@ impl BaseDocument {
     }
 
     /// Find the Nth anonymous block under a parent.
-    fn find_anonymous_block_by_index(
+    pub(crate) fn find_anonymous_block_by_index(
         &self,
         parent_id: NodeId,
         target_index: usize,

@@ -252,6 +252,23 @@
                 });
             };
         }
+        // Nodes and the window have these from `EventTarget`, where scripts replace or borrow them.
+        for (const name of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+            const { [name]: ofTarget } = EventTarget.prototype;
+            const { [name]: ofNode } = Node.prototype;
+            const { [name]: ofWindow } = globalThis;
+            Object.defineProperty(EventTarget.prototype, name, {
+                writable: true, configurable: true, enumerable: true,
+                value: {
+                    [name](...args) {
+                        if (listenersOf.has(this)) return ofTarget.apply(this, args);
+                        if (this == null || this === globalThis) return ofWindow.apply(globalThis, args);
+                        return ofNode.apply(this, args);
+                    },
+                }[name],
+            });
+            delete Node.prototype[name];
+        }
 
         if (typeof globalThis.AbortController === "undefined") {
             const secret = {};

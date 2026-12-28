@@ -36,6 +36,7 @@ pub const BULLET_FONT: &[u8] = include_bytes!("../assets/moz-bullet-font.otf");
 /// This is the primary entry point for this crate.
 mod anchor;
 mod document;
+mod editing;
 
 /// The nodes themsleves, and their data.
 pub mod node;
@@ -77,6 +78,7 @@ mod select;
 mod select_overlay;
 pub use select_overlay::{SelectOverlay, SelectOverlayRow};
 mod selection;
+pub use selection::TextSelection;
 /// Implementations that interact with servo's style engine
 mod stylo;
 mod stylo_to_cursor_icon;

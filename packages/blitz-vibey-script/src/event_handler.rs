@@ -26,5 +26,8 @@ impl EventHandler for ScriptEventHandler<'_> {
             return;
         }
         self.runtime.dispatch_dom_event(chain, event, event_state);
+        if !event_state.is_cancelled() && self.runtime.edit(event) {
+            event_state.prevent_default();
+        }
     }
 }

@@ -138,6 +138,8 @@ pub struct BlitzDomPainter<'dom, 'a> {
     pub(crate) draw_text_context: RefCell<DrawTextContext>,
     /// Cached selection ranges for O(1) lookup: node_id -> (start_offset, end_offset)
     pub(crate) selection_ranges: HashMap<NodeId, (usize, usize)>,
+    /// The inline layout and offset of the caret in an editable element
+    pub(crate) caret: Option<(NodeId, usize)>,
 
     // Pre-computed `Scene`s for each CustomWidget
     resources: &'a PaintResources,
@@ -198,6 +200,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             layer_manager,
             draw_text_context: RefCell::new(DrawTextContext::default()),
             selection_ranges,
+            caret: dom.visible_caret(),
             resources,
         }
     }
@@ -1125,6 +1128,18 @@ impl ElementCx<'_, '_> {
                     sel_start,
                     sel_end,
                 );
+            }
+
+            if let Some((id, offset)) = self.context.caret
+                && id == self.node.id
+            {
+                let color = self.style.get_inherited_text().color;
+                let color = match &self.style.get_inherited_ui().caret_color.0 {
+                    ColorOrAuto::Auto => color,
+                    ColorOrAuto::Color(caret_color) => caret_color.resolve_to_absolute(&color),
+                };
+                let color = color.as_srgb_color();
+                crate::text::draw_caret(scene, &text_layout.layout, transform, offset, color);
             }
 
             // Render text

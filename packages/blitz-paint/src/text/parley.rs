@@ -445,6 +445,26 @@ pub(crate) fn draw_text_selection(
     });
 }
 
+pub(crate) fn draw_caret(
+    scene: &mut impl PaintScene,
+    layout: &Layout<TextBrush>,
+    transform: Affine,
+    offset: usize,
+    color: Color,
+) {
+    let caret = Cursor::from_byte_index(layout, offset, Affinity::Downstream);
+    let rect = caret.geometry(layout, 1.5);
+    let rect = kurbo::Rect::new(rect.x0, rect.y0, rect.x1, rect.y1);
+    scene.fill(
+        Fill::NonZero,
+        transform,
+        color,
+        None,
+        &rect,
+        AntiAliasing::Enabled,
+    );
+}
+
 /// Approximates macOS font smoothing (stem dilation). CoreGraphics dilates each side by an amount
 /// in device pixels that grows with the device ppem up to 0.3px (fitted to Safari's ink at 9-72px
 /// and 1x-3x scale), and keeps dilating at large sizes, so there is no ppem cutoff. glifo applies

@@ -32,6 +32,7 @@ const LAZY_JS: &[&str] = &[
     include_str!("bootstrap/intl.js"),
     include_str!("bootstrap/svg.js"),
     include_str!("bootstrap/xpath.js"),
+    include_str!("bootstrap/selection.js"),
 ];
 
 /// `__blitz_lazy(index)`: the result of one of [`LAZY_JS`]
@@ -300,6 +301,7 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         ("__blitz_storage", crate::dom::storage::FUNCTIONS),
         ("__blitz_blob", crate::dom::storage::BLOB_FUNCTIONS),
         ("__blitz_svg", crate::dom::svg::FUNCTIONS),
+        ("__blitz_selection", crate::dom::selection::FUNCTIONS),
     ] {
         let functions: Vec<JsValue> = functions
             .iter()
@@ -464,12 +466,6 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
 
     // `getComputedStyle`
     register_global_fn(context, "getComputedStyle", 1, css::get_computed_style);
-    register_global_fn(
-        context,
-        "getSelection",
-        0,
-        crate::dom::selection::get_selection,
-    );
     register_global_fn(context, "__blitz_parse_transform", 1, css::parse_transform);
 
     // CSSOM stylesheet natives (`__blitz_sheet_*`), used by the bootstrap's
