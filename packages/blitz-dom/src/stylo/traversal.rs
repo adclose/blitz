@@ -68,6 +68,7 @@ impl crate::document::BaseDocument {
                 .flush(&guards)
                 .process_style(root, Some(&self.snapshots));
         }
+        self.invalidate_relative_selectors();
         self.apply_script_animations(now);
 
         let guard = &self.guard;

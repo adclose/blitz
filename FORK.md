@@ -128,13 +128,15 @@ anything else, use upstream. The licenses are unchanged.
 - Inline elements have margins, borders and padding at their sides. Percentages count as zero there, and
   lines with right-to-left text have none.
 - `text-overflow: ellipsis` and `line-clamp`, also as `-webkit-line-clamp`, for text from left to right.
+- `:has()` and `:nth-child(… of …)`. Only what depends on a change is restyled.
 - Fixed boxes are painted in the stacking context that they are in, like the backdrop of a dialog.
   Opacity applies to what is outside of a box as well.
 - Text next to text fields and checkboxes is level with them.
 - `aspect-ratio` of flex and grid containers whose width depends on their parent.
 - The legend of a `<fieldset>` is on its border, and `appearance: none` lets pages draw checkboxes and radio buttons.
 - XPath: `document.evaluate()` and its relatives.
-- `indexedDB`, which only lasts as long as the page at the moment.
+- Promises run after each timer and each event listener.
+- `indexedDB`. The browser keeps the data, and all documents and workers of an origin share it.
 - `Intl` with the data of all languages: numbers, currencies, percentages, units, dates, time zones, relative times and
   segmenting. The names of units, regions, languages and currencies are only in English. The data adds 16 MB to the
   browser.

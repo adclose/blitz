@@ -6,6 +6,7 @@ mod device;
 mod dom;
 mod prefs;
 mod presentational_hints;
+pub(crate) mod relative;
 #[cfg(feature = "svg")]
 mod svg_attrs;
 mod traversal;

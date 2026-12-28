@@ -12,6 +12,7 @@ use crate::node::scrollbar::ScrollbarFade;
 use crate::node::{ImageData, NodeFlags, RasterImageData, SpecialElementData, Status, TextBrush};
 use crate::scrolling::{ScrollAnimationState, ScrollTarget};
 use crate::selection::TextSelection;
+use crate::stylo::relative::ChildListChanges;
 use crate::stylo::{BlitzNode, UserAgentStylesheet, init_stylo_prefs};
 use crate::stylo::{DeviceChanges, make_device, make_media_data};
 use crate::stylo_to_cursor_icon::stylo_to_cursor_icon;
@@ -361,6 +362,7 @@ pub struct BaseDocument {
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
     pub(crate) snapshots: SnapshotMap,
+    pub(crate) child_list_changes: ChildListChanges,
 
     // Parley contexts
     /// A Parley font context
@@ -686,6 +688,7 @@ impl BaseDocument {
             script_animations: ScriptAnimations::default(),
             intersection_observers: IntersectionObservers::default(),
             snapshots,
+            child_list_changes: ChildListChanges::default(),
             nodes_to_id,
             #[cfg(feature = "svg")]
             svg_references: HashMap::new(),
@@ -2469,6 +2472,7 @@ impl BaseDocument {
         // makes Stylo's invalidation unwrap its (absent) primary style and panic.
         let has_been_styled = node.primary_styles().is_some();
         if !has_been_styled {
+            self.note_change_without_styles(node_id);
             return;
         }
         if changed_attr.is_none() && self.has_shadow_roots() {

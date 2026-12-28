@@ -20,6 +20,8 @@ pub(crate) struct Timer {
 pub(crate) struct TimerQueue {
     next_id: u64,
     timers: Vec<Timer>,
+    /// The one whose callback is called, if it hasn't been cleared
+    running: Option<u64>,
 }
 
 impl TimerQueue {
@@ -54,6 +56,7 @@ impl TimerQueue {
 
     pub fn remove(&mut self, id: u64) {
         self.timers.retain(|timer| timer.id != id);
+        self.running = self.running.filter(|running| *running != id);
     }
 
     /// The deadline of the timer which is due soonest (if any)
@@ -61,34 +64,29 @@ impl TimerQueue {
         self.timers.iter().map(|timer| timer.deadline).min()
     }
 
-    /// Remove and return all timers that are due at `now`, soonest first.
-    /// Interval timers are rescheduled.
-    pub fn take_due(&mut self, now: Timestamp) -> Vec<Timer> {
-        let mut due: Vec<Timer> = Vec::new();
-        let mut idx = 0;
-        while idx < self.timers.len() {
-            if self.timers[idx].deadline <= now {
-                due.push(self.timers.swap_remove(idx));
-            } else {
-                idx += 1;
-            }
-        }
+    /// The timers that are due at `now`, soonest first
+    pub fn due(&self, now: Timestamp) -> Vec<u64> {
+        let due = self.timers.iter().filter(|timer| timer.deadline <= now);
+        let mut due: Vec<_> = due.map(|timer| (timer.deadline, timer.id)).collect();
+        due.sort_unstable();
+        due.into_iter().map(|(_, id)| id).collect()
+    }
 
-        // Reschedule interval timers
-        for timer in &due {
-            if let Some(interval) = timer.interval {
-                self.timers.push(Timer {
-                    id: timer.id,
-                    deadline: now + interval.max(Duration::from_millis(1)),
-                    interval: timer.interval,
-                    callback: timer.callback.clone(),
-                    args: timer.args.clone(),
-                    is_animation_frame: false,
-                });
-            }
-        }
+    /// Remove and return a timer that is going to run, unless another one has cleared it.
+    pub fn start(&mut self, id: u64) -> Option<Timer> {
+        let index = self.timers.iter().position(|timer| timer.id == id)?;
+        self.running = Some(id);
+        Some(self.timers.swap_remove(index))
+    }
 
-        due.sort_by_key(|timer| (timer.deadline, timer.id));
-        due
+    /// Schedule an interval timer that has run again, unless it has been cleared.
+    pub fn finish(&mut self, timer: Timer, now: Timestamp) {
+        let is_kept = self.running.take() == Some(timer.id);
+        if let Some(interval) = timer.interval.filter(|_| is_kept) {
+            self.timers.push(Timer {
+                deadline: now + interval.max(Duration::from_millis(1)),
+                ..timer
+            });
+        }
     }
 }

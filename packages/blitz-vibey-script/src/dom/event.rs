@@ -30,6 +30,9 @@ pub(crate) struct EventRef {
     pub stopped_immediate: Cell<bool>,
     #[unsafe_ignore_trace]
     pub dispatching: Cell<bool>,
+    /// Whether promise jobs run after each listener
+    #[unsafe_ignore_trace]
+    pub runs_jobs: Cell<bool>,
     /// The nodes that the event goes through while it is dispatched, and whether the window follows
     #[unsafe_ignore_trace]
     pub path: RefCell<(Vec<NodeId>, bool)>,
@@ -220,6 +223,7 @@ pub(crate) fn create_event_at(
             stopped: Cell::default(),
             stopped_immediate: Cell::default(),
             dispatching: Cell::default(),
+            runs_jobs: Cell::default(),
             path: RefCell::default(),
         },
     );

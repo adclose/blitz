@@ -27,6 +27,9 @@
 
     // Set by `events.js`
     let dispatchAlong;
+    // `messaging.js` calls this.
+    let messages;
+    globalThis.__blitz_set_messages = (functions) => { messages = functions; };
 
     const streams = loadLazily(0);
     defineLazily([
@@ -51,10 +54,15 @@
         "OffscreenCanvas", "createImageBitmap",
     ], canvas);
 
+    const databaseFunctions = __blitz_databases;
+    delete globalThis.__blitz_databases;
     defineLazily([
         "indexedDB", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBTransaction",
-        "IDBDatabase", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBFactory",
-    ], loadLazily(3, () => ({ dispatchAlong })));
+        "IDBDatabase", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBRecord",
+        "IDBFactory",
+    ], loadLazily(3, () => ({
+        dispatchAlong, ...messages, natives: databaseFunctions,
+    })));
 
     // The engine has `Intl`, and the script adds what is missing.
     const engineIntl = globalThis.Intl;

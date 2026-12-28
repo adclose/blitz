@@ -1,6 +1,12 @@
-// IndexedDB, which only lasts as long as the page
+// IndexedDB. The data and everything that is shared with other documents is in `databases.rs`.
 // https://w3c.github.io/IndexedDB/
-(function ({ dispatchAlong }) {
+(function ({ dispatchAlong, natives, prepare, restore, listen }) {
+    const [
+        connect, takeEvents, listDatabases, requestTurn, isTurn, finishTurn, versionOf, openConnection,
+        closeConnection, announce, acknowledge, usersOf, deleteData, schemaOf, beginTransaction, canStart,
+        commitTransaction, abortNatively, setVersion, createStore, createIndex, dropPart, rename, addIndexKeys,
+        nextNumber, put, remove, countEntries, find, seek, afterJobs,
+    ] = natives;
     // `on…` attributes, which are called like listeners
     const defineEventHandlers = (prototype, events) => {
         for (const event of events) {
@@ -41,7 +47,9 @@
             const time = value.getTime();
             return Number.isNaN(time) ? INVALID : { type: 2, value: time };
         }
-        if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return { type: 4, value: bytesOf(value) };
+        const buffer = ArrayBuffer.isView(value) ? value.buffer : value;
+        if (buffer instanceof ArrayBuffer) return buffer.detached ? INVALID : { type: 4, value: bytesOf(value) };
+        if (buffer !== value) return INVALID;
         if (!Array.isArray(value) || seen.has(value)) return INVALID;
         seen.add(value);
         const items = [];
@@ -121,8 +129,12 @@
     const inject = (value, path, key) => {
         const names = path.split(".");
         const last = names.pop();
-        for (const name of names) value = Object.hasOwn(value, name) ? value[name] : (value[name] = {});
-        value[last] = key;
+        const define = (name, value_) => {
+            Object.defineProperty(value, name, { value: value_, writable: true, enumerable: true, configurable: true });
+            return value_;
+        };
+        for (const name of names) value = Object.hasOwn(value, name) ? value[name] : define(name, {});
+        define(last, key);
     };
 
     class IDBKeyRange {
@@ -182,51 +194,12 @@
         return { lower: key, upper: key, lowerOpen: false, upperOpen: false };
     };
 
-    // Entries that are sorted by their keys, and then by what they are for
-    const order = (a, b) => compare(a.key, b.key) || (a.primary ? compare(a.primary, b.primary) : 0);
-    class Sorted {
-        entries = [];
-        // Where the first entry is for which `isBefore` is false
-        find(isBefore) {
-            let [low, high] = [0, this.entries.length];
-            while (low < high) {
-                const middle = (low + high) >> 1;
-                if (isBefore(this.entries[middle])) low = middle + 1;
-                else high = middle;
-            }
-            return low;
-        }
-        position(entry) { return this.find((other) => order(other, entry) < 0); }
-        get(key) {
-            const entry = this.entries[this.find((other) => compare(other.key, key) < 0)];
-            return entry && compare(entry.key, key) === 0 ? entry : undefined;
-        }
-        insert(entry) { this.entries.splice(this.position(entry), 0, entry); }
-        remove(entry) {
-            const index = this.position(entry);
-            if (this.entries[index] && order(this.entries[index], entry) === 0) this.entries.splice(index, 1);
-        }
-        // The start and the end of a range
-        bounds({ lower, upper, lowerOpen, upperOpen }) {
-            const start = !lower ? 0 : this.find(({ key }) => {
-                const order = compare(key, lower);
-                return order < 0 || (order === 0 && lowerOpen);
-            });
-            const end = !upper ? this.entries.length : this.find(({ key }) => {
-                const order = compare(key, upper);
-                return order < 0 || (order === 0 && !upperOpen);
-            });
-            return [start, Math.max(start, end)];
-        }
-        in(range) { return this.entries.slice(...this.bounds(range)); }
-    }
-
-    // What is stored
+    // What connections know about the stores of their database, which only they can change
     class Store {
-        records = new Sorted();
         indexes = new Map();
-        next = 1;
-        constructor(name, keyPath, autoIncrement) { Object.assign(this, { name, keyPath, autoIncrement }); }
+        // Those that exist once the requests so far have been done
+        active = new Set();
+        constructor(id, name, keyPath, autoIncrement) { Object.assign(this, { id, name, keyPath, autoIncrement }); }
         keysFor(index, value) {
             const found = evaluate(value, index.keyPath);
             if (found === undefined) return [];
@@ -241,37 +214,59 @@
             const key = convert(found);
             return key === INVALID ? [] : [key];
         }
-        addToIndex(index, record) {
-            const keys = this.keysFor(index, record.value);
-            if (index.unique && keys.some((key) => index.entries.get(key))) {
-                throw error("ConstraintError", `The index "${index.name}" has this key already`);
-            }
-            for (const key of keys) index.entries.insert({ key, primary: record.key, record });
-        }
-        add(record, undo) {
-            const done = [];
-            try {
-                for (const index of this.indexes.values()) {
-                    this.addToIndex(index, record);
-                    done.push(index);
-                }
-            } catch (error) {
-                for (const index of done) this.removeFromIndex(index, record);
-                throw error;
-            }
-            this.records.insert(record);
-            undo?.push(() => this.remove(record));
-        }
-        removeFromIndex(index, record) {
-            for (const key of this.keysFor(index, record.value)) index.entries.remove({ key, primary: record.key });
-        }
-        remove(record, undo) {
-            this.records.remove(record);
-            for (const index of this.indexes.values()) this.removeFromIndex(index, record);
-            undo?.push(() => this.add(record));
-        }
     }
-    const databases = new Map();
+    const readStores = (database) => new Map(schemaOf(database).map(([id, name, keyPath, autoIncrement, indexes]) => {
+        const store = new Store(id, name, JSON.parse(keyPath), autoIncrement);
+        for (const [id, name, keyPath, unique, multiEntry] of indexes) {
+            const index = { id, name, keyPath: JSON.parse(keyPath), unique, multiEntry };
+            store.indexes.set(name, index);
+            store.active.add(index);
+        }
+        return [name, store];
+    }));
+
+    // Open connections by their number
+    const connections = new Map();
+    // What waits for others, also in other documents. These return whether they are done.
+    const waiting = new Set();
+    const checkWaiting = () => {
+        for (const check of [...waiting]) if (check()) waiting.delete(check);
+    };
+    const waitFor = (condition, then) => {
+        const check = () => {
+            if (!condition()) return false;
+            then();
+            return true;
+        };
+        if (!check()) waiting.add(check);
+    };
+    let willCheck = false;
+    // Something has happened here that could be waited for. Others are told by the store.
+    const hasChanged = () => {
+        if (willCheck || waiting.size === 0) return;
+        willCheck = true;
+        setTimeout(() => { willCheck = false; checkWaiting(); });
+    };
+    let isConnected = false;
+    const ensureConnected = () => {
+        if (isConnected) return;
+        listen(connect(), () => {
+            for (const [id, oldVersion, newVersion] of takeEvents()) {
+                const state = connections.get(id);
+                if (!state) continue;
+                if (oldVersion === undefined) {
+                    state.isClosed = true;
+                    connections.delete(id);
+                    fire(state.object, new Event("close"));
+                    continue;
+                }
+                if (!state.isClosed) fire(state.object, new IDBVersionChangeEvent("versionchange", { oldVersion, newVersion }));
+                acknowledge(state.database.id, id);
+            }
+            checkWaiting();
+        });
+        isConnected = true;
+    };
 
     // Requests are in a transaction, which is in a database. `onError` gets what handlers throw.
     const fireAt = (path, event, onError) => {
@@ -383,15 +378,6 @@
         return object;
     };
 
-    // Transactions wait for those before them that use the same stores, unless all only read.
-    const canStart = (state) => {
-        for (const other of state.database.transactions) {
-            if (other === state) return true;
-            const isShared = other.mode === "readonly" && state.mode === "readonly";
-            if (!isShared && other.scope.some((name) => state.scope.includes(name))) return false;
-        }
-        return true;
-    };
     const schedule = (state) => {
         if (state.isScheduled) return;
         state.isScheduled = true;
@@ -401,13 +387,32 @@
     const deactivate = (state) => { if (state.status === "active") state.status = "inactive"; };
     const run = (state) => {
         deactivate(state);
-        if (state.status === "finished" || (state.mode !== "versionchange" && !canStart(state))) return;
+        if (state.status === "finished" || state.isWaiting) return;
+        const isReady = () => state.isStarted ||= state.mode === "versionchange" || canStart(state.database.id, state.id);
+        if (!isReady()) {
+            state.isWaiting = true;
+            waitFor(() => state.status === "finished" || isReady(), () => {
+                state.isWaiting = false;
+                schedule(state);
+            });
+            return;
+        }
         const item = state.queue.shift();
         if (!item) {
             finishTransaction(state);
             return;
         }
         const { request, operate } = item;
+        if (!request) {
+            try {
+                operate();
+            } catch (reason) {
+                abortTransaction(state, reason);
+                return;
+            }
+            schedule(state);
+            return;
+        }
         const result = requestState(request);
         let event;
         try {
@@ -428,17 +433,24 @@
             reportError(error);
         });
         // Promises that have been resolved by the event can still use it.
-        Promise.resolve().then(() => {}).then(() => {}).then(() => {
+        afterJobs(() => {
             if (state.status === "finished") return;
             if (canUse) deactivate(state);
-            if (state.hasThrown) {
+            // After `commit()`, only requests that fail stop it.
+            if (state.hasThrown && state.status !== "committing") {
                 abortTransaction(state, error("AbortError", "A handler has thrown an exception"));
             } else if (event.type === "error" && isAccepted) {
                 abortTransaction(state, result.error);
             } else {
+                if (state.queue.length === 0) state.status = "committing";
                 schedule(state);
             }
         });
+    };
+    // Something that comes after the requests before it, but isn't one
+    const enqueueStep = (state, operate) => {
+        state.queue.push({ operate });
+        schedule(state);
     };
     const enqueue = (state, source, operate, request) => {
         if (state.status !== "active") throw error("TransactionInactiveError", "The transaction isn't active");
@@ -448,15 +460,16 @@
         schedule(state);
         return request;
     };
-    const release = (state) => {
-        const { database } = state;
-        database.transactions = database.transactions.filter((other) => other !== state);
-        for (const other of database.transactions) schedule(other);
-    };
     const finishTransaction = (state) => {
         if (state.status === "finished") return;
+        try {
+            commitTransaction(state.database.id, state.id);
+        } catch (reason) {
+            abortTransaction(state, reason);
+            return;
+        }
         state.status = "finished";
-        release(state);
+        hasChanged();
         fireAt([state.object, state.db], new Event("complete"));
         state.onFinish?.(true);
     };
@@ -464,19 +477,22 @@
         if (state.status === "finished") return;
         state.status = "finished";
         state.error = reason;
+        abortNatively(state.database.id, state.id);
+        // This is only about what the connection knows of the stores.
         for (const undo of state.undo.reverse()) undo();
         state.undo = [];
         const { queue } = state;
         state.queue = [];
         setTimeout(() => {
             for (const { request } of queue) {
+                if (!request) continue;
                 const result = requestState(request);
                 Object.assign(result, {
                     readyState: "done", result: undefined, error: error("AbortError", "The transaction was aborted"),
                 });
                 fireAt([request, state.object, state.db], new Event("error", { bubbles: true, cancelable: true }));
             }
-            release(state);
+            hasChanged();
             fireAt([state.object, state.db], new Event("abort", { bubbles: true }));
             state.onFinish?.(false);
         });
@@ -486,8 +502,9 @@
         if (state.status !== "active") throw error("TransactionInactiveError", "The transaction isn't active");
         if (state.mode === "readonly") throw error("ReadOnlyError", "The transaction can only read");
     };
-    const checkUpgrade = (state) => {
+    const checkUpgrade = (state, isDeleted) => {
         if (state.mode !== "versionchange") throw error("InvalidStateError", "This is only possible during an upgrade");
+        if (isDeleted) throw error("InvalidStateError", "It has been deleted");
         if (state.status !== "active") throw error("TransactionInactiveError", "The transaction isn't active");
     };
     const cloneFor = (state, value) => {
@@ -497,10 +514,10 @@
         try { return structuredClone(value); } finally { state.status = status; }
     };
     const count = (value) => {
-        if (value === undefined) return Infinity;
+        if (value === undefined) return undefined;
         value = Number(value);
         if (!Number.isFinite(value) || value < 0 || value > 0xffffffff) throw new TypeError("The count is invalid");
-        return Math.trunc(value) || Infinity;
+        return Math.trunc(value) || undefined;
     };
 
     // What object stores and indexes have in common
@@ -518,106 +535,117 @@
         if (transaction.status !== "active") throw error("TransactionInactiveError", "The transaction isn't active");
         return parts;
     };
-    const valueOf = (entry) => structuredClone((entry.record ?? entry).value);
-    const primaryOf = (entry) => entry.primary ?? entry.key;
+    // The numbers that natives find it by
+    const placeOf = ({ transaction, store, index }) => [transaction.database.id, transaction.id, store.id, index?.id];
+    // What is found can also be described by an object, which isn't a key.
+    const OPTIONS = Symbol("options");
+    const getAll = (source, query, limit, hasValues, convertEntry) => {
+        const parts = readable(source);
+        let direction = "next";
+        const isOptions = query?.[OPTIONS] ||
+            (Object(query) === query && !(query instanceof IDBKeyRange) && convert(query) === INVALID &&
+                !Array.isArray(query) && !(query instanceof Date) && !(query instanceof ArrayBuffer) && !ArrayBuffer.isView(query));
+        if (isOptions) {
+            limit = query.count;
+            direction = checkDirection(query.direction);
+            query = query.query;
+        }
+        const range = toRange(query);
+        limit = count(limit);
+        const [isBackward, isUnique] = [direction.startsWith("prev"), direction.endsWith("unique")];
+        return enqueue(parts.transaction, source,
+            () => find(...placeOf(parts), range, limit, isBackward, isUnique, hasValues).map(convertEntry));
+    };
+    const checkDirection = (direction = "next") => {
+        direction = String(direction);
+        if (!["next", "nextunique", "prev", "prevunique"].includes(direction)) {
+            throw new TypeError(`Invalid direction: ${direction}`);
+        }
+        return direction;
+    };
+    class IDBRecord {
+        #entry;
+        #parts = [];
+        constructor(key, entry) {
+            if (key !== secret) throw illegal();
+            this.#entry = entry;
+        }
+        get key() { return this.#parts[0] ??= fromKey(this.#entry[0]); }
+        get primaryKey() { return this.#parts[1] ??= fromKey(this.#entry[1]); }
+        get value() {
+            if (this.#entry[2] !== this) {
+                this.#parts[2] = restore(this.#entry[2]);
+                this.#entry[2] = this;
+            }
+            return this.#parts[2];
+        }
+    }
     const queries = {
         get(query) {
             need(arguments, 1);
-            const { transaction, sorted } = readable(this);
+            const parts = readable(this);
             const range = toRange(query, false);
-            return enqueue(transaction, this, () => {
-                const [start, end] = sorted.bounds(range);
-                return start < end ? valueOf(sorted.entries[start]) : undefined;
+            return enqueue(parts.transaction, this, () => {
+                const [entry] = find(...placeOf(parts), range, 1, false, false, true);
+                return entry && restore(entry[2]);
             });
         },
         getKey(query) {
             need(arguments, 1);
-            const { transaction, sorted } = readable(this);
+            const parts = readable(this);
             const range = toRange(query, false);
-            return enqueue(transaction, this, () => {
-                const [start, end] = sorted.bounds(range);
-                return start < end ? fromKey(primaryOf(sorted.entries[start])) : undefined;
+            return enqueue(parts.transaction, this, () => {
+                const [entry] = find(...placeOf(parts), range, 1);
+                return entry && fromKey(entry[1]);
             });
         },
-        getAll(query, limit) {
-            const { transaction, sorted } = readable(this);
-            const range = toRange(query);
-            limit = count(limit);
-            return enqueue(transaction, this, () => sorted.in(range).slice(0, limit).map(valueOf));
-        },
-        getAllKeys(query, limit) {
-            const { transaction, sorted } = readable(this);
-            const range = toRange(query);
-            limit = count(limit);
-            return enqueue(transaction, this, () => sorted.in(range).slice(0, limit).map((it) => fromKey(primaryOf(it))));
+        getAll(query, limit) { return getAll(this, query, limit, true, (it) => restore(it[2])); },
+        getAllKeys(query, limit) { return getAll(this, query, limit, false, (it) => fromKey(it[1])); },
+        getAllRecords(options) {
+            return getAll(this, { ...options, [OPTIONS]: true }, undefined, true, (it) => new IDBRecord(secret, it));
         },
         count(query) {
-            const { transaction, sorted } = readable(this);
+            const parts = readable(this);
             const range = toRange(query);
-            return enqueue(transaction, this, () => {
-                const [start, end] = sorted.bounds(range);
-                return end - start;
-            });
+            return enqueue(parts.transaction, this, () => countEntries(...placeOf(parts), range));
         },
         openCursor(query, direction) { return openCursor(this, query, direction, true); },
         openKeyCursor(query, direction) { return openCursor(this, query, direction, false); },
     };
 
     const openCursor = (source, query, direction = "next", hasValue) => {
-        const { transaction, sorted } = readable(source);
+        const { transaction } = readable(source);
         const range = toRange(query);
-        direction = String(direction);
-        if (!["next", "nextunique", "prev", "prevunique"].includes(direction)) {
-            throw new TypeError(`Invalid direction: ${direction}`);
-        }
-        const state = { source, sorted, range, direction, transaction, hasValue, entry: null, isWaiting: true };
+        direction = checkDirection(direction);
+        const state = { source, range, direction, transaction, hasValue, entry: null, isWaiting: true };
         const cursor = hasValue ? new IDBCursorWithValue(secret, state) : new IDBCursor(secret, state);
         state.cursor = cursor;
         state.request = enqueue(transaction, source, () => advanceCursor(state, 1));
         return state.request;
     };
     const advanceCursor = (state, steps, key, primary) => {
-        const { sorted, range, direction } = state;
-        const isForward = direction.startsWith("next");
-        const isUnique = direction.endsWith("unique");
-        const [start, end] = sorted.bounds(range);
-        const { entries } = sorted;
-        const isAfter = (entry) => {
-            if (key) {
-                const difference = compare(entry.key, key) || (primary ? compare(primaryOf(entry), primary) : 0);
-                if (isForward ? difference < 0 : difference > 0) return false;
-            }
-            if (!state.entry) return true;
-            const difference = compare(entry.key, state.entry.key) ||
-                (isUnique ? 0 : compare(primaryOf(entry), primaryOf(state.entry)));
-            return isForward ? difference > 0 : difference < 0;
-        };
-        for (let step = 0; step < steps; step++) {
-            // Everything that comes before is on one side.
-            let [low, high] = [start, end];
-            while (low < high) {
-                const middle = (low + high) >> 1;
-                if (isAfter(entries[middle]) === isForward) high = middle;
-                else low = middle + 1;
-            }
-            let index = isForward ? low : low - 1;
-            if (index < start || index >= end) {
-                state.entry = null;
-                state.isDone = true;
-                return null;
-            }
-            if (direction === "prevunique") {
-                // Of those with the same key, the first one counts.
-                while (index > start && compare(entries[index - 1].key, entries[index].key) === 0) index--;
-            }
-            state.entry = entries[index];
+        const { source, range, direction, entry: old, hasValue } = state;
+        const entry = seek(
+            ...placeOf(partsOf(source)), range, direction.startsWith("prev"), direction.endsWith("unique"), steps,
+            old?.key, old?.primary, key, primary, hasValue,
+        );
+        if (!entry) {
+            state.entry = null;
+            state.isDone = true;
+            return null;
         }
-        const { entry } = state;
-        state.key = fromKey(entry.key);
-        state.primaryKey = fromKey(primaryOf(entry));
-        state.value = state.hasValue ? valueOf(entry) : undefined;
+        state.entry = { key: entry[0], primary: entry[1] };
+        state.key = fromKey(entry[0]);
+        state.primaryKey = fromKey(entry[1]);
+        state.value = hasValue ? restore(entry[2]) : undefined;
         state.isWaiting = false;
         return state.cursor;
+    };
+
+    // Unlike for other requests, whether the transaction is active comes first.
+    const checkSource = ({ source, transaction }) => {
+        if (transaction.status !== "active") throw error("TransactionInactiveError", "The transaction isn't active");
+        readable(source);
     };
 
     class IDBCursor {
@@ -638,7 +666,7 @@
             enqueue(state.transaction, state.source, () => advanceCursor(state, steps, key, primary), state.request);
         }
         #check() {
-            readable(this.#state.source);
+            checkSource(this.#state);
             if (this.#state.isWaiting || this.#state.isDone) throw error("InvalidStateError", "The cursor is moving");
         }
         #checkKey(key) {
@@ -664,13 +692,13 @@
         }
         continuePrimaryKey(key, primary) {
             need(arguments, 2);
-            readable(this.#state.source);
+            checkSource(this.#state);
             if (!partsOf(this.#state.source).index || this.#state.direction.endsWith("unique")) {
                 throw error("InvalidAccessError", "This only works for some cursors of indexes");
             }
             this.#check();
             [key, primary] = [toKey(key), toKey(primary)];
-            const difference = this.#checkKey(key) || compare(primary, primaryOf(this.#state.entry));
+            const difference = this.#checkKey(key) || compare(primary, this.#state.entry.primary);
             if (difference === 0 || (difference < 0) === this.#state.direction.startsWith("next")) {
                 throw error("DataError", "The key is behind the cursor");
             }
@@ -684,7 +712,7 @@
             this.#check();
             if (!hasValue) throw error("InvalidStateError", "The cursor has no value");
             const clone = cloneFor(transaction, value);
-            const primary = primaryOf(entry);
+            const { primary } = entry;
             if (store.keyPath !== null) {
                 const key = convert(evaluate(clone, store.keyPath));
                 if (key === INVALID || compare(key, primary) !== 0) throw error("DataError", "The key can't be changed");
@@ -697,11 +725,9 @@
             checkWritable(transaction);
             this.#check();
             if (!hasValue) throw error("InvalidStateError", "The cursor has no value");
-            const primary = primaryOf(entry);
-            return enqueue(transaction, this, () => {
-                const record = store.records.get(primary);
-                if (record) store.remove(record, transaction.undo);
-            });
+            const { primary } = entry;
+            const range = { lower: primary, upper: primary, lowerOpen: false, upperOpen: false };
+            return enqueue(transaction, this, () => remove(...placeOf({ transaction, store }).slice(0, 3), range));
         }
     }
     const cursorState = IDBCursor.state;
@@ -712,27 +738,22 @@
 
     const MAX_NUMBER = 2 ** 53;
     const putRecord = (transaction, store, key, value, canReplace) => {
+        const place = [transaction.database.id, transaction.id, store.id];
         if (!key) {
-            if (store.next > MAX_NUMBER) throw error("ConstraintError", "There are no numbers left");
-            const { next } = store;
-            transaction.undo.push(() => { store.next = next; });
-            key = { type: 1, value: store.next++ };
-            if (store.keyPath !== null) inject(value, store.keyPath, key.value);
-        } else if (store.autoIncrement && key.type === 1 && key.value >= store.next) {
-            const { next } = store;
-            transaction.undo.push(() => { store.next = next; });
-            store.next = Math.min(Math.floor(key.value), MAX_NUMBER) + 1;
+            const number = nextNumber(...place);
+            if (number === undefined) throw error("ConstraintError", "There are no numbers left");
+            key = { type: 1, value: number };
+            if (store.keyPath !== null) inject(value, store.keyPath, number);
         }
-        const existing = store.records.get(key);
-        if (existing) {
-            if (!canReplace) throw error("ConstraintError", "There is a value with this key already");
-            store.remove(existing, transaction.undo);
+        const indexKeys = [];
+        for (const index of store.active) {
+            for (const key of store.keysFor(index, value)) indexKeys.push([index.id, key]);
         }
-        try {
-            store.add({ key, value }, transaction.undo);
-        } catch (error) {
-            if (existing) transaction.undo.pop()();
-            throw error;
+        const conflict = put(...place, key, prepare(value, []), indexKeys, canReplace);
+        if (conflict === true) throw error("ConstraintError", "There is a value with this key already");
+        if (conflict !== undefined) {
+            const { name } = [...store.active].find(({ id }) => id === conflict);
+            throw error("ConstraintError", `The index "${name}" has this key already`);
         }
         return fromKey(key);
     };
@@ -741,7 +762,6 @@
         #parts;
         constructor(key, parts) {
             if (key !== secret) throw illegal();
-            parts.sorted = parts.store.records;
             super(parts);
             this.#parts = parts;
         }
@@ -755,15 +775,20 @@
             const { stores } = transaction.database;
             if (stores.has(name)) throw error("ConstraintError", `There is a store "${name}" already`);
             const old = store.name;
-            const rename = (from, to) => { stores.delete(from); stores.set(to, store); store.name = to; };
-            rename(old, name);
-            transaction.undo.push(() => rename(name, old));
+            rename(transaction.database.id, transaction.id, store.id, undefined, name);
+            const move = (from, to) => { stores.delete(from); stores.set(to, store); store.name = to; };
+            move(old, name);
+            // What has been created by the transaction keeps its last name.
+            if (store.creator !== transaction) transaction.undo.push(() => move(name, old));
         }
         get keyPath() {
             const { keyPath } = this.#parts.store;
             return Array.isArray(keyPath) ? (this.#parts.keyPath ??= [...keyPath]) : keyPath;
         }
-        get indexNames() { return names(this.#parts.store.indexes.keys()); }
+        get indexNames() {
+            const { store } = this.#parts;
+            return names(store.isDeleted ? [] : store.indexes.keys());
+        }
         get transaction() { return this.#parts.transaction.object; }
         get autoIncrement() { return this.#parts.store.autoIncrement; }
         #put(args, canReplace) {
@@ -792,24 +817,13 @@
             if (store.isDeleted) throw error("InvalidStateError", "The store has been deleted");
             checkWritable(transaction);
             const range = toRange(query, false);
-            return enqueue(transaction, this, () => {
-                for (const record of store.records.in(range)) store.remove(record, transaction.undo);
-            });
+            return enqueue(transaction, this, () => remove(transaction.database.id, transaction.id, store.id, range));
         }
         clear() {
             const { transaction, store } = this.#parts;
             if (store.isDeleted) throw error("InvalidStateError", "The store has been deleted");
             checkWritable(transaction);
-            return enqueue(transaction, this, () => {
-                const { records } = store;
-                const old = [records.entries, [...store.indexes.values()].map((index) => [index, index.entries.entries])];
-                transaction.undo.push(() => {
-                    records.entries = old[0];
-                    for (const [index, entries] of old[1]) index.entries.entries = entries;
-                });
-                records.entries = [];
-                for (const index of store.indexes.values()) index.entries.entries = [];
-            });
+            return enqueue(transaction, this, () => remove(transaction.database.id, transaction.id, store.id, EVERYTHING));
         }
         index(name) {
             need(arguments, 1);
@@ -818,7 +832,7 @@
             const index = store.indexes.get(String(name));
             if (!index) throw error("NotFoundError", `There is no index "${name}"`);
             if (!indexes.has(index)) {
-                indexes.set(index, new IDBIndex(secret, { transaction, store, index, sorted: index.entries, objectStore: this }));
+                indexes.set(index, new IDBIndex(secret, { transaction, store, index, objectStore: this }));
             }
             return indexes.get(index);
         }
@@ -826,32 +840,44 @@
             need(arguments, 2);
             const { transaction, store } = this.#parts;
             name = String(name);
-            checkUpgrade(transaction);
-            if (store.isDeleted) throw error("InvalidStateError", "The store has been deleted");
+            checkUpgrade(transaction, store.isDeleted);
             if (store.indexes.has(name)) throw error("ConstraintError", `There is an index "${name}" already`);
             keyPath = checkKeyPath(keyPath);
-            const index = {
-                name, keyPath, unique: !!options?.unique, multiEntry: !!options?.multiEntry, entries: new Sorted(),
-            };
-            if (Array.isArray(keyPath) && index.multiEntry) {
+            const [unique, multiEntry] = [!!options?.unique, !!options?.multiEntry];
+            if (Array.isArray(keyPath) && multiEntry) {
                 throw error("InvalidAccessError", "An index with several paths can't have several entries");
             }
+            const place = [transaction.database.id, transaction.id, store.id];
+            const id = createIndex(...place, name, JSON.stringify(keyPath), unique, multiEntry);
+            const index = { id, name, keyPath, unique, multiEntry, creator: transaction };
             store.indexes.set(name, index);
             transaction.undo.push(() => { index.isDeleted = true; store.indexes.delete(index.name); });
-            try {
-                for (const record of store.records.entries) store.addToIndex(index, record);
-            } catch (reason) {
-                setTimeout(() => abortTransaction(transaction, reason));
-            }
+            enqueueStep(transaction, () => {
+                store.active.add(index);
+                // A few at a time, as the values can be large
+                for (let range = EVERYTHING, entries; range; ) {
+                    entries = find(...place, undefined, range, 100, false, false, true);
+                    for (const [key, , value] of entries) {
+                        const keys = store.keysFor(index, restore(value));
+                        if (keys.length > 0 && !addIndexKeys(...place, id, key, keys)) {
+                            throw error("ConstraintError", `Values have the same key in the index "${name}"`);
+                        }
+                    }
+                    range = entries.length > 0 && { lower: entries.at(-1)[0], lowerOpen: true, upperOpen: true };
+                }
+            });
             return this.index(name);
         }
         deleteIndex(name) {
             need(arguments, 1);
             const { transaction, store } = this.#parts;
-            checkUpgrade(transaction);
-            if (store.isDeleted) throw error("InvalidStateError", "The store has been deleted");
+            checkUpgrade(transaction, store.isDeleted);
             const index = store.indexes.get(String(name));
             if (!index) throw error("NotFoundError", `There is no index "${name}"`);
+            enqueueStep(transaction, () => {
+                dropPart(transaction.database.id, transaction.id, store.id, index.id);
+                store.active.delete(index);
+            });
             store.indexes.delete(index.name);
             index.isDeleted = true;
             transaction.undo.push(() => { index.isDeleted = false; store.indexes.set(index.name, index); });
@@ -873,9 +899,11 @@
             if (name === index.name) return;
             if (store.indexes.has(name)) throw error("ConstraintError", `There is an index "${name}" already`);
             const old = index.name;
-            const rename = (from, to) => { store.indexes.delete(from); store.indexes.set(to, index); index.name = to; };
-            rename(old, name);
-            transaction.undo.push(() => rename(name, old));
+            rename(transaction.database.id, transaction.id, store.id, index.id, name);
+            const move = (from, to) => { store.indexes.delete(from); store.indexes.set(to, index); index.name = to; };
+            move(old, name);
+            // What has been created by the transaction keeps its last name.
+            if (index.creator !== transaction) transaction.undo.push(() => move(name, old));
         }
         get objectStore() { return this.#parts.objectStore; }
         get keyPath() {
@@ -917,7 +945,8 @@
             if (autoIncrement && (keyPath === "" || Array.isArray(keyPath))) {
                 throw error("InvalidAccessError", "Numbers can't be put at this path");
             }
-            const store = new Store(name, keyPath, autoIncrement);
+            const id = createStore(this.#state.database.id, upgrade.id, name, JSON.stringify(keyPath), autoIncrement);
+            const store = Object.assign(new Store(id, name, keyPath, autoIncrement), { creator: upgrade });
             stores.set(name, store);
             upgrade.undo.push(() => { store.isDeleted = true; stores.delete(store.name); });
             return storeObject(upgrade, store);
@@ -928,6 +957,7 @@
             const { stores } = this.#state.database;
             const store = stores.get(String(name));
             if (!store) throw error("NotFoundError", `There is no object store "${name}"`);
+            enqueueStep(upgrade, () => dropPart(upgrade.database.id, upgrade.id, store.id));
             stores.delete(store.name);
             store.isDeleted = true;
             upgrade.undo.push(() => { store.isDeleted = false; stores.set(store.name, store); });
@@ -946,10 +976,11 @@
             mode = String(mode);
             if (mode !== "readonly" && mode !== "readwrite") throw new TypeError(`Invalid mode: ${mode}`);
             const transaction = { db: this, database: state.database, scope, mode, durability: options?.durability };
+            const ids = [...new Set(scope)].map((name) => stores.get(name).id);
+            transaction.id = beginTransaction(state.database.id, state.id, mode === "readwrite" ? 1 : 0, ids);
             const object = new IDBTransaction(secret, transaction);
-            state.database.transactions.push(transaction);
+            afterJobs(() => deactivate(transaction));
             schedule(transaction);
-            // It can be used until the current script has ended, which is before this runs.
             return object;
         }
         close() { closeDatabase(this.#state); }
@@ -957,57 +988,51 @@
     const closeDatabase = (state) => {
         if (state.isClosed) return;
         state.isClosed = true;
-        state.database.connections.delete(state);
-        proceed(state.database);
+        connections.delete(state.id);
+        closeConnection(state.database.id, state.id);
+        hasChanged();
     };
 
-    // Requests to open or delete a database run one after the other.
-    const proceed = (database) => setTimeout(() => {
-        if (database.isBusy || database.waiting.length === 0) {
-            database.recheck?.();
-            return;
-        }
-        database.isBusy = true;
-        database.waiting.shift()();
-    });
-    const finishOpening = (database) => {
-        database.isBusy = false;
-        if (database.waiting.length === 0 && database.version === 0 && database.connections.size === 0) {
-            databases.delete(database.name);
-        }
-        proceed(database);
+    // Requests to open or delete a database run one after the other, also those of other documents.
+    // `then` gets the number of the database, its version, and a function to let the next one run.
+    const takeTurn = (request, name, then) => {
+        ensureConnected();
+        const [id, turn] = requestTurn(name);
+        const finish = () => {
+            finishTurn(id, turn);
+            hasChanged();
+        };
+        const start = () => {
+            try {
+                then(id, versionOf(id), finish);
+            } catch (reason) {
+                // All data has been removed.
+                finish();
+                fail(request, reason);
+            }
+        };
+        setTimeout(() => waitFor(() => isTurn(id, turn), start));
     };
     // Calls `then` once nobody uses the database any more.
-    const closeOthers = (database, request, newVersion, then) => {
-        const users = () => [...database.connections].filter((state) => !state.isClosed || hasTransactions(state));
-        const hasTransactions = (state) => database.transactions.some((it) => it.db === state.object);
-        const init = { oldVersion: database.version, newVersion };
-        for (const state of [...database.connections]) {
-            if (!state.isClosed) fire(state.object, new IDBVersionChangeEvent("versionchange", init));
-        }
-        const continueWhenFree = () => {
-            if (users().length > 0 || database.transactions.length > 0) return false;
-            database.recheck = null;
-            then();
-            return true;
-        };
-        if (continueWhenFree()) return;
-        if (users().some((state) => !state.isClosed)) fire(request, new IDBVersionChangeEvent("blocked", init));
-        database.recheck = continueWhenFree;
-        proceed(database);
+    const closeOthers = (request, id, oldVersion, newVersion, then) => {
+        announce(id, newVersion);
+        waitFor(() => usersOf(id) !== 1, () => {
+            if (usersOf(id) === 2) fire(request, new IDBVersionChangeEvent("blocked", { oldVersion, newVersion }));
+            waitFor(() => usersOf(id) === 0, then);
+        });
     };
-    const databaseFor = (name) => {
-        if (!databases.has(name)) {
-            databases.set(name, {
-                name, version: 0, stores: new Map(), transactions: [], connections: new Set(), waiting: [], isBusy: false,
-            });
-        }
-        return databases.get(name);
+    const connectTo = (request, id, name, version) => {
+        const database = { id, name, stores: readStores(id) };
+        const state = { id: openConnection(id), database, version, isClosed: false };
+        state.object = new IDBDatabase(secret, state);
+        connections.set(state.id, state);
+        return state;
     };
     const complete = (request, values, event) => {
         Object.assign(requestState(request), { readyState: "done", error: null, result: undefined }, values);
         fire(request, event);
     };
+    const fail = (request, error) => complete(request, { error }, new Event("error", { bubbles: true, cancelable: true }));
 
     class IDBFactory {
         constructor(key) { if (key !== secret) throw illegal(); }
@@ -1020,80 +1045,68 @@
                 version = Math.trunc(version);
             }
             const request = new IDBOpenDBRequest(secret);
-            const database = databaseFor(name);
-            database.waiting.push(() => {
-                const wanted = version ?? (database.version || 1);
-                if (wanted < database.version) {
-                    finishOpening(database);
-                    complete(request, { error: error("VersionError", `The version of the database is ${database.version}`) },
-                        new Event("error", { bubbles: true, cancelable: true }));
-                    return;
-                }
-                const state = { database, version: wanted, isClosed: false };
-                const object = new IDBDatabase(secret, state);
-                state.object = object;
-                if (wanted === database.version) {
-                    database.connections.add(state);
-                    finishOpening(database);
+            takeTurn(request, name, (id, current, finish) => {
+                const wanted = version ?? (current || 1);
+                if (wanted < current) {
+                    finish();
+                    fail(request, error("VersionError", `The version of the database is ${current}`));
+                } else if (wanted === current) {
+                    const { object } = connectTo(request, id, name, wanted);
+                    finish();
                     complete(request, { result: object }, new Event("success"));
-                    return;
+                } else {
+                    closeOthers(request, id, current, wanted, () => {
+                        upgrade(connectTo(request, id, name, wanted), request, current, wanted, finish);
+                    });
                 }
-                closeOthers(database, request, wanted, () => upgrade(database, state, request, wanted));
             });
-            proceed(database);
             return request;
         }
         deleteDatabase(name) {
             need(arguments, 1);
             name = String(name);
             const request = new IDBOpenDBRequest(secret);
-            const database = databaseFor(name);
-            database.waiting.push(() => closeOthers(database, request, null, () => {
-                const { version } = database;
-                database.version = 0;
-                database.stores = new Map();
-                finishOpening(database);
-                complete(request, {}, new IDBVersionChangeEvent("success", { oldVersion: version, newVersion: null }));
-            }));
-            proceed(database);
+            takeTurn(request, name, (id, version, finish) => {
+                const done = () => {
+                    deleteData(id);
+                    finish();
+                    complete(request, {}, new IDBVersionChangeEvent("success", { oldVersion: version, newVersion: null }));
+                };
+                if (version === 0) done();
+                else closeOthers(request, id, version, null, done);
+            });
             return request;
         }
         async databases() {
-            // Upgrades that are still running don't count.
-            return [...databases.values()]
-                .map((it) => ({ name: it.name, version: it.oldVersion ?? it.version })).filter(({ version }) => version > 0);
+            ensureConnected();
+            return listDatabases().map(([name, version]) => ({ name, version }));
         }
         cmp(first, second) {
             need(arguments, 2);
             return compare(toKey(first), toKey(second));
         }
     }
-    const upgrade = (database, state, request, version) => {
-        const oldVersion = database.version;
+    const upgrade = (state, request, oldVersion, version, finish) => {
+        const { database } = state;
         const transaction = { db: state.object, database, scope: [], mode: "versionchange" };
+        transaction.id = beginTransaction(database.id, state.id, 2, []);
         const object = new IDBTransaction(secret, transaction);
-        database.connections.add(state);
-        database.transactions.push(transaction);
         state.upgrade = transaction;
-        database.version = version;
-        database.oldVersion = oldVersion;
-        transaction.undo.push(() => { database.version = state.version = oldVersion; });
+        setVersion(database.id, transaction.id, version);
+        transaction.undo.push(() => { state.version = oldVersion; });
         const result = requestState(request);
         Object.assign(result, { readyState: "done", result: state.object, error: null, transaction: object });
         transaction.onFinish = (isComplete) => {
             state.upgrade = null;
             result.transaction = null;
-            database.oldVersion = undefined;
             if (isComplete && !state.isClosed) {
-                finishOpening(database);
+                finish();
                 complete(request, { result: state.object }, new Event("success"));
                 return;
             }
-            state.isClosed = true;
-            database.connections.delete(state);
-            finishOpening(database);
-            complete(request, { error: error("AbortError", "The upgrade was aborted") },
-                new Event("error", { bubbles: true, cancelable: true }));
+            closeDatabase(state);
+            finish();
+            fail(request, error("AbortError", "The upgrade was aborted"));
         };
         let failure;
         const event = new IDBVersionChangeEvent("upgradeneeded", { oldVersion, newVersion: version });
@@ -1101,7 +1114,8 @@
             failure = true;
             reportError(error);
         });
-        Promise.resolve().then(() => {}).then(() => {}).then(() => {
+        afterJobs(() => {
+            deactivate(transaction);
             if (failure) abortTransaction(transaction, error("AbortError", "A handler has thrown an exception"));
             else schedule(transaction);
         });
@@ -1112,9 +1126,9 @@
     finish(IDBVersionChangeEvent);
     finish(IDBTransaction, ["abort", "complete", "error"]);
     finish(IDBDatabase, ["abort", "close", "error", "versionchange"]);
-    for (const constructor of [IDBKeyRange, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBFactory]) finish(constructor);
+    for (const constructor of [IDBKeyRange, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBRecord, IDBFactory]) finish(constructor);
     return {
         IDBKeyRange, IDBRequest, IDBOpenDBRequest, IDBVersionChangeEvent, IDBTransaction, IDBDatabase,
-        IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBFactory, indexedDB: new IDBFactory(secret),
+        IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBRecord, IDBFactory, indexedDB: new IDBFactory(secret),
     };
 })

@@ -6,6 +6,8 @@
     const portIds = new WeakMap();
     // Ports that listen are kept, whether or not anything else refers to them.
     const listening = new Map();
+    __blitz_set_messages({ prepare, restore, listen: (port, dispatchEvent) => listening.set(port, { dispatchEvent }) });
+    delete globalThis.__blitz_set_messages;
     const handlers = new WeakMap();
     const cloneError = (message) => new DOMException(message, "DataCloneError");
 
@@ -21,16 +23,20 @@
         if (new Set(ports).size !== ports.length || ports.includes(sender)) {
             throw cloneError("A port can't be transferred like this");
         }
+        const buffers = [...transfer ?? []].filter((item) => item instanceof ArrayBuffer);
+        if (buffers.some((buffer) => buffer.detached)) throw cloneError("The buffer has been transferred already");
         const ids = ports.map((port) => portIds.get(port));
         if (ids.includes(null)) throw cloneError("The port has been transferred already");
-        return { data: prepare(value, ports, (item) => portIds.has(item)), ports, ids };
+        return { data: prepare(value, ports, (item) => portIds.has(item)), ports, ids, buffers };
     };
-    const send = (deliver, { data, ports, ids }) => {
+    const send = (deliver, { data, ports, ids, buffers }) => {
         try {
             deliver(data, ids);
         } catch (error) {
             throw error instanceof DOMException ? error : cloneError(error.message);
         }
+        // The others have a copy, and the sender can't use them any more.
+        for (const buffer of buffers) buffer.transfer(0);
         for (const port of ports) {
             listening.delete(portIds.get(port));
             portIds.set(port, null);

@@ -300,6 +300,7 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         ("__blitz_workers", crate::workers::FUNCTIONS),
         ("__blitz_storage", crate::dom::storage::FUNCTIONS),
         ("__blitz_blob", crate::dom::storage::BLOB_FUNCTIONS),
+        ("__blitz_databases", crate::dom::databases::FUNCTIONS),
         ("__blitz_svg", crate::dom::svg::FUNCTIONS),
         ("__blitz_selection", crate::dom::selection::FUNCTIONS),
     ] {

@@ -1,5 +1,7 @@
-//! Keeps the `localStorage` of pages on the disk.
+//! Keeps what pages have in `localStorage` and `indexedDB` on the disk.
 
+use std::fs::File;
+use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -24,6 +26,26 @@ impl StorageBackend for Files {
 
     fn clear(&self) {
         self.0.clear();
+    }
+
+    fn has_databases(&self) -> bool {
+        self.0.has_databases()
+    }
+
+    fn open_database(&self, key: &str, create: bool) -> Option<File> {
+        self.0.open_database(key, create)
+    }
+
+    fn replace_database(
+        &self,
+        key: &str,
+        write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+    ) -> Option<File> {
+        self.0.replace_database(key, write)
+    }
+
+    fn remove_database(&self, key: &str) {
+        self.0.remove_database(key);
     }
 }
 

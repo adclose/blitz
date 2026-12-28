@@ -33,6 +33,7 @@ mod blob;
 mod channels;
 mod clock;
 mod cookies;
+mod databases;
 mod document;
 mod dom;
 mod event_handler;

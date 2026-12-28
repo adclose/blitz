@@ -211,26 +211,40 @@ impl ScriptRuntime {
 
     /// Run pending promise jobs (microtasks), and notify mutation observers
     pub fn run_jobs(&mut self, description: &str) {
-        loop {
-            if let Err(mut error) = self.context.run_jobs() {
-                // All documents share the queue, so this can come from another one, and it can be
-                // any object.
-                if self.ctx.frame.is_with_other_origins() {
-                    let message = "Script error.";
-                    error = JsNativeError::error().with_message(message).into();
-                }
-                report_js_error(&self.ctx, &mut self.context, description, &error);
-            }
-            crate::dom::custom_elements::run_reactions(&mut self.context);
-            // Usually, a job has notified them.
-            if !crate::dom::mutation_observer::notify(&self.ctx, &mut self.context) {
-                return;
-            }
-        }
+        run_jobs(&self.ctx, &mut self.context, description);
     }
 
     /// Set the value exposed as `document.readyState`
     pub fn set_ready_state(&mut self, ready_state: ReadyState) {
         self.ctx.state.borrow_mut().ready_state = ready_state;
+    }
+}
+
+/// See [`ScriptRuntime::run_jobs`]. No script may be running.
+pub(crate) fn run_jobs(ctx: &DomCtx, context: &mut Context, description: &str) {
+    loop {
+        if let Err(mut error) = context.run_jobs() {
+            // All documents share the queue, so this can come from another one, and it can be
+            // any object.
+            if ctx.frame.is_with_other_origins() {
+                let message = "Script error.";
+                error = JsNativeError::error().with_message(message).into();
+            }
+            report_js_error(ctx, context, description, &error);
+        }
+        crate::dom::custom_elements::run_reactions(context);
+        // Usually, a job has notified them.
+        if crate::dom::mutation_observer::notify(ctx, context) {
+            continue;
+        }
+        let callbacks = std::mem::take(&mut ctx.state.borrow_mut().after_jobs);
+        if callbacks.is_empty() {
+            return;
+        }
+        for callback in callbacks {
+            if let Err(error) = callback.call(&boa_engine::JsValue::undefined(), &[], context) {
+                report_js_error(ctx, context, description, &error);
+            }
+        }
     }
 }

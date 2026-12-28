@@ -1,12 +1,15 @@
-//! What `localStorage` and `sessionStorage` keep
+//! What `localStorage` and `sessionStorage` keep, and where all data of pages is saved
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Waker;
 
 use boa_engine::JsString;
 
-use crate::channels::Channels;
+use crate::channels::{ChannelInbox, Channels};
+use crate::databases::{Client, Databases};
 
 /// How many UTF-16 code units the keys and values of an origin can have together, like in other
 /// browsers
@@ -90,6 +93,26 @@ pub trait StorageBackend: Send + Sync + 'static {
     fn save(&self, key: &str, data: Option<&[u8]>);
     /// Remove everything, also what hasn't been loaded.
     fn clear(&self);
+
+    /// Whether the functions below do something. Otherwise the databases of `indexedDB` are only
+    /// in memory.
+    fn has_databases(&self) -> bool {
+        false
+    }
+    /// The file with the databases of an origin, which can be read and written. If there is none,
+    /// `create` is whether to add one that is empty. Nobody else may use it at the same time.
+    fn open_database(&self, _key: &str, _create: bool) -> Option<File> {
+        None
+    }
+    /// Replace this file by one with what `write` writes, unless that fails.
+    fn replace_database(
+        &self,
+        _key: &str,
+        _write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+    ) -> Option<File> {
+        None
+    }
+    fn remove_database(&self, _key: &str) {}
 }
 
 /// The entries of an origin, in the order that they were added
@@ -228,9 +251,10 @@ struct Shared {
     inboxes: Mutex<HashMap<String, Vec<Weak<StorageInbox>>>>,
     /// The origins with changes that haven't been saved
     unsaved: Mutex<HashSet<String>>,
-    backend: Option<Box<dyn StorageBackend>>,
+    backend: Option<Arc<dyn StorageBackend>>,
     /// Channels connect the same documents as `localStorage`.
     channels: Channels,
+    databases: Databases,
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
@@ -251,7 +275,7 @@ impl Storage {
     /// [`save`](Self::save) to save changes.
     pub fn with_backend(backend: impl StorageBackend) -> Self {
         Self(Arc::new(Shared {
-            backend: Some(Box::new(backend)),
+            backend: Some(Arc::new(backend)),
             ..Default::default()
         }))
     }
@@ -286,9 +310,16 @@ impl Storage {
             *lock(area) = Entries::default();
         }
         lock(&self.0.unsaved).clear();
+        self.0.databases.clear();
         if let Some(backend) = &self.0.backend {
             backend.clear();
         }
+    }
+
+    /// Use the databases of an origin, and hear of changes at `port`.
+    pub(crate) fn connect(&self, key: &str, inbox: Arc<ChannelInbox>, port: u64) -> Client {
+        let backend = self.0.backend.as_ref();
+        self.0.databases.connect(key, backend, inbox, port)
     }
 
     pub(crate) fn channels(&self) -> &Channels {

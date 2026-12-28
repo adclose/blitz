@@ -15,28 +15,32 @@ pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 impl ScriptRuntime {
     /// Run all timers that are currently due. Returns `true` if any JavaScript was run.
     pub fn run_due_timers(&mut self) -> bool {
-        let due = {
-            let mut state = self.ctx.state.borrow_mut();
+        let (due, now) = {
+            let state = self.ctx.state.borrow();
             let now = state.clock.now();
-            state.timers.take_due(now)
+            (state.timers.due(now), now)
         };
         if due.is_empty() {
             return false;
         }
-        let now = JsValue::from(self.ctx.state.borrow().script_time());
-        for mut timer in due {
-            if timer.is_animation_frame {
-                timer.args.push(now.clone());
-            }
-            if let Err(error) =
-                timer
-                    .callback
-                    .call(&JsValue::undefined(), &timer.args, &mut self.context)
-            {
+        let time = JsValue::from(self.ctx.state.borrow().script_time());
+        for id in due {
+            let timer = self.ctx.state.borrow_mut().timers.start(id);
+            let Some(timer) = timer else {
+                continue;
+            };
+            let args = match timer.is_animation_frame {
+                true => std::slice::from_ref(&time),
+                false => &timer.args,
+            };
+            let this = JsValue::undefined();
+            if let Err(error) = timer.callback.call(&this, args, &mut self.context) {
                 report_js_error(&self.ctx, &mut self.context, "timer callback", &error);
             }
+            self.ctx.state.borrow_mut().timers.finish(timer, now);
+            // What promises do comes before the next timer.
+            self.run_jobs("timer microtasks");
         }
-        self.run_jobs("timer microtasks");
         true
     }
 }

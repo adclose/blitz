@@ -18,7 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt::Write;
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use style::computed_values::flex_direction::T as FlexDirection;
 use style::computed_values::isolation::T as Isolation;
 use style::computed_values::overflow_x::T as Overflow;
@@ -104,6 +104,8 @@ pub struct Node {
     pub parent: Option<NodeId>,
     // What are our children?
     pub children: ThinVec<NodeId>,
+    /// Where this node was in the children of its parent the last time that somebody has looked
+    index_hint: AtomicU32,
     /// Our parent in the layout hierachy: a separate list that includes anonymous collections of inline elements
     pub layout_parent: Cell<Option<NodeId>>,
     /// A separate child list that includes anonymous collections of inline elements
@@ -490,6 +492,7 @@ impl Node {
             oof_containing_block: Cell::new(None),
             layout_children: RefCell::new(None),
             hoisted_children: RefCell::new(ThinVec::new()),
+            index_hint: AtomicU32::new(0),
             escaped_from: Cell::new(None),
             paints_escaped: Cell::new(false),
             anonymous_blocks: ThinVec::new(),
@@ -1259,38 +1262,58 @@ impl Node {
         }
     }
 
-    // Get the index of the current node in the parents child list
+    /// The position of a node in the children of this one
     pub fn index_of_child(&self, child_id: NodeId) -> Option<usize> {
-        self.children.iter().position(|id| *id == child_id)
-    }
-
-    // Get the index of the current node in the parents child list
-    pub fn child_index(&self) -> Option<usize> {
-        self.tree()[self.parent?]
-            .children
-            .iter()
-            .position(|id| *id == self.id)
-    }
-
-    // Get the nth node in the parents child list
-    pub fn forward(&self, n: usize) -> Option<&Node> {
-        let child_idx = self.child_index().unwrap_or(0);
-        self.tree()[self.parent?]
-            .children
-            .get(child_idx + n)
-            .map(|id| self.with(*id))
-    }
-
-    pub fn backward(&self, n: usize) -> Option<&Node> {
-        let child_idx = self.child_index().unwrap_or(0);
-        if child_idx < n {
-            return None;
+        let Some(child) = self.tree().get(child_id) else {
+            return self.children.iter().position(|id| *id == child_id);
+        };
+        let len = self.children.len();
+        let hint = child.index_hint.load(Ordering::Relaxed) as usize;
+        if self.children.get(hint) == Some(&child_id) {
+            return Some(hint);
         }
+        let is_at = |index: &usize| self.children[*index] == child_id;
+        // If it has moved, it usually isn't far away.
+        let hint = hint.min(len);
+        let after = (hint..len).map(Some).chain(std::iter::repeat(None));
+        let before = (0..hint).rev().map(Some).chain(std::iter::repeat(None));
+        let mut candidates = after
+            .zip(before)
+            .take_while(|(after, before)| after.is_some() || before.is_some())
+            .flat_map(|(after, before)| [after, before])
+            .flatten();
+        let index = candidates.find(is_at)?;
+        child.set_index_hint(index);
+        Some(index)
+    }
 
-        self.tree()[self.parent?]
-            .children
-            .get(child_idx - n)
-            .map(|id| self.with(*id))
+    /// Where it probably is in the children of its parent
+    fn set_index_hint(&self, index: usize) {
+        let index = u32::try_from(index).unwrap_or(0);
+        self.index_hint.store(index, Ordering::Relaxed);
+    }
+
+    /// The position of this node in the children of its parent
+    pub fn child_index(&self) -> Option<usize> {
+        self.tree()[self.parent?].index_of_child(self.id)
+    }
+
+    fn sibling_at(&self, index: usize) -> Option<&Node> {
+        let id = self.tree()[self.parent?].children.get(index)?;
+        let sibling = self.with(*id);
+        // Lists are often walked from one end to the other.
+        sibling.set_index_hint(index);
+        Some(sibling)
+    }
+
+    /// The nth sibling after this node
+    pub fn forward(&self, n: usize) -> Option<&Node> {
+        self.sibling_at(self.child_index().unwrap_or(0) + n)
+    }
+
+    /// The nth sibling before this node
+    pub fn backward(&self, n: usize) -> Option<&Node> {
+        self.sibling_at(self.child_index().unwrap_or(0).checked_sub(n)?)
     }
 
     pub fn is_element(&self) -> bool {

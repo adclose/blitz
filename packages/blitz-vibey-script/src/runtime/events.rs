@@ -275,6 +275,7 @@ impl ScriptRuntime {
             EventPath::only(chain)
         };
         let with_window = path.reaches_window;
+        ctx.state.borrow_mut().is_native_dispatch = true;
         let any_called = dispatch(&ctx, context, &path, with_window, &event_obj, name, bubbles);
 
         // Feed `preventDefault` / `stopPropagation` back into Blitz
@@ -333,6 +334,7 @@ impl ScriptRuntime {
         let global: JsValue = context.global_object().into();
         let event_obj = create_event(&ctx, name, false, false, &global, context);
         let path = EventPath::only(&[]);
+        ctx.state.borrow_mut().is_native_dispatch = true;
         let any_called = dispatch(&ctx, context, &path, true, &event_obj, name, false);
         if any_called {
             self.run_jobs("event microtasks");
@@ -500,8 +502,10 @@ pub(crate) fn dispatch(
         .get(js_string!("event"), context)
         .unwrap_or(JsValue::undefined());
     crate::dom::define_value(&window, "event", event.clone().into(), context);
+    let runs_jobs = std::mem::take(&mut ctx.state.borrow_mut().is_native_dispatch);
     set_flag(event, |event| {
         event.dispatching.set(true);
+        event.runs_jobs.set(runs_jobs);
         let nodes = path.nodes.iter().map(|node| node.id).collect();
         *event.path.borrow_mut() = (nodes, with_window);
     });
@@ -673,10 +677,14 @@ fn call_listeners(
         }
         Err(error) => report_js_error(ctx, context, "event listener", &error),
     };
+    let runs_jobs = has_flag(event, |event| event.runs_jobs.get());
     let mut any_called = false;
     if let Some(handler) = first_handler {
         any_called = true;
         call_handler(handler, context);
+        if runs_jobs {
+            super::run_jobs(ctx, context, "event microtasks");
+        }
         if has_flag(event, |event| event.stopped_immediate.get()) {
             return true;
         }
@@ -712,10 +720,16 @@ fn call_listeners(
         if has_flag(event, |event| event.stopped_immediate.get()) {
             return true;
         }
+        if runs_jobs {
+            super::run_jobs(ctx, context, "event microtasks");
+        }
     }
     if let Some(handler) = handler {
         any_called = true;
         call_handler(handler, context);
+        if runs_jobs {
+            super::run_jobs(ctx, context, "event microtasks");
+        }
     }
     any_called
 }

@@ -23,7 +23,7 @@ pub(crate) fn create_dir(path: &Path) -> io::Result<()> {
 /// Create a file. It must not exist yet, so that nobody else can have it open already.
 pub(crate) fn create_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
+    options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

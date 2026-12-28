@@ -785,6 +785,9 @@ impl DocumentMutator<'_> {
     /// Remove the node from it's parent but don't drop it
     pub fn remove_node(&mut self, node_id: NodeId) {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
+        if node_is_in_document {
+            self.doc.invalidate_relative_selectors_for_removal(node_id);
+        }
         // Process the subtree *before* severing the parent link so that
         // interaction state referencing removed nodes can retarget to the
         // nearest surviving ancestor.
@@ -857,8 +860,13 @@ impl DocumentMutator<'_> {
     }
 
     pub fn remove_and_drop_all_children(&mut self, node_id: NodeId) {
+        let parent_is_in_doc = self.doc.nodes[node_id].flags.is_in_document();
+        if parent_is_in_doc && self.doc.uses_relative_selectors() {
+            for child_id in self.doc.nodes[node_id].children.clone() {
+                self.doc.invalidate_relative_selectors_for_removal(child_id);
+            }
+        }
         let parent = &mut self.doc.nodes[node_id];
-        let parent_is_in_doc = parent.flags.is_in_document();
         let children = mem::take(&mut parent.children);
         self.mutations_occurred |= parent_is_in_doc && !children.is_empty();
 
@@ -954,11 +962,7 @@ impl DocumentMutator<'_> {
         }
         let flags = parent.selector_flags().get();
         let mut hint = RestyleHint::empty();
-        if flags.intersects(
-            ElementSelectorFlags::HAS_EMPTY_SELECTOR
-                | ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
-                | ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT,
-        ) {
+        if flags.intersects(ElementSelectorFlags::HAS_EMPTY_SELECTOR) {
             hint |= RestyleHint::RESTYLE_SELF;
         }
         // A change with no earlier element sibling restyles all children with one hint rather
@@ -1083,8 +1087,11 @@ impl DocumentMutator<'_> {
                 focus_within_old_chain = Some(self.doc.maybe_node_element_ancestors(child.parent));
             }
 
-            let child = &mut self.doc.nodes[child_id];
             let child_was_in_doc = child.flags.is_in_document();
+            if child_was_in_doc && child.parent.is_some() {
+                self.doc.invalidate_relative_selectors_for_removal(child_id);
+            }
+            let child = &mut self.doc.nodes[child_id];
             self.mutations_occurred |= child_was_in_doc;
             let Some(old_parent_id) = child.parent.take() else {
                 continue;
@@ -1169,6 +1176,7 @@ impl DocumentMutator<'_> {
         }
 
         if new_parent_is_in_document {
+            self.doc.note_insertion(child_ids);
             for child_id in child_ids {
                 self.doc.custom_elements_connected(*child_id);
             }

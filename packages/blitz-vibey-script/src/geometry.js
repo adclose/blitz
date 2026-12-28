@@ -1187,6 +1187,11 @@
     };
     const blobs = __blitz_blobs;
     delete globalThis.__blitz_blobs;
+    // Prototypes can have setters.
+    const define = (object, key, value) => {
+        if (!(key in object)) object[key] = value;
+        else Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+    };
     const replaceGeometry = (value, memo, isPort) => {
         if (value === null || (typeof value !== "object" && typeof value !== "function")) {
             return value;
@@ -1212,13 +1217,13 @@
         if (Array.isArray(value)) {
             const out = new Array(value.length);
             memo.set(value, out);
-            for (const key of Object.keys(value)) out[key] = replaceGeometry(value[key], memo, isPort);
+            for (const key of Object.keys(value)) define(out, key, replaceGeometry(value[key], memo, isPort));
             return out;
         }
         if (isPlainObject(value)) {
             const out = {};
             memo.set(value, out);
-            for (const key of Object.keys(value)) out[key] = replaceGeometry(value[key], memo, isPort);
+            for (const key of Object.keys(value)) define(out, key, replaceGeometry(value[key], memo, isPort));
             return out;
         }
         return value;

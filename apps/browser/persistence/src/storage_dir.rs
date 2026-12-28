@@ -1,4 +1,4 @@
-//! The files with what pages keep in `localStorage`, one for each origin.
+//! The files with what pages keep in `localStorage` and `indexedDB`, one of each for each origin.
 
 use std::fs::File;
 use std::io::{self, Read};
@@ -81,6 +81,58 @@ impl StorageDir {
         }
     }
 
+    /// Whether databases can be saved
+    pub fn has_databases(&self) -> bool {
+        self.path.is_some() && self.lock.is_some()
+    }
+
+    fn database_path(&self, key: &str) -> Option<PathBuf> {
+        let path = self.path.as_ref().filter(|_| self.lock.is_some())?;
+        Some(path.join(file_name(key)).with_extension("db"))
+    }
+
+    /// The file with the databases of `key`. If there is none, `create` is whether to add one.
+    pub fn open_database(&self, key: &str, create: bool) -> Option<File> {
+        let path = self.database_path(key)?;
+        match File::options().read(true).write(true).open(&path) {
+            Ok(file) => Some(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let file = create.then(|| private::create_file(&path))?;
+                log_failure(file)
+            }
+            Err(error) => log_failure(Err(error)),
+        }
+    }
+
+    /// Replace this file by one with what `write` writes, unless that fails.
+    pub fn replace_database(
+        &self,
+        key: &str,
+        write: &mut dyn FnMut(&mut File) -> io::Result<()>,
+    ) -> Option<File> {
+        let path = self.database_path(key)?;
+        let temporary = path.with_extension("tmpdb");
+        let mut replace = || {
+            remove_file(&temporary)?;
+            let mut file = private::create_file(&temporary)?;
+            write(&mut file)?;
+            file.sync_all()?;
+            std::fs::rename(&temporary, &path)?;
+            Ok(file)
+        };
+        let result = replace();
+        if result.is_err() {
+            let _ = remove_file(&temporary);
+        }
+        log_failure(result)
+    }
+
+    pub fn remove_database(&self, key: &str) {
+        if let Some(path) = self.database_path(key) {
+            log_failure(remove_file(&path));
+        }
+    }
+
     /// Remove all files.
     pub fn clear(&self) {
         let Some(path) = self.path.as_ref().filter(|_| self.lock.is_some()) else {
@@ -98,6 +150,19 @@ impl StorageDir {
     }
 }
 
+fn remove_file(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn log_failure<T>(result: io::Result<T>) -> Option<T> {
+    result
+        .inspect_err(|error| tracing::warn!("can't save the databases of a page: {error}"))
+        .ok()
+}
+
 /// A name that all systems allow, however long the key is
 fn file_name(key: &str) -> String {
     use sha2::Digest;
@@ -110,6 +175,13 @@ fn file_name(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    fn content(file: Option<File>) -> Vec<u8> {
+        let mut content = Vec::new();
+        file.unwrap().read_to_end(&mut content).unwrap();
+        content
+    }
 
     #[test]
     fn data_is_kept_by_key() {
@@ -135,6 +207,22 @@ mod tests {
         std::fs::write(path, b"https://d.example\nx").unwrap();
         assert_eq!(storage.read("https://c.example"), None);
         storage.clear();
+        assert!(!storage.has_data());
+
+        // Databases
+        let write = |mut file: File, data: &[u8]| file.write_all(data).unwrap();
+        assert!(!other.has_databases() && other.open_database("a", true).is_none());
+        assert!(storage.open_database("a", false).is_none());
+        write(storage.open_database("a", true).unwrap(), b"one");
+        assert_eq!(content(storage.open_database("a", true)), b"one");
+        let failed = storage.replace_database("a", &mut |_| Err(io::ErrorKind::Other.into()));
+        assert!(failed.is_none());
+        assert_eq!(content(storage.open_database("a", false)), b"one");
+        let new = storage.replace_database("a", &mut |file| file.write_all(b"two"));
+        // It can be read and written further.
+        write(new.unwrap(), b"!");
+        assert_eq!(content(storage.open_database("a", false)), b"two!");
+        storage.remove_database("a");
         assert!(!storage.has_data());
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -15,6 +15,7 @@ use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string}
 
 use crate::channels::ChannelInbox;
 use crate::clock::ScriptClock;
+use crate::databases::Client;
 use crate::dom::frames::Message;
 use crate::fetch::ScriptFetcher;
 use crate::frames::Frame;
@@ -216,6 +217,8 @@ pub(crate) struct RuntimeState {
     pub module_loader: Option<Rc<BlitzModuleLoader>>,
     /// What the document stores, first for `sessionStorage`, once it has been used
     pub storage_areas: [Option<StorageArea>; 2],
+    /// What the document does with `indexedDB`
+    pub databases: Option<Rc<Client>>,
     /// The changes that other documents have made to it
     pub storage_inbox: Arc<StorageInbox>,
     /// What other documents have sent to its `BroadcastChannel`s
@@ -236,6 +239,11 @@ pub(crate) struct RuntimeState {
     pub history_inbox: Option<Arc<crate::history::HistoryInbox>>,
     pub history_callback: Option<JsObject>,
     pub is_subscribed_to_storage: bool,
+    /// Functions to call once no promise jobs are left
+    pub after_jobs: Vec<JsObject>,
+    /// Whether the next event is dispatched without a script being involved. Then jobs run after
+    /// each listener.
+    pub is_native_dispatch: bool,
     /// Passes on such changes
     pub storage_callback: Option<JsObject>,
     /// What other documents and message ports have sent

@@ -10,6 +10,7 @@ pub(crate) mod animation;
 pub(crate) mod canvas;
 pub(crate) mod collections;
 pub(crate) mod custom_elements;
+pub(crate) mod databases;
 pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod encoding;
