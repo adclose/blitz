@@ -113,6 +113,10 @@ impl ScriptFetcher for WptScriptFetcher {
         std::fs::read_to_string(self.wpt_dir.join(relative_path)).map_err(FetchError::Io)
     }
 
+    fn for_worker(&self) -> Option<Box<dyn ScriptFetcher + Send>> {
+        Some(Box::new(Self::new(self.wpt_dir.clone())))
+    }
+
     fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
         let path = self.wpt_dir.join(url.path().trim_start_matches('/'));
         std::fs::read(path).map_err(FetchError::Io)

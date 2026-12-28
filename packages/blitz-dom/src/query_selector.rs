@@ -43,6 +43,8 @@ impl BaseDocument {
         if !node_ids.contains(&node_id) {
             node_ids.push(node_id);
         }
+        #[cfg(feature = "svg")]
+        self.redraw_svg_references(id);
     }
 
     /// Remove a node from the id-to-node map
@@ -53,6 +55,8 @@ impl BaseDocument {
                 self.nodes_to_id.remove(id);
             }
         }
+        #[cfg(feature = "svg")]
+        self.redraw_svg_references(id);
     }
 
     /// Find the first node that matches the selector specified as a string

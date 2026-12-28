@@ -435,6 +435,40 @@ fn add_pointer_fields(event: &JsObject, data: &BlitzPointerEvent, context: &mut 
     add_modifiers(event, data.mods, context);
 }
 
+/// How far the pointer has moved, and properties that only older pages use
+fn add_legacy_pointer_fields(
+    event: &JsObject,
+    data: &BlitzPointerEvent,
+    is_move: bool,
+    context: &mut Context,
+) {
+    let position = (data.screen_x(), data.screen_y());
+    let mut movement = (0.0, 0.0);
+    if let Some(ctx) = super::current_ctx(context) {
+        let mut state = ctx.state.borrow_mut();
+        // A move causes several events, all of which have the same movement.
+        let (before, last) = state.pointer_positions.unwrap_or((position, position));
+        let before = if position == last { before } else { last };
+        state.pointer_positions = Some((before, position));
+        if is_move {
+            movement = (position.0 - before.0, position.1 - before.1);
+        }
+    }
+    let which = match is_move && data.buttons.is_empty() {
+        true => 0,
+        false => data.button as u8 + 1,
+    };
+    for (name, value) in [
+        ("movementX", f64::from(movement.0)),
+        ("movementY", f64::from(movement.1)),
+        ("layerX", f64::from(data.element_x())),
+        ("layerY", f64::from(data.element_y())),
+        ("which", f64::from(which)),
+    ] {
+        define_value(event, name, JsValue::from(value), context);
+    }
+}
+
 fn add_key_fields(
     event: &JsObject,
     data: &BlitzKeyEvent,
@@ -537,6 +571,11 @@ pub(crate) fn create_event_for_dom_event(
         | DomEventData::ContextMenu(pointer)
         | DomEventData::DoubleClick(pointer) => {
             add_pointer_fields(&event, pointer, context);
+            let is_move = matches!(
+                dom_event.data,
+                DomEventData::PointerMove(_) | DomEventData::MouseMove(_)
+            );
+            add_legacy_pointer_fields(&event, pointer, is_move, context);
         }
 
         DomEventData::KeyPress(key) => {

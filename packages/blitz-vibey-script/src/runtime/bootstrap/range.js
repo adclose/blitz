@@ -245,6 +245,9 @@
             }
         }
         documentProto.createRange = () => new Range();
+        documentProto.createExpression = (expression, resolver) => xpath().createExpression(expression, resolver);
+        documentProto.createNSResolver = (node) => node;
+        documentProto.evaluate = (...args) => xpath().evaluate(...args);
 
         // https://dom.spec.whatwg.org/#interface-treewalker
         const NodeFilter = {

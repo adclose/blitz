@@ -1,5 +1,6 @@
 //! SVG image data and CSS intrinsic sizing for SVG.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use usvg::roxmltree;
@@ -82,6 +83,8 @@ pub struct SvgImageData {
     pub intrinsic_dimensions: SvgIntrinsicDimensions,
     /// Where the image is from in the end, if it has been loaded
     pub source: Option<Arc<str>>,
+    /// The boxes of the texts, by the `id` of their elements
+    pub(super) text_boxes: Arc<HashMap<String, kurbo::Rect>>,
 }
 
 impl SvgImageData {
@@ -113,7 +116,10 @@ impl SvgImageData {
         let doc = roxmltree::Document::parse_with_options(text, xml_options)
             .map_err(usvg::Error::ParsingFailed)?;
         let tree = usvg::Tree::from_xmltree(&doc, options, resolvers)?;
+        let mut text_boxes = HashMap::new();
+        collect_text_boxes(tree.root(), &mut text_boxes);
         Ok(Self {
+            text_boxes: Arc::new(text_boxes),
             tree: Arc::new(tree),
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
             source: None,
@@ -237,8 +243,27 @@ impl SvgImageData {
     }
 }
 
+fn collect_text_boxes(group: &usvg::Group, boxes: &mut HashMap<String, kurbo::Rect>) {
+    for node in group.children() {
+        match node {
+            usvg::Node::Group(group) => collect_text_boxes(group, boxes),
+            usvg::Node::Text(text) if !text.id().is_empty() => {
+                let it = text.bounding_box();
+                let it = kurbo::Rect::new(
+                    it.left().into(),
+                    it.top().into(),
+                    it.right().into(),
+                    it.bottom().into(),
+                );
+                boxes.insert(text.id().to_owned(), it);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Map a `viewBox` onto a viewport of the given size per `preserveAspectRatio`.
-fn view_box_transform(
+pub(super) fn view_box_transform(
     view_box: usvg::NonZeroRect,
     aspect: svgtypes::AspectRatio,
     width: f32,

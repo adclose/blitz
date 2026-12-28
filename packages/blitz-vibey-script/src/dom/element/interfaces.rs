@@ -85,6 +85,58 @@ const HTML_INTERFACES: &[(&str, &str)] = &[
     ("HTMLVideoElement", "video"),
 ];
 
+/// The interfaces that inherit from `SVGElement`: name, parent and the names of their elements.
+/// Interfaces that others inherit from come first.
+const SVG_INTERFACES: &[(&str, &str, &str)] = &[
+    ("SVGGraphicsElement", "SVGElement", ""),
+    ("SVGGeometryElement", "SVGGraphicsElement", ""),
+    ("SVGTextContentElement", "SVGGraphicsElement", ""),
+    ("SVGTextPositioningElement", "SVGTextContentElement", ""),
+    ("SVGGradientElement", "SVGElement", ""),
+    ("SVGAElement", "SVGGraphicsElement", "a"),
+    ("SVGCircleElement", "SVGGeometryElement", "circle"),
+    ("SVGClipPathElement", "SVGElement", "clipPath"),
+    ("SVGDefsElement", "SVGGraphicsElement", "defs"),
+    ("SVGDescElement", "SVGElement", "desc"),
+    ("SVGEllipseElement", "SVGGeometryElement", "ellipse"),
+    ("SVGFilterElement", "SVGElement", "filter"),
+    (
+        "SVGForeignObjectElement",
+        "SVGGraphicsElement",
+        "foreignObject",
+    ),
+    ("SVGGElement", "SVGGraphicsElement", "g"),
+    ("SVGImageElement", "SVGGraphicsElement", "image"),
+    ("SVGLineElement", "SVGGeometryElement", "line"),
+    (
+        "SVGLinearGradientElement",
+        "SVGGradientElement",
+        "linearGradient",
+    ),
+    ("SVGMarkerElement", "SVGElement", "marker"),
+    ("SVGMaskElement", "SVGElement", "mask"),
+    ("SVGPathElement", "SVGGeometryElement", "path"),
+    ("SVGPatternElement", "SVGElement", "pattern"),
+    ("SVGPolygonElement", "SVGGeometryElement", "polygon"),
+    ("SVGPolylineElement", "SVGGeometryElement", "polyline"),
+    (
+        "SVGRadialGradientElement",
+        "SVGGradientElement",
+        "radialGradient",
+    ),
+    ("SVGRectElement", "SVGGeometryElement", "rect"),
+    ("SVGSVGElement", "SVGGraphicsElement", "svg"),
+    ("SVGStopElement", "SVGElement", "stop"),
+    ("SVGStyleElement", "SVGElement", "style"),
+    ("SVGSwitchElement", "SVGGraphicsElement", "switch"),
+    ("SVGSymbolElement", "SVGGraphicsElement", "symbol"),
+    ("SVGTSpanElement", "SVGTextPositioningElement", "tspan"),
+    ("SVGTextElement", "SVGTextPositioningElement", "text"),
+    ("SVGTextPathElement", "SVGTextContentElement", "textPath"),
+    ("SVGTitleElement", "SVGElement", "title"),
+    ("SVGUseElement", "SVGGraphicsElement", "use"),
+];
+
 /// The elements whose interface is `HTMLElement` itself
 const PLAIN_HTML_ELEMENTS: &str = "abbr acronym address article aside b basefont bdi bdo big center \
     cite code dd dfn dt em figcaption figure footer header hgroup i kbd main mark nav nobr noembed \
@@ -98,9 +150,9 @@ pub(crate) struct Interfaces {
     html: JsObject,
     unknown: JsObject,
     svg: JsObject,
-    svg_style: JsObject,
     math_ml: JsObject,
     by_html_name: HashMap<LocalName, JsObject>,
+    by_svg_name: HashMap<LocalName, JsObject>,
 }
 
 impl Interfaces {
@@ -110,8 +162,7 @@ impl Interfaces {
         if name.ns == markup5ever::ns!(html) {
             Some(self.for_html_name(&name.local))
         } else if name.ns == markup5ever::ns!(svg) {
-            let is_style = name.local == blitz_dom::local_name!("style");
-            Some(if is_style { &self.svg_style } else { &self.svg })
+            Some(self.by_svg_name.get(&name.local).unwrap_or(&self.svg))
         } else if name.ns == markup5ever::ns!(mathml) {
             Some(&self.math_ml)
         } else {
@@ -146,16 +197,23 @@ pub(crate) fn init_interfaces(node: &JsObject, context: &mut Context) -> (JsObje
     for proto in [&html, &svg, &math_ml] {
         init_html_or_svg_proto(proto, context);
     }
-    let svg_style = inherit(&svg, context);
 
     let mut all = vec![
         ("Element", element.clone(), "Node"),
         ("HTMLElement", html.clone(), "Element"),
         ("SVGElement", svg.clone(), "Element"),
         ("MathMLElement", math_ml.clone(), "Element"),
-        ("SVGStyleElement", svg_style.clone(), "SVGElement"),
     ];
-    let mut by_name = HashMap::from([("SVGStyleElement", svg_style.clone())]);
+    let mut by_name = HashMap::new();
+    let mut by_svg_name = HashMap::new();
+    for &(name, parent, tag) in SVG_INTERFACES {
+        let proto = inherit(by_name.get(parent).unwrap_or(&svg), context);
+        if !tag.is_empty() {
+            by_svg_name.insert(LocalName::from(tag), proto.clone());
+        }
+        all.push((name, proto.clone(), parent));
+        by_name.insert(name, proto);
+    }
     let mut by_html_name: HashMap<_, _> = PLAIN_HTML_ELEMENTS
         .split_ascii_whitespace()
         .map(|tag| (LocalName::from(tag), html.clone()))
@@ -181,9 +239,9 @@ pub(crate) fn init_interfaces(node: &JsObject, context: &mut Context) -> (JsObje
         html,
         unknown: by_name["HTMLUnknownElement"].clone(),
         svg,
-        svg_style,
         math_ml,
         by_html_name,
+        by_svg_name,
     };
     (element, interfaces)
 }

@@ -292,12 +292,17 @@ impl ScriptDocument {
             let (description, result) = match self.runtime.ctx.resolve_url(src) {
                 None => (src.clone(), Err("the URL is invalid".to_string())),
                 Some(url) => {
-                    let result = if document_may_load(self.frame.base_url.as_ref(), &url) {
-                        self.page.fetcher.borrow().fetch(&url)
+                    // Embedders load the scripts of a page ahead, but nobody does for a worker.
+                    let is_own = url.scheme() == "blob" || self.runtime.ctx.is_in_worker();
+                    let result = if is_own {
+                        self.runtime.ctx.sources().load(&url)
+                    } else if document_may_load(self.frame.base_url.as_ref(), &url) {
+                        let result = self.page.fetcher.borrow().fetch(&url);
+                        result.map_err(|error| error.to_string())
                     } else {
-                        Err(FetchError::Forbidden(url.clone()))
+                        Err(FetchError::Forbidden(url.clone()).to_string())
                     };
-                    (url.to_string(), result.map_err(|error| error.to_string()))
+                    (url.to_string(), result)
                 }
             };
             let event = match result {

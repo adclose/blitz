@@ -25,6 +25,9 @@
         }
     };
 
+    // Set by `events.js`
+    let dispatchAlong;
+
     const streams = loadLazily(0);
     defineLazily([
         "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamBYOBReader",
@@ -37,7 +40,7 @@
     const socketFunctions = __blitz_sockets;
     delete globalThis.__blitz_sockets;
     defineLazily(["WebSocket", "EventSource"],
-        loadLazily(1, () => ({ blobBytes, internalFetch, natives: socketFunctions })));
+        loadLazily(1, () => ({ document, blobBytes, internalFetch, natives: socketFunctions })));
 
     const canvasFunctions = __blitz_canvas;
     delete globalThis.__blitz_canvas;
@@ -47,3 +50,28 @@
         "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap",
         "OffscreenCanvas", "createImageBitmap",
     ], canvas);
+
+    defineLazily([
+        "indexedDB", "IDBKeyRange", "IDBRequest", "IDBOpenDBRequest", "IDBVersionChangeEvent", "IDBTransaction",
+        "IDBDatabase", "IDBObjectStore", "IDBIndex", "IDBCursor", "IDBCursorWithValue", "IDBFactory",
+    ], loadLazily(3, () => ({ dispatchAlong })));
+
+    // The engine has `Intl`, and the script adds what is missing.
+    const engineIntl = globalThis.Intl;
+    defineLazily(["Intl"], loadLazily(4, () => ({ native: engineIntl })));
+    for (const { prototype } of [Number, BigInt]) {
+        const { toLocaleString: plain, valueOf } = prototype;
+        Object.defineProperty(prototype, "toLocaleString", {
+            writable: true, configurable: true,
+            value: {
+                toLocaleString(locales, options) {
+                    const value = valueOf.call(this);
+                    if (options?.style === undefined) return plain.call(value, locales, options);
+                    return new Intl.NumberFormat(locales, options).format(value);
+                },
+            }.toLocaleString,
+        });
+    }
+
+    const xpath = loadLazily(6);
+    defineLazily(["XPathResult", "XPathExpression", "XPathEvaluator"], xpath);

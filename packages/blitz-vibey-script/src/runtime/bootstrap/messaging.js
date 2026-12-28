@@ -151,7 +151,108 @@
     });
     define(globalThis, { BroadcastChannel });
 
-    setMessageCallback((port, data, origin, source, ids) => {
+    // https://html.spec.whatwg.org/#workers
+    const [
+        createWorker, postToWorker, terminateWorker, setEnterCallback, postToParent, closeWorker, importScript,
+    ] = __blitz_workers;
+    delete globalThis.__blitz_workers;
+    const defineEventHandlers = (prototype, events) => {
+        for (const event of events) {
+            const values = new WeakMap();
+            Object.defineProperty(prototype, `on${event}`, {
+                configurable: true,
+                enumerable: true,
+                get() { return values.get(this) ?? null; },
+                set(handler) {
+                    values.set(this, typeof handler === "function" || isOptions(handler) ? handler : null);
+                },
+            });
+        }
+    };
+    const transferOf = (options) => Symbol.iterator in Object(options) ? options : options?.transfer;
+    const serializeForWorker = (message, options) => {
+        const transfer = transferOf(options);
+        const content = serialize(message, transfer);
+        // Ports only connect documents of the same thread.
+        if (content.ports.length > 0) throw cloneError("Ports can't be sent to workers");
+        return content;
+    };
+    class Worker extends EventTarget {
+        #port;
+        constructor(url, options) {
+            if (arguments.length === 0) throw new TypeError("A URL is required");
+            super();
+            const type = options?.type === undefined ? "classic" : String(options.type);
+            if (type !== "classic" && type !== "module") throw new TypeError(`Invalid type: ${type}`);
+            this.#port = createWorker(String(url), type === "module", String(options?.name ?? ""));
+            listening.set(this.#port, this);
+        }
+        postMessage(message, options) {
+            if (arguments.length === 0) throw new TypeError("A message is required");
+            send((data) => postToWorker(this.#port, data), serializeForWorker(message, options));
+        }
+        terminate() {
+            listening.delete(this.#port);
+            terminateWorker(this.#port);
+        }
+    }
+    defineEventHandlers(Worker.prototype, ["message", "messageerror", "error"]);
+    Object.defineProperty(Worker.prototype, Symbol.toStringTag, { value: "Worker", configurable: true });
+    define(globalThis, { Worker });
+
+    // This is called if the document is only there for a worker.
+    setEnterCallback((name) => {
+        const { href, origin, protocol, host, hostname, port, pathname, search, hash } = location;
+        const own = new Set([
+            "window", "document", "parent", "top", "frames", "frameElement", "opener", "length", "alert", "confirm",
+            "prompt", "open", "print", "stop", "history", "location", "localStorage", "sessionStorage",
+            "customElements", "getComputedStyle", "getSelection", "matchMedia", "scroll", "scrollTo", "scrollBy",
+            "scrollX", "scrollY", "pageXOffset", "pageYOffset", "innerWidth", "innerHeight", "outerWidth",
+            "outerHeight", "screen", "screenX", "screenY", "visualViewport", "devicePixelRatio", "Window", "Document",
+            "DocumentFragment", "ShadowRoot", "Element", "Attr", "CharacterData", "Text", "Comment", "Image", "Audio",
+            "Option", "DOMParser", "XMLSerializer", "MutationObserver", "ResizeObserver", "IntersectionObserver",
+            "Range", "Selection", "History", "Location", "Storage", "focus", "blur", "event", "external",
+        ]);
+        for (const key of Object.getOwnPropertyNames(globalThis)) {
+            if (own.has(key) || /^(HTML|SVG|Node)/.test(key)) delete globalThis[key];
+        }
+        class WorkerLocation {
+            toString() { return this.href; }
+        }
+        const values = { href, origin, protocol, host, hostname, port, pathname, search, hash };
+        for (const [key, value] of Object.entries(values)) {
+            Object.defineProperty(WorkerLocation.prototype, key, { get: () => value, enumerable: true });
+        }
+        class WorkerGlobalScope extends EventTarget {
+            constructor() { throw new TypeError("Illegal constructor"); }
+            static [Symbol.hasInstance](value) { return value === globalThis; }
+        }
+        class DedicatedWorkerGlobalScope extends WorkerGlobalScope {}
+        const scope = {
+            WorkerGlobalScope, DedicatedWorkerGlobalScope, WorkerLocation,
+            name,
+            location: Object.create(WorkerLocation.prototype),
+            postMessage(message, options) {
+                if (arguments.length === 0) throw new TypeError("A message is required");
+                send((data) => postToParent(data), serializeForWorker(message, options));
+            },
+            close() { closeWorker(); },
+            importScripts(...urls) { for (const url of urls) importScript(String(url)); },
+        };
+        for (const key of Object.keys(scope)) {
+            Object.defineProperty(globalThis, key, { value: scope[key], writable: true, configurable: true });
+        }
+        Object.defineProperty(globalThis, Symbol.toStringTag, { value: "DedicatedWorkerGlobalScope", configurable: true });
+        // The messages of the parent
+        listening.set(0, { dispatchEvent: (event) => globalThis.dispatchEvent(event) });
+    });
+
+    setMessageCallback((port, data, origin, source, ids, isError) => {
+        if (isError) {
+            const event = new ErrorEvent("error", { message: data, cancelable: true });
+            if (listening.get(port)?.dispatchEvent(event) !== false) console.error("In a worker:", data);
+            return;
+        }
         const ports = ids.map(createPort);
         const event = new MessageEvent("message", {
             data: restore(data, ports), origin, source: windowFor(source), ports: Object.freeze(ports),

@@ -19,6 +19,8 @@ pub(crate) fn init_style_proto(proto: &JsObject, context: &mut Context) {
         Some(set_css_text),
         context,
     );
+    define_accessor(proto, "length", Some(get_length), None, context);
+    define_method(proto, "item", 1, get_item, context);
     define_method(proto, "setProperty", 2, set_property, context);
     define_method(proto, "removeProperty", 1, remove_property, context);
     define_method(proto, "getPropertyValue", 1, get_property_value, context);
@@ -56,6 +58,30 @@ fn get_empty_string(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsV
 
 fn noop(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::undefined())
+}
+
+/// The names of the properties in the `style` attribute
+fn property_names(this: &JsValue, context: &mut Context) -> JsResult<Vec<String>> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let style_attr = read_style_attr(&ctx, node_id);
+    let doc = ctx.doc.borrow();
+    Ok(doc.style_attr_property_names(&style_attr))
+}
+
+fn get_length(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let names = property_names(this, context)?;
+    Ok(JsValue::from(names.len() as u32))
+}
+
+fn get_item(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let index = args
+        .first()
+        .unwrap_or(&JsValue::undefined())
+        .to_u32(context)?;
+    let names = property_names(this, context)?;
+    let name = names.get(index as usize);
+    Ok(js_str(name.map_or("", String::as_str)))
 }
 
 fn style_target(this: &JsValue) -> JsResult<(NodeId, StyleTarget)> {

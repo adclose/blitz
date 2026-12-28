@@ -29,6 +29,7 @@ pub(crate) mod shadow;
 pub(crate) mod storage;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
+pub(crate) mod svg;
 mod tree;
 
 use std::cell::Cell;
@@ -445,6 +446,51 @@ pub(crate) const ON_EVENT_TYPES: &[&str] = &[
     "cancel",
     "close",
     "invalid",
+    "auxclick",
+    "beforeinput",
+    "copy",
+    "cut",
+    "paste",
+    "drag",
+    "dragstart",
+    "dragend",
+    "dragenter",
+    "dragleave",
+    "dragover",
+    "drop",
+    "transitionrun",
+    "transitionstart",
+    "transitionend",
+    "transitioncancel",
+    "animationstart",
+    "animationiteration",
+    "animationend",
+    "animationcancel",
+    "gotpointercapture",
+    "lostpointercapture",
+    "resize",
+    "slotchange",
+    "play",
+    "pause",
+    "playing",
+    "ended",
+    "timeupdate",
+    "volumechange",
+    "loadstart",
+    "loadeddata",
+    "loadedmetadata",
+    "canplay",
+    "canplaythrough",
+    "progress",
+    "waiting",
+    "stalled",
+    "suspend",
+    "durationchange",
+    "ratechange",
+    "seeked",
+    "seeking",
+    "emptied",
+    "abort",
 ];
 
 /// Initialise the DOM prototype objects and store them in the runtime state

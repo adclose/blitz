@@ -12,7 +12,7 @@ use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
 pub(super) const FRAMES_JS: &str = concat!(
-    "(function () {\n",
+    "(function () {\n    const document = globalThis.document;\n",
     include_str!("bootstrap/frames.js"),
     "\n",
     include_str!("bootstrap/messaging.js"),
@@ -28,6 +28,10 @@ const LAZY_JS: &[&str] = &[
     include_str!("bootstrap/streams.js"),
     include_str!("bootstrap/sockets.js"),
     include_str!("bootstrap/canvas.js"),
+    include_str!("bootstrap/indexed_db.js"),
+    include_str!("bootstrap/intl.js"),
+    include_str!("bootstrap/svg.js"),
+    include_str!("bootstrap/xpath.js"),
 ];
 
 /// `__blitz_lazy(index)`: the result of one of [`LAZY_JS`]
@@ -105,7 +109,8 @@ pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
 // Concatenate into one IIFE to preserve shared lexical bindings, installation
 // order, and short-circuiting on errors. Geometry remains a separate evaluation.
 pub(super) const BOOTSTRAP_JS: &str = concat!(
-    "\n(function () {\n",
+    // Workers don't have it as a global.
+    "\n(function () {\n    const document = globalThis.document;\n",
     include_str!("bootstrap/lazy.js"),
     "\n",
     include_str!("bootstrap/url_search_params.js"),
@@ -139,6 +144,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/attributes.js"),
     "\n",
     include_str!("bootstrap/events.js"),
+    "\n",
+    include_str!("bootstrap/media.js"),
     "\n",
     include_str!("bootstrap/file_reader.js"),
     "\n",
@@ -289,8 +296,10 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         ("__blitz_history", crate::dom::history::FUNCTIONS),
         ("__blitz_sockets", super::sockets::FUNCTIONS),
         ("__blitz_channels", crate::channels::FUNCTIONS),
+        ("__blitz_workers", crate::workers::FUNCTIONS),
         ("__blitz_storage", crate::dom::storage::FUNCTIONS),
         ("__blitz_blob", crate::dom::storage::BLOB_FUNCTIONS),
+        ("__blitz_svg", crate::dom::svg::FUNCTIONS),
     ] {
         let functions: Vec<JsValue> = functions
             .iter()

@@ -14,11 +14,18 @@ use crate::state::DomCtx;
 /// The functions that the bootstrap script gets, in this order
 pub(crate) const FUNCTIONS: &[NativeFnPtr] = &[open, post, close];
 
-/// What other documents have sent to a document
+struct Sent {
+    port: u64,
+    data: JsValueStore,
+    origin: Arc<str>,
+    is_error: bool,
+}
+
+/// What other documents and workers have sent to a document
 #[derive(Default)]
 pub(crate) struct ChannelInbox {
     /// The ports that these are for, and the origin of the sender
-    messages: Mutex<Vec<(u64, JsValueStore, Arc<str>)>>,
+    messages: Mutex<Vec<Sent>>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
 
@@ -38,8 +45,21 @@ impl ChannelInbox {
         let messages = std::mem::take(&mut *lock(&self.messages));
         messages
             .into_iter()
-            .map(|(port, data, origin)| Message::broadcast(port, data, &origin))
+            .map(|it| Message::to_port(it.port, it.data, &it.origin, it.is_error))
             .collect()
+    }
+
+    /// Send something to `port`, or tell it about an error.
+    pub fn add(&self, port: u64, data: JsValueStore, origin: Arc<str>, is_error: bool) {
+        lock(&self.messages).push(Sent {
+            port,
+            data,
+            origin,
+            is_error,
+        });
+        if let Some(waker) = lock(&self.waker).as_ref() {
+            waker.wake_by_ref();
+        }
     }
 }
 
@@ -95,11 +115,7 @@ impl Channels {
             let Some(inbox) = listener.inbox.upgrade() else {
                 continue;
             };
-            let message = (listener.port, data.clone(), Arc::clone(origin));
-            lock(&inbox.messages).push(message);
-            if let Some(waker) = lock(&inbox.waker).as_ref() {
-                waker.wake_by_ref();
-            }
+            inbox.add(listener.port, data.clone(), Arc::clone(origin), false);
         }
     }
 }

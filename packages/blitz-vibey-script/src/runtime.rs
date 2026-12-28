@@ -37,7 +37,7 @@ mod window;
 thread_local! {
     /// The scripts that set up a realm. Compiling them takes most of the time of that, so this
     /// happens only once.
-    static BOOTSTRAP_SCRIPTS: Vec<Script> = {
+    static BOOTSTRAP_SCRIPTS: Vec<Script> = boa_gc::without_collecting(|| {
         let mut context = Context::default();
         let scripts = [BOOTSTRAP_JS, GEOMETRY_JS, FRAMES_JS].map(|code| {
             let script = Script::parse(Source::from_bytes(code), None, &mut context)?;
@@ -46,7 +46,7 @@ thread_local! {
         });
         let scripts: JsResult<Vec<Script>> = scripts.into_iter().collect();
         scripts.expect("the bootstrap scripts are valid")
-    };
+    });
 }
 
 /// Console logger which routes all console output to the `log` crate at
@@ -109,6 +109,11 @@ pub(crate) struct ScriptRuntime {
 impl ScriptRuntime {
     /// The runtime of a page, with a new context
     pub fn new(frame: Rc<Frame>, page: &Page) -> Self {
+        // Almost nothing of what this creates is garbage.
+        boa_gc::without_collecting(|| Self::with_new_context(frame, page))
+    }
+
+    fn with_new_context(frame: Rc<Frame>, page: &Page) -> Self {
         // Share the page's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers
         let clock = crate::clock::BoaClockAdapter::new(page.clock.clone());
@@ -117,6 +122,8 @@ impl ScriptRuntime {
             .clock(Rc::new(clock))
             .build()
             .expect("failed to build JS context");
+        // The same as `navigator.language`
+        context.set_default_locale("en-US");
         let mut runtime = Self::in_realm(Rc::clone(&frame), page, &mut context);
         frame.set_realm(context.realm().clone(), runtime.ctx.clone());
         runtime.context = ContextSlot(Some(Box::new(context)));
@@ -126,6 +133,10 @@ impl ScriptRuntime {
     /// The runtime of a document, for which the current realm is set up. It doesn't have a
     /// context yet.
     pub fn in_realm(frame: Rc<Frame>, page: &Page, context: &mut Context) -> Self {
+        boa_gc::without_collecting(|| Self::set_up(frame, page, context))
+    }
+
+    fn set_up(frame: Rc<Frame>, page: &Page, context: &mut Context) -> Self {
         let base_url = frame.base_url.clone();
         let sources = Rc::new(Sources::new(&frame, Rc::clone(&page.fetcher)));
         sources.set_waker(Arc::clone(&page.waker));

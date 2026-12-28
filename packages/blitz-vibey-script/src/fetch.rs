@@ -40,6 +40,12 @@ pub trait ScriptFetcher: 'static {
     fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
         self.fetch(url).map(String::into_bytes)
     }
+
+    /// A fetcher for a worker, which runs on another thread. By default, workers use the
+    /// [`DefaultScriptFetcher`].
+    fn for_worker(&self) -> Option<Box<dyn ScriptFetcher + Send>> {
+        None
+    }
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,

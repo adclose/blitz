@@ -57,16 +57,19 @@ pub(crate) struct Message {
     source: Option<(String, Option<WindowId>)>,
     /// The ports that come with it
     ports: Vec<u64>,
+    /// Whether it is about an uncaught error in a worker
+    is_error: bool,
 }
 
 impl Message {
-    /// A message for the `BroadcastChannel` that has the number `port`
-    pub fn broadcast(port: u64, data: JsValueStore, origin: &str) -> Self {
+    /// A message for what has the number `port`, but isn't one end of a channel
+    pub fn to_port(port: u64, data: JsValueStore, origin: &str, is_error: bool) -> Self {
         Self {
             port: Some(port),
             data,
             source: Some((origin.to_string(), None)),
             ports: Vec::new(),
+            is_error,
         }
     }
 }
@@ -526,6 +529,7 @@ fn post_message(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
             data,
             source: Some((origin, Some(ctx.frame.window))),
             ports,
+            is_error: false,
         });
     }
     Ok(JsValue::undefined())
@@ -581,6 +585,7 @@ fn post_to_port(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
         data,
         source: None,
         ports: sent,
+        is_error: false,
     };
     if !port.is_started {
         port.queue.push(message);
@@ -673,7 +678,14 @@ impl DomCtx {
             ),
             None => (js_string!("").into(), JsValue::null()),
         };
-        let args = [port, data, origin, source, ports.into()];
+        let args = [
+            port,
+            data,
+            origin,
+            source,
+            ports.into(),
+            message.is_error.into(),
+        ];
         callback.call(&JsValue::undefined(), &args, context)?;
         Ok(())
     }

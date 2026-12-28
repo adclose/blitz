@@ -1,5 +1,5 @@
 // Connections that stay open
-(function ({ blobBytes, internalFetch, natives }) {
+(function ({ document, blobBytes, internalFetch, natives }) {
     const constants = (constructor, names) => names.forEach((name, value) => {
         for (const target of [constructor, constructor.prototype]) {
             Object.defineProperty(target, name, { value, enumerable: true });

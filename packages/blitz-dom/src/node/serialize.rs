@@ -27,6 +27,8 @@ struct SerializeOpts {
     skip_root_transform: bool,
     /// Leave the root background to CSS box painting rather than usvg
     skip_root_background: bool,
+    /// Write the computed styles into the `style` attributes
+    computed_styles: bool,
 }
 
 impl SerializeOpts {
@@ -37,6 +39,7 @@ impl SerializeOpts {
             xml_namespaces: false,
             skip_root_transform: false,
             skip_root_background: false,
+            computed_styles: false,
         }
     }
 }
@@ -195,8 +198,25 @@ impl Node {
             xml_namespaces: true,
             skip_root_transform: true,
             skip_root_background: true,
+            computed_styles: true,
         };
         self.write_outer_html_in_style(&mut output, opts, 0);
+        output
+    }
+
+    /// The source of an element that another `<svg>` uses. Its root is an ordinary element there.
+    #[cfg(feature = "svg")]
+    pub(crate) fn svg_definition_source(&self) -> String {
+        let mut output = String::new();
+        let opts = SerializeOpts {
+            style: OutputStyle::Normal,
+            resolve_current_color: true,
+            xml_namespaces: true,
+            skip_root_transform: false,
+            skip_root_background: false,
+            computed_styles: true,
+        };
+        self.write_outer_html_in_style(&mut output, opts, 1);
         output
     }
 
@@ -341,6 +361,21 @@ impl Node {
                     }
                 }
 
+                // What goes to the end of the `style` attribute
+                let mut declarations = String::new();
+                #[cfg(feature = "svg")]
+                if opts.computed_styles {
+                    super::svg_style::write_declarations(
+                        self,
+                        data,
+                        nesting == 0,
+                        &mut declarations,
+                    );
+                }
+                if opts.skip_root_background && nesting == 0 {
+                    declarations.push_str("background-color:initial!important");
+                }
+
                 let mut declared_prefixes = Vec::new();
                 for attr in data.attrs() {
                     if opts.skip_root_transform
@@ -370,22 +405,28 @@ impl Node {
                     } else {
                         write_html_escaped(&attr.value, true, writer);
                     }
-                    if opts.skip_root_background
-                        && nesting == 0
-                        && attr.name.expanded() == nsname!("style")
-                    {
+                    if attr.name.expanded() == nsname!("style") && !declarations.is_empty() {
                         if !attr.value.trim().is_empty() {
                             writer.push(';');
                         }
-                        writer.push_str("background-color:initial!important");
+                        encode_quoted_attribute_to_string(&declarations, writer);
                     }
                     writer.push('"');
                 }
-                if opts.skip_root_background
-                    && nesting == 0
-                    && data.attr(local_name!("style")).is_none()
+                if !declarations.is_empty() && data.attr(local_name!("style")).is_none() {
+                    writer.push_str(" style=\"");
+                    encode_quoted_attribute_to_string(&declarations, writer);
+                    writer.push('"');
+                }
+                // Finds the layout of the text later
+                #[cfg(feature = "svg")]
+                if opts.computed_styles
+                    && data.name.expanded() == nsname!(svg:"text")
+                    && data.attr(local_name!("id")).is_none_or(str::is_empty)
                 {
-                    writer.push_str(" style=\"background-color:initial!important\"");
+                    writer.push_str(" id=\"");
+                    writer.push_str(&self.svg_text_id());
+                    writer.push('"');
                 }
                 // HTML has no self-closing syntax for HTML elements: `<i />` parses as an
                 // unclosed `<i>`. Self-close only in XML output. Otherwise, write void elements

@@ -206,6 +206,15 @@ impl BaseDocument {
         css
     }
 
+    /// The names of the longhands in a `style` attribute string, in order
+    pub fn style_attr_property_names(&self, style_attr: &str) -> Vec<String> {
+        let block = self.parse_style_attr_block(style_attr);
+        let declarations = block.declarations().iter();
+        declarations
+            .map(|declaration| declaration.id().to_css_string())
+            .collect()
+    }
+
     /// `"important"` if `property` is set `!important` in a `style` attribute string, else an empty string
     /// (`CSSStyleDeclaration.getPropertyPriority()`). A shorthand is important when all its longhands are.
     pub fn style_attr_get_priority(&self, style_attr: &str, property: &str) -> &'static str {

@@ -88,6 +88,10 @@
         const mouse = defineEvent("MouseEvent", ui, {
             ...modifiers, screenX: 0, screenY: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0,
             offsetX: 0, offsetY: 0, button: 0, buttons: 0, relatedTarget: null,
+            movementX: 0, movementY: 0,
+        });
+        Object.defineProperty(mouse.constructor.prototype, "which", {
+            configurable: true, enumerable: true, get() { return this.button + 1; },
         });
         defineEvent("PointerEvent", mouse, {
             pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0,
@@ -177,38 +181,54 @@
                     listener.capture === capture);
                 if (index >= 0) listeners.splice(index, 1);
             }
-            dispatchEvent(event) {
-                set(event, "target", this);
-                set(event, "currentTarget", this);
-                set(event, "eventPhase", 2);
-                let stopped = false;
-                const stop = event.stopImmediatePropagation;
-                set(event, "stopImmediatePropagation", function () {
-                    stopped = true;
-                    stop.call(this);
-                });
-                const listeners = listenersOf.get(this);
+            dispatchEvent(event) { return dispatchAlong([this], event); }
+        };
+        // Dispatch `event` to the first target. The others are its parents, which the event also
+        // passes on the way down, and on the way up if it bubbles.
+        dispatchAlong = (path, event, onError = reportError) => {
+            const [target] = path;
+            let isStopped = false;
+            let isStoppedNow = false;
+            const { stopPropagation, stopImmediatePropagation } = event;
+            set(event, "target", target);
+            set(event, "stopPropagation", function () {
+                isStopped = true;
+                stopPropagation.call(this);
+            });
+            set(event, "stopImmediatePropagation", function () {
+                isStopped = isStoppedNow = true;
+                stopImmediatePropagation.call(this);
+            });
+            const visit = (current, phase, capture) => {
+                set(event, "currentTarget", current);
+                set(event, "eventPhase", phase);
                 const call = (callback) => {
                     try {
-                        if (typeof callback === "function") return callback.call(this, event);
+                        if (typeof callback === "function") return callback.call(current, event);
                         callback.handleEvent(event);
                     } catch (error) {
-                        reportError(error);
+                        onError(error);
                     }
                 };
+                const listeners = listenersOf.get(current);
                 for (const listener of [...listeners]) {
-                    if (listener.type !== event.type || !listeners.includes(listener)) continue;
+                    if (listener.type !== event.type || listener.capture !== capture || !listeners.includes(listener)) continue;
                     if (listener.once) listeners.splice(listeners.indexOf(listener), 1);
                     call(listener.callback);
-                    if (stopped) break;
+                    if (isStoppedNow) return;
                 }
-                const handler = this[`on${event.type}`];
-                if (!stopped && typeof handler === "function") call(handler);
-                delete event.stopImmediatePropagation;
-                set(event, "currentTarget", null);
-                set(event, "eventPhase", 0);
-                return !event.defaultPrevented;
+                const handler = capture ? null : current[`on${event.type}`];
+                if (typeof handler === "function") call(handler);
+            };
+            for (let i = path.length - 1; i >= 0 && !isStopped; i--) visit(path[i], i === 0 ? 2 : 1, true);
+            for (let i = 0; i < path.length && !isStopped; i++) {
+                if (i === 0 || event.bubbles) visit(path[i], i === 0 ? 2 : 3, false);
             }
+            delete event.stopPropagation;
+            delete event.stopImmediatePropagation;
+            set(event, "currentTarget", null);
+            set(event, "eventPhase", 0);
+            return !event.defaultPrevented;
         };
         if (typeof globalThis.reportError !== "function") {
             // Timers report what is thrown in them.

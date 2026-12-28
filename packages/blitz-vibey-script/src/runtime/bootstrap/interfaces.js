@@ -253,3 +253,46 @@
             },
         });
     }
+    // SVG elements. What they do is in `svg.js`, which runs once something needs it.
+    {
+        const natives = __blitz_svg;
+        delete globalThis.__blitz_svg;
+        const svg = loadLazily(5, () => ({ natives }));
+        const define = (name, properties, methods = "") => {
+            const { prototype } = globalThis[name];
+            for (const property of properties.split(" ").filter(Boolean)) {
+                Object.defineProperty(prototype, property, {
+                    configurable: true, enumerable: true,
+                    get: { get() { return svg().get[property](this); } }.get,
+                });
+            }
+            for (const method of methods.split(" ").filter(Boolean)) {
+                Object.defineProperty(prototype, method, {
+                    configurable: true, enumerable: true, writable: true,
+                    value: { [method](...args) { return svg().call[method](this, ...args); } }[method],
+                });
+            }
+        };
+        define("SVGElement", "ownerSVGElement viewportElement className");
+        define("SVGGraphicsElement", "transform nearestViewportElement farthestViewportElement", "getBBox getCTM getScreenCTM");
+        define("SVGGeometryElement", "pathLength", "getTotalLength getPointAtLength");
+        define("SVGTextContentElement", "", "getNumberOfChars getComputedTextLength getSubStringLength");
+        define("SVGSVGElement", "x y width height viewBox currentScale currentTranslate",
+            "createSVGPoint createSVGMatrix createSVGRect createSVGNumber createSVGLength createSVGTransform " +
+            "createSVGTransformFromMatrix getElementById pauseAnimations unpauseAnimations animationsPaused getCurrentTime " +
+            "setCurrentTime suspendRedraw unsuspendRedraw unsuspendRedrawAll forceRedraw");
+        define("SVGRectElement", "x y width height rx ry");
+        define("SVGCircleElement", "cx cy r");
+        define("SVGEllipseElement", "cx cy rx ry");
+        define("SVGLineElement", "x1 y1 x2 y2");
+        for (const name of ["SVGUseElement", "SVGImageElement"]) define(name, "x y width height href");
+        define("SVGForeignObjectElement", "x y width height");
+        define("SVGAElement", "href");
+        define("SVGGradientElement", "href");
+        define("SVGLinearGradientElement", "x1 y1 x2 y2");
+        define("SVGRadialGradientElement", "cx cy r fx fy");
+        define("SVGPatternElement", "x y width height viewBox href");
+        define("SVGSymbolElement", "viewBox");
+        define("SVGMarkerElement", "viewBox");
+        defineLazily(["SVGLength", "SVGTransform", "SVGTransformList"], svg);
+    }

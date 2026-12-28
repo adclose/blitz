@@ -454,6 +454,11 @@ pub struct BaseDocument {
     /// May contain multiple nodes for the same id: `get_element_by_id`
     /// returns the first in tree order.
     pub(crate) nodes_to_id: HashMap<String, SmallVec<[NodeId; 1]>>,
+
+    /// The `<svg>` elements that refer to an `id` which isn't within them, such as an icon in a
+    /// sprite. They are drawn again when an element gets or loses it.
+    #[cfg(feature = "svg")]
+    pub(crate) svg_references: HashMap<String, SmallVec<[NodeId; 1]>>,
     /// Map of `<style>` and `<link>` node IDs to their associated stylesheet
     pub(crate) nodes_to_stylesheet: BTreeMap<NodeId, DocumentStyleSheet>,
     /// Incremented whenever `nodes_to_stylesheet` changes (a stylesheet is
@@ -677,6 +682,8 @@ impl BaseDocument {
             intersection_observers: IntersectionObservers::default(),
             snapshots,
             nodes_to_id,
+            #[cfg(feature = "svg")]
+            svg_references: HashMap::new(),
             viewport_initialized: viewport.window_size != (0, 0),
             viewport,
             media_type,
@@ -4043,6 +4050,34 @@ impl BaseDocument {
         }
     }
 
+    /// The transform from the coordinates of an SVG element to those of the window
+    /// (`getScreenCTM()`)
+    #[cfg(feature = "svg")]
+    pub fn svg_screen_matrix(&self, node_id: NodeId) -> Option<kurbo::Affine> {
+        let node = self.get_node(node_id)?;
+        let svg = node.outermost_svg()?;
+        let bounds = self.get_client_bounding_rect(svg.id)?;
+        let layout = svg.final_layout();
+        // This is exact unless a transform rotates the box.
+        let scale = |size: f64, natural: f32| {
+            if natural > 0.0 {
+                size / f64::from(natural)
+            } else {
+                1.0
+            }
+        };
+        let to_box = kurbo::Affine::translate((
+            f64::from(layout.border.left + layout.padding.left),
+            f64::from(layout.border.top + layout.padding.top),
+        ));
+        let to_window = kurbo::Affine::translate((bounds.x, bounds.y))
+            * kurbo::Affine::scale_non_uniform(
+                scale(bounds.width, layout.size.width),
+                scale(bounds.height, layout.size.height),
+            );
+        Some(to_window * to_box * node.svg_matrix(true)?)
+    }
+
     /// Computes the size and position of the `Node` relative to the viewport
     pub fn get_client_bounding_rect(&self, node_id: NodeId) -> Option<BoundingRect> {
         // Non-atomic inline elements have no layout box of their own: return
@@ -4052,6 +4087,17 @@ impl BaseDocument {
         }
 
         let node = self.get_node(node_id)?;
+        #[cfg(feature = "svg")]
+        if node.is_drawn_svg_element() && !node.is_outermost_svg() {
+            let bounds = node.svg_bounding_box().unwrap_or_default();
+            let bounds = self.svg_screen_matrix(node_id)?.transform_rect_bbox(bounds);
+            return Some(BoundingRect {
+                x: bounds.x0,
+                y: bounds.y0,
+                width: bounds.width(),
+                height: bounds.height(),
+            });
+        }
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
         let scroll = self.client_scroll_offset(node);

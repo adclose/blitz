@@ -118,6 +118,16 @@ anything else, use upstream. The licenses are unchanged.
 - `<canvas>` with a 2D context: paths, text, gradients, patterns, shadows, images, all blending modes and access to
   pixels, also as `OffscreenCanvas` and `ImageBitmap`. It is drawn by the CPU renderer in the new crate `blitz-canvas`,
   once for each frame. Images of other origins make it unreadable. There are no filters, and there is no WebGL.
+- `Worker`, each on a thread of its own, with `importScripts()`, modules, requests, `OffscreenCanvas` and
+  `BroadcastChannel`. Message ports can't be sent to workers, and a worker that never pauses can't be stopped.
+- Style sheets apply to the elements within an `<svg>`, and `<use>` finds icons anywhere in the document. Scripts can
+  measure these elements (`getBBox()`, `getScreenCTM()`, `getTotalLength()`), and they get events and `:hover`.
+- XPath: `document.evaluate()` and its relatives.
+- `indexedDB`, which only lasts as long as the page at the moment.
+- `Intl` with the data of all languages: numbers, currencies, percentages, units, dates, time zones, relative times and
+  segmenting. The names of units, regions, languages and currencies are only in English. The data adds 16 MB to the
+  browser.
+- Sounds and videos aren't played, but their elements have the usual functions, so that pages can tell.
 - Streams: `ReadableStream`, `WritableStream`, `TransformStream` and text decoding in parts. The bodies of responses
   arrive in parts, bodies of requests are sent as a whole.
 - `WebSocket`, `EventSource`, and `BroadcastChannel` between the tabs and frames of an origin. The WebSocket protocol is

@@ -1858,6 +1858,22 @@ impl Node {
             }
         }
 
+        // The elements within an `<svg>` have no boxes.
+        #[cfg(feature = "svg")]
+        if matches_self && !clips_point && self.is_outermost_svg() {
+            let at = |position: f32, before: f32| f64::from(position - before);
+            let x = at(x, layout.border.left + layout.padding.left);
+            let y = at(y, layout.border.top + layout.padding.top);
+            if let Some(element) = self.svg_element_at(x, y) {
+                return Some(HitResult {
+                    node_id: element.id,
+                    x: x as f32,
+                    y: y as f32,
+                    is_text: false,
+                });
+            }
+        }
+
         // Self (this node)
         if matches_self && !pointer_events_none {
             return Some(HitResult {

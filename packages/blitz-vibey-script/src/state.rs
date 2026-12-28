@@ -23,6 +23,7 @@ use crate::runtime::sockets::Sockets;
 use crate::runtime::{BlitzModuleLoader, NetworkRequests};
 use crate::storage::{StorageArea, StorageInbox};
 use crate::timers::TimerQueue;
+use crate::workers::{Parent, Workers};
 
 /// Prototype objects for the DOM wrapper classes
 pub(crate) struct DomProtos {
@@ -217,6 +218,12 @@ pub(crate) struct RuntimeState {
     pub storage_inbox: Arc<StorageInbox>,
     /// What other documents have sent to its `BroadcastChannel`s
     pub channel_inbox: Arc<ChannelInbox>,
+    /// The workers that it has started
+    pub workers: Workers,
+    /// Who has started it, if it is for a worker
+    pub parent: Parent,
+    /// Where the pointer was before the last move, and where it is now
+    pub pointer_positions: Option<((f32, f32), (f32, f32))>,
     /// What scripts draw to
     pub canvases: crate::dom::canvas::Surfaces,
     /// The WebSocket connections

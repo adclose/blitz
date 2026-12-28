@@ -45,6 +45,7 @@ mod script_type;
 mod state;
 mod storage;
 mod timers;
+mod workers;
 
 pub use cookies::{CookieProvider, MemoryCookieProvider};
 pub use document::ScriptDocument;

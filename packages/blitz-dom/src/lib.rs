@@ -81,6 +81,8 @@ mod selection;
 mod stylo;
 mod stylo_to_cursor_icon;
 mod stylo_to_kurbo;
+#[cfg(feature = "svg")]
+mod svg_references;
 pub mod text;
 /// Versioned storage for the nodes of the DOM tree.
 mod top_layer;

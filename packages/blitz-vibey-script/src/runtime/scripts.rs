@@ -148,6 +148,22 @@ impl Sources {
         SourceRequest::Pending(id)
     }
 
+    /// Load a script while everything else waits.
+    pub fn load(&self, url: &Url) -> SourceResult {
+        let id = match self.request(url, false) {
+            SourceRequest::Done(result) => return result,
+            SourceRequest::Pending(id) => id,
+        };
+        loop {
+            if let Some(result) = self.take(id) {
+                return result;
+            }
+            if !self.wait() {
+                return Err("it took too long".to_string());
+            }
+        }
+    }
+
     /// The result of a request, if it is there already
     pub fn take(&self, id: u64) -> Option<SourceResult> {
         let completed = std::mem::take(&mut *self.shared.completed.lock().unwrap());
@@ -282,7 +298,7 @@ impl ScriptQueue {
 }
 
 impl DomCtx {
-    fn sources(&self) -> Rc<Sources> {
+    pub fn sources(&self) -> Rc<Sources> {
         let state = self.state.borrow();
         Rc::clone(state.sources.as_ref().expect("not initialised"))
     }
