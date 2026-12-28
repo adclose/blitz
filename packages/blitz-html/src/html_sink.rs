@@ -14,6 +14,9 @@ use html5ever::{
     tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeSink},
 };
 
+/// How deeply the parser nests elements
+const MAX_DEPTH: usize = 512;
+
 /// Convert an html5ever Attribute which uses tendril for its value to a blitz Attribute
 /// which uses String.
 fn html5ever_to_blitz_attr(attr: html5ever::Attribute) -> Attribute {
@@ -59,6 +62,8 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     allows_shadow_roots: bool,
     /// The templates that did, which don't get into the document
     shadow_templates: RefCell<Vec<NodeId>>,
+    /// The last element that something was appended to, and the one that it went into instead
+    last_parent: Cell<Option<(NodeId, NodeId)>>,
 }
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
@@ -87,7 +92,27 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             is_xml: false,
             allows_shadow_roots: false,
             shadow_templates: RefCell::new(Vec::new()),
+            last_parent: Cell::new(None),
         }
+    }
+
+    /// Where an element goes that belongs into `parent_id`: next to it if that is nested very deeply,
+    /// as in other browsers. Pages with many unclosed tags stay readable this way.
+    fn parent_for(&self, parent_id: NodeId) -> NodeId {
+        if let Some((last, target)) = self.last_parent.get()
+            && last == parent_id
+        {
+            return target;
+        }
+        let mutr = self.mutr();
+        let parent_of = |id: &NodeId| mutr.doc.get_node(*id)?.parent;
+        let mut ancestors = std::iter::successors(parent_of(&parent_id), parent_of);
+        let target = match ancestors.nth(MAX_DEPTH) {
+            Some(_) => parent_of(&parent_id).unwrap_or(parent_id),
+            None => parent_id,
+        };
+        self.last_parent.set(Some((parent_id, target)));
+        target
     }
 
     /// Detects documents without an XML or DOCTYPE declaration whose root `<html>` element
@@ -288,7 +313,10 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
 
     fn append(&self, parent_id: &Self::Handle, child: NodeOrText<Self::Handle>) {
         match child {
-            NodeOrText::AppendNode(id) => self.mutr().append_children(*parent_id, &[id]),
+            NodeOrText::AppendNode(id) => {
+                let parent_id = self.parent_for(*parent_id);
+                self.mutr().append_children(parent_id, &[id])
+            }
             // If content to append is text, first attempt to append it to the last child of parent.
             // Else create a new text node and append it to the parent
             NodeOrText::AppendText(text) => {
@@ -409,10 +437,12 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
     }
 
     fn remove_from_parent(&self, target: &Self::Handle) {
+        self.last_parent.set(None);
         self.mutr().remove_node(*target);
     }
 
     fn reparent_children(&self, old_parent_id: &Self::Handle, new_parent_id: &Self::Handle) {
+        self.last_parent.set(None);
         self.mutr()
             .reparent_children(*old_parent_id, *new_parent_id);
     }

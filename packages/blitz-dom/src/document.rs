@@ -1672,31 +1672,26 @@ impl BaseDocument {
         node_id: NodeId,
         on_drop: &mut dyn FnMut(NodeId),
     ) -> Option<Node> {
-        let mut node = self.remove_node_from_tree(node_id);
-        if let Some(node) = &mut node {
-            on_drop(node_id);
-            if let Some(before) = node.before() {
-                self.drop_node_ignoring_parent_with(before, on_drop);
-            }
-            if let Some(after) = node.after() {
-                self.drop_node_ignoring_parent_with(after, on_drop);
-            }
-
-            for &child in &node.children {
-                self.drop_node_ignoring_parent_with(child, on_drop);
-            }
-            let root = node.element_data().and_then(|element| element.shadow_root);
-            if let Some(root) = root {
-                self.drop_node_ignoring_parent_with(root, on_drop);
-            }
-
+        let mut dropped = None;
+        let mut stack = vec![node_id];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.remove_node_from_tree(id) else {
+                continue;
+            };
+            on_drop(id);
             // Anonymous blocks live only in the slab, so deallocate the ones this
             // node owns rather than leaking them.
             for &anon_id in &node.anonymous_blocks {
                 self.deallocate_anonymous_block(anon_id);
             }
+            let root = node.element_data().and_then(|element| element.shadow_root);
+            stack.extend(root);
+            stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.after());
+            stack.extend(node.before());
+            dropped.get_or_insert(node);
         }
-        node
+        dropped
     }
 
     /// Deallocate an anonymous block created in a previous construction
@@ -1735,43 +1730,42 @@ impl BaseDocument {
     }
 
     pub fn deep_clone_node(&mut self, node_id: NodeId) -> NodeId {
-        // Load existing node
-        let node = &self.nodes[node_id];
-        let mut data = node.data.clone();
-
-        match &mut data {
-            NodeData::Element(elem) | NodeData::AnonymousBlock(elem) => {
-                if let Some(arc) = elem.style_attribute.as_mut() {
-                    let read_guard = self.guard().read();
-                    let block = arc.read_with(&read_guard);
-                    *arc = ServoArc::new(self.guard().wrap(block.clone()));
+        let new_node_id = self.clone_single_node(node_id);
+        let mut stack = vec![(node_id, new_node_id)];
+        while let Some((node_id, new_node_id)) = stack.pop() {
+            let contents = |node: &Node| node.element_data()?.template_contents;
+            if let Some(contents_id) = contents(&self.nodes[node_id]) {
+                let new_contents_id = self.clone_single_node(contents_id);
+                if let Some(element) = self.nodes[new_node_id].element_data_mut() {
+                    element.template_contents = Some(new_contents_id);
                 }
+                stack.push((contents_id, new_contents_id));
             }
-            _ => {}
+            let children = self.nodes[node_id].children.clone();
+            let mut new_children = ThinVec::with_capacity(children.len());
+            for child_id in children {
+                let new_child_id = self.clone_single_node(child_id);
+                self.nodes[new_child_id].parent = Some(new_node_id);
+                new_children.push(new_child_id);
+                stack.push((child_id, new_child_id));
+            }
+            self.nodes[new_node_id].children = new_children;
         }
+        new_node_id
+    }
 
-        let children = node.children.clone();
-
-        if let NodeData::Element(elem) = &mut data
-            && let Some(contents_id) = elem.template_contents
+    /// Clone a node without what is in it.
+    fn clone_single_node(&mut self, node_id: NodeId) -> NodeId {
+        let mut data = self.nodes[node_id].data.clone();
+        if let NodeData::Element(elem) | NodeData::AnonymousBlock(elem) = &mut data
+            && let Some(arc) = elem.style_attribute.as_mut()
         {
-            elem.template_contents = Some(self.deep_clone_node(contents_id));
+            let read_guard = self.guard().read();
+            let block = arc.read_with(&read_guard);
+            *arc = ServoArc::new(self.guard().wrap(block.clone()));
         }
-
-        // Create new node
         let new_node_id = self.create_node(data);
         self.copy_custom_element_is(node_id, new_node_id);
-
-        // Recursively clone children
-        let new_children: ThinVec<NodeId> = children
-            .into_iter()
-            .map(|child_id| self.deep_clone_node(child_id))
-            .collect();
-        for &child_id in &new_children {
-            self.nodes[child_id].parent = Some(new_node_id);
-        }
-        self.nodes[new_node_id].children = new_children;
-
         new_node_id
     }
 

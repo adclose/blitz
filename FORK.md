@@ -55,6 +55,8 @@ anything else, use upstream. The licenses are unchanged.
   the released Stylo. `getAnimations()` leaves out CSS animations and transitions, and the boxes of
   pseudo-elements aren't animated.
 - `ResizeObserver`. Elements within an SVG image and line fragments have no sizes.
+- Very deeply nested pages don't overflow the stack. The parser nests at most 512 elements, like
+  other browsers, and elements that scripts nest deeper than 600 levels aren't rendered.
 - `performance.now()` has fractions of milliseconds, and `requestAnimationFrame` passes the real time.
 - Placeholders of text inputs, styled by `::placeholder`. This builds on #1815 and #1325 below.
 - Clicking a label clicks its control, and checkboxes change before the handlers of the click run, so

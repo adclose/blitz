@@ -1478,16 +1478,15 @@ impl Node {
     }
 
     fn write_text_content(&self, out: &mut String) {
-        match &self.data {
-            NodeData::Text(data) => {
-                out.push_str(&data.content);
-            }
-            NodeData::Element(..) | NodeData::AnonymousBlock(..) | NodeData::ShadowRoot(_) => {
-                for child_id in self.children.iter() {
-                    self.with(*child_id).write_text_content(out);
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            match &node.data {
+                NodeData::Text(data) => out.push_str(&data.content),
+                NodeData::Element(..) | NodeData::AnonymousBlock(..) | NodeData::ShadowRoot(_) => {
+                    stack.extend(node.children.iter().rev().map(|id| self.with(*id)));
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
 

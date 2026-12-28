@@ -176,24 +176,12 @@ impl BaseDocument {
         node_id: NodeId,
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
-        cb(node_id, self);
-        iter_subtree_mut_inner(self, node_id, &mut cb);
-        fn iter_subtree_mut_inner(
-            doc: &mut BaseDocument,
-            node_id: NodeId,
-            cb: &mut impl FnMut(NodeId, &mut BaseDocument),
-        ) {
-            let root = doc.nodes[node_id].shadow_root().map(|root| root.id);
-            if let Some(root) = root {
-                cb(root, doc);
-                iter_subtree_mut_inner(doc, root, cb);
-            }
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().cloned() {
-                cb(child_id, doc);
-                iter_subtree_mut_inner(doc, child_id, cb);
-            }
-            doc.nodes[node_id].children = children;
+        let mut stack = vec![node_id];
+        while let Some(node_id) = stack.pop() {
+            cb(node_id, self);
+            let node = &self.nodes[node_id];
+            stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.shadow_root().map(|root| root.id));
         }
     }
 

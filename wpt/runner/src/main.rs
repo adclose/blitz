@@ -331,6 +331,12 @@ impl TestResult {
 }
 
 fn main() {
+    // Some tests nest elements very deeply, and layout is recursive.
+    rayon::ThreadPoolBuilder::new()
+        .stack_size(16 << 20)
+        .build_global()
+        .expect("the thread pool is not in use yet");
+
     env_logger::init();
     std::panic::set_hook(Box::new(panic_backtrace::stash_panic_handler));
 

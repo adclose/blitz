@@ -2,11 +2,13 @@
 
 use blitz_traits::node_id::NodeId;
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
 use crate::StyleThreading;
 use crate::node::Node;
 use markup5ever::local_name;
 use style::global_style_data::STYLE_THREAD_POOL;
+use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
 use style::selector_parser::RestyleDamage;
 use style::{
@@ -34,6 +36,11 @@ use super::dom::BlitzNode;
 /// flight on the shared pool at once panic with `already mutably borrowed`
 /// (<https://github.com/DioxusLabs/blitz/issues/430>).
 static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
+
+/// How deeply elements can be nested and still be rendered. Layout and painting are recursive, so a
+/// page could overflow the stack otherwise. The most expensive kinds of layout need less than 8 MiB
+/// for this many levels. The HTML parser stops nesting before that, like in other browsers.
+pub const MAX_RENDERED_DEPTH: usize = 600;
 
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
@@ -252,6 +259,17 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =
                 data.styles.get_primary().is_some() && !data.styles.is_display_none();
+            if let Some(element) = el.0.element_data() {
+                let is_too_deep = context.thread_local.current_dom_depth >= MAX_RENDERED_DEPTH;
+                if element.is_too_deep.swap(is_too_deep, Ordering::Relaxed) != is_too_deep {
+                    // The rules of the element are different now, whatever else has changed.
+                    data.hint.insert(RestyleHint::RESTYLE_SELF);
+                }
+                if is_too_deep {
+                    // It must not get the style of a similar element that is less deep.
+                    context.thread_local.sharing_cache.clear();
+                }
+            }
             let has_placeholder = el.0.element_data().is_some_and(|el| {
                 el.text_input_data().is_some() && el.has_attr(local_name!("placeholder"))
             });

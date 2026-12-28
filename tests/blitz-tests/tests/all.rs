@@ -25,6 +25,7 @@ mod clipboard;
 mod comment_layout;
 mod composition_events;
 mod custom_widget_layout;
+mod deep_nesting;
 mod detached_attribute;
 mod detached_layout_parent;
 mod details_element;

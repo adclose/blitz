@@ -614,7 +614,7 @@ impl LayoutPassState<'_> {
         };
 
         // Compute size of inline boxes
-        let mut child_inputs = taffy::tree::LayoutInput {
+        let child_inputs = taffy::tree::LayoutInput {
             known_dimensions: Size::NONE,
             available_space,
             sizing_mode: SizingMode::InherentSize,
@@ -665,13 +665,22 @@ impl LayoutPassState<'_> {
         // The width of a box that is shrunk to fit its content isn't known yet, so percentages
         // of it count as `auto` at first.
         let is_shrunk_to_fit = known_dimensions.width.is_none() && node_size.width.is_none();
-        if is_shrunk_to_fit {
-            child_inputs.parent_size.width = None;
-        }
+        let mut unresolved_inputs = child_inputs;
+        unresolved_inputs.parent_size.width = None;
+        unresolved_inputs.run_mode = RunMode::ComputeSize;
+        let mut has_unresolved_boxes = false;
         for index in 0..inline_box_count {
             inline_layout.layout.edit_inline_box(index, |ibox| {
+                // The others only get one kind of inputs, so that the results of their layout can
+                // be reused. Otherwise the time would double with each level of nesting.
+                let box_inputs = if is_shrunk_to_fit && self.has_relative_width(ibox.id) {
+                    has_unresolved_boxes = true;
+                    unresolved_inputs
+                } else {
+                    child_inputs
+                };
                 let metrics =
-                    self.measure_inline_box(ibox.id, inputs.parent_size, child_inputs, scale);
+                    self.measure_inline_box(ibox.id, inputs.parent_size, box_inputs, scale);
                 (ibox.width, ibox.height) = (metrics.width, metrics.height);
                 ibox.baseline = metrics.baseline;
             });
@@ -854,15 +863,20 @@ impl LayoutPassState<'_> {
             return LayoutOutput::from_outer_size(clamped_size);
         }
 
-        if is_shrunk_to_fit {
-            child_inputs.parent_size.width = Some(width);
+        let mut resolved_inputs = child_inputs;
+        if has_unresolved_boxes {
+            resolved_inputs.parent_size.width = Some(width);
             for index in 0..inline_box_count {
                 inline_layout.layout.edit_inline_box(index, |ibox| {
                     if !self.has_relative_width(ibox.id) {
                         return;
                     }
-                    let metrics =
-                        self.measure_inline_box(ibox.id, inputs.parent_size, child_inputs, scale);
+                    let metrics = self.measure_inline_box(
+                        ibox.id,
+                        inputs.parent_size,
+                        resolved_inputs,
+                        scale,
+                    );
                     (ibox.width, ibox.height) = (metrics.width, metrics.height);
                     ibox.baseline = metrics.baseline;
                 });
@@ -1214,6 +1228,12 @@ impl LayoutPassState<'_> {
             for line in lines.into_iter().flatten() {
                 for item in line.items() {
                     if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = item {
+                        let child_inputs =
+                            if has_unresolved_boxes && self.has_relative_width(ibox.id) {
+                                resolved_inputs
+                            } else {
+                                child_inputs
+                            };
                         let node = &self.nodes[NodeId::from_u64(ibox.id)];
                         let style = self.child_layout_style(node);
                         let padding = style

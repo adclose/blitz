@@ -495,6 +495,17 @@ pub(crate) fn mark_scripts_started(ctx: &crate::state::DomCtx, root: NodeId) {
 }
 
 /// Nodes can't be inserted into themselves or their descendants, nor into text.
+/// Whether `node_id` contains `other_id` or is the same node. This doesn't look for ancestors if there
+/// is nothing in the node, so that scripts can nest elements deeply in a short time.
+fn could_contain(doc: &blitz_dom::BaseDocument, node_id: NodeId, other_id: NodeId) -> bool {
+    let is_empty = doc.get_node(node_id).is_some_and(|node| {
+        let element = node.element_data();
+        let has_contents = element.is_some_and(|element| element.template_contents.is_some());
+        node.children.is_empty() && node.shadow_root().is_none() && !has_contents
+    });
+    node_id == other_id || (!is_empty && doc.is_inclusive_ancestor(node_id, other_id))
+}
+
 pub(super) fn check_insertion(
     ctx: &crate::state::DomCtx,
     parent_id: NodeId,
@@ -510,7 +521,7 @@ pub(super) fn check_insertion(
         doc.character_data(parent_id).is_none()
             && !is_document(node_id)
             && !super::shadow::is_shadow_root(&doc, node_id)
-            && !doc.is_inclusive_ancestor(node_id, parent_id)
+            && !could_contain(&doc, node_id, parent_id)
     };
     if is_valid {
         return Ok(());

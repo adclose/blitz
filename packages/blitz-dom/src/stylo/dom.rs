@@ -59,6 +59,11 @@ impl std::fmt::Debug for BlitzNode<'_> {
 }
 
 impl BlitzNode<'_> {
+    fn is_too_deep(&self) -> bool {
+        self.element_data()
+            .is_some_and(|data| data.is_too_deep.load(Ordering::Relaxed))
+    }
+
     /// What the animations of scripts do to the element
     fn script_rule(&self) -> Option<&Arc<Locked<PropertyDeclarationBlock>>> {
         let rules = &self.0.tree().script_rules;
@@ -650,6 +655,7 @@ impl<'a> TElement for BlitzNode<'a> {
         self.element_data()
             .is_some_and(|data| data.may_have_animations.load(Ordering::Relaxed))
             || self.script_rule().is_some()
+            || self.is_too_deep()
     }
 
     fn set_may_have_animations(&self) {
@@ -721,6 +727,9 @@ impl<'a> TElement for BlitzNode<'a> {
         &self,
         context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
+        if self.is_too_deep() {
+            return Some(self.0.tree().hidden_rule(self.guard()));
+        }
         let opaque = TNode::opaque(&TElement::as_node(self));
         context.animations.get_transition_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),

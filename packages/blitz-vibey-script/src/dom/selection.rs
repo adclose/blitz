@@ -308,31 +308,31 @@ fn inline_root(doc: &BaseDocument, mut id: NodeId) -> Option<NodeId> {
 }
 
 fn subtree_point(doc: &BaseDocument, id: NodeId, end: bool) -> Option<Point> {
-    let node = doc.get_node(id)?;
-    if matches!(node.data, NodeData::Comment { .. }) {
-        return None;
-    }
-    if let NodeData::Text(data) = &node.data {
-        let offset = if end {
-            data.content.encode_utf16().count()
-        } else {
-            0
+    let mut stack = vec![id];
+    while let Some(id) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
         };
-        return own_point(doc, (id, offset));
+        let offset = match &node.data {
+            NodeData::Comment { .. } => continue,
+            NodeData::Text(data) if end => data.content.encode_utf16().count(),
+            NodeData::Text(_) => 0,
+            _ if node.children.is_empty() => usize::from(end),
+            _ if end => {
+                stack.extend(node.children.iter().copied());
+                continue;
+            }
+            _ => {
+                stack.extend(node.children.iter().rev().copied());
+                continue;
+            }
+        };
+        let point = own_point(doc, (id, offset));
+        if point.is_some() {
+            return point;
+        }
     }
-    if node.children.is_empty() {
-        return own_point(doc, (id, usize::from(end)));
-    }
-    if end {
-        node.children
-            .iter()
-            .rev()
-            .find_map(|&id| subtree_point(doc, id, end))
-    } else {
-        node.children
-            .iter()
-            .find_map(|&id| subtree_point(doc, id, end))
-    }
+    None
 }
 
 fn utf16_to_byte_offset(text: &str, utf16_offset: usize) -> usize {

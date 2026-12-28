@@ -2,13 +2,16 @@
 
 use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use blitz_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
-use style::properties::PropertyDeclarationBlock;
+use style::properties::declaration_block::Importance;
+use style::properties::{PropertyDeclaration, PropertyDeclarationBlock};
 use style::servo_arc::Arc;
-use style::shared_lock::Locked;
+use style::shared_lock::{Locked, SharedRwLock};
+use style::values::computed::Display;
 
 use crate::Node;
 
@@ -52,6 +55,7 @@ pub struct NodeTree {
     viewport_scroll: crate::Point<f64>,
     /// What the animations of scripts do to elements. Stylo asks the nodes for this.
     pub(crate) script_rules: HashMap<NodeId, Arc<Locked<PropertyDeclarationBlock>>>,
+    hidden_rule: OnceLock<Arc<Locked<PropertyDeclarationBlock>>>,
 }
 
 impl NodeTree {
@@ -63,7 +67,24 @@ impl NodeTree {
             constructing: AtomicBool::new(false),
             viewport_scroll: crate::Point::ZERO,
             script_rules: HashMap::new(),
+            hidden_rule: OnceLock::new(),
         }
+    }
+
+    /// A rule that hides an element, whatever other rules say
+    pub(crate) fn hidden_rule(
+        &self,
+        guard: &SharedRwLock,
+    ) -> Arc<Locked<PropertyDeclarationBlock>> {
+        let rule = self.hidden_rule.get_or_init(|| {
+            let mut block = PropertyDeclarationBlock::new();
+            block.push(
+                PropertyDeclaration::Display(Display::None),
+                Importance::Normal,
+            );
+            Arc::new(guard.wrap(block))
+        });
+        rule.clone()
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {

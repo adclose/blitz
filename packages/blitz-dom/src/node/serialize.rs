@@ -1,5 +1,6 @@
 //! Serialization of nodes to HTML, and of inline `<svg>` subtrees to SVG source for usvg.
 
+use crate::ElementData;
 use crate::nsname;
 use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
 use markup5ever::{Namespace, QualName, local_name, ns};
@@ -136,6 +137,8 @@ fn write_html_escaped(text: &str, is_attribute: bool, writer: &mut String) {
     writer.push_str(rest);
 }
 
+const INDENT: &str = "  ";
+
 impl Node {
     /// Renders the HTML of this node and all its children as a `String` without extra whitespace.
     ///
@@ -198,7 +201,50 @@ impl Node {
     }
 
     fn write_outer_html_in_style(&self, writer: &mut String, opts: SerializeOpts, nesting: usize) {
-        const INDENT: &str = "  ";
+        enum Step<'a> {
+            Start(&'a Node, usize),
+            End(&'a ElementData, usize),
+        }
+
+        let mut stack = vec![Step::Start(self, nesting)];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Start(node, nesting) => {
+                    let Some(element) = node.write_start(writer, opts, nesting) else {
+                        continue;
+                    };
+                    stack.push(Step::End(element, nesting));
+                    // The content of a template is in a fragment of its own.
+                    let contents = element.template_contents.and_then(|id| self.tree().get(id));
+                    let children = contents.map_or(&node.children, |contents| &contents.children);
+                    let children = children.iter().rev().map(|id| &self.tree()[*id]);
+                    stack.extend(children.map(|child| Step::Start(child, nesting + 1)));
+                }
+                Step::End(element, nesting) => {
+                    let is_pretty = matches!(opts.style, OutputStyle::Pretty);
+                    if is_pretty {
+                        for _ in 0..nesting {
+                            writer.push_str(INDENT);
+                        }
+                    }
+                    writer.push_str("</");
+                    writer.push_str(&element.name.local);
+                    writer.push('>');
+                    if is_pretty {
+                        writer.push('\n');
+                    }
+                }
+            }
+        }
+    }
+
+    /// Write a node up to its content. Returns the element if content and an end tag have to follow.
+    fn write_start(
+        &self,
+        writer: &mut String,
+        opts: SerializeOpts,
+        nesting: usize,
+    ) -> Option<&ElementData> {
         let style = opts.style;
         let has_children = !self.children.is_empty();
         let current_color = opts
@@ -355,27 +401,11 @@ impl Node {
                 }
 
                 if !self_close && !is_void {
-                    // The content of a template is in a fragment of its own.
-                    let contents = data.template_contents.and_then(|id| self.tree().get(id));
-                    let children = contents.map_or(&self.children, |contents| &contents.children);
-                    for &child_id in children {
-                        self.tree()[child_id].write_outer_html_in_style(writer, opts, nesting + 1);
-                    }
-
-                    if matches!(style, OutputStyle::Pretty) {
-                        for _ in 0..nesting {
-                            writer.push_str(INDENT);
-                        }
-                    }
-                    writer.push_str("</");
-                    writer.push_str(&data.name.local);
-                    writer.push('>');
-                    if matches!(style, OutputStyle::Pretty) {
-                        writer.push('\n');
-                    }
+                    return Some(data);
                 }
             }
         }
+        None
     }
 }
 
