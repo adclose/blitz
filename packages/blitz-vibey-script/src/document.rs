@@ -425,6 +425,7 @@ impl ScriptDocument {
             let state = document.runtime.ctx.state.borrow();
             let has_nothing = state.messages.is_empty()
                 && state.storage_inbox.is_empty()
+                && state.channel_inbox.is_empty()
                 && state.history_inbox.as_ref().is_none_or(|it| it.is_empty());
             match has_nothing {
                 true => state.timers.next_deadline(),

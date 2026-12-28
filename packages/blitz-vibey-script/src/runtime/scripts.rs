@@ -130,6 +130,7 @@ impl Sources {
                 redirect: RedirectMode::Follow,
                 may_use_cache: true,
                 needs_preflight: false,
+                body_sink: None,
             };
             let complete = move |response: Result<blitz_traits::net::ScriptResponse, String>| {
                 let result = response.and_then(|response| match response.status {

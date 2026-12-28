@@ -6,6 +6,8 @@ use std::task::Waker;
 
 use boa_engine::JsString;
 
+use crate::channels::Channels;
+
 /// How many UTF-16 code units the keys and values of an origin can have together, like in other
 /// browsers
 const MAX_UNITS: usize = 5 * 1024 * 1024;
@@ -227,6 +229,8 @@ struct Shared {
     /// The origins with changes that haven't been saved
     unsaved: Mutex<HashSet<String>>,
     backend: Option<Box<dyn StorageBackend>>,
+    /// Channels connect the same documents as `localStorage`.
+    channels: Channels,
     on_change: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
@@ -285,6 +289,10 @@ impl Storage {
         if let Some(backend) = &self.0.backend {
             backend.clear();
         }
+    }
+
+    pub(crate) fn channels(&self) -> &Channels {
+        &self.0.channels
     }
 
     pub(crate) fn subscribe(&self, key: &str, inbox: &Arc<StorageInbox>) {

@@ -5,8 +5,8 @@
 //! only those with `SameSite=None`.
 
 use blitz_traits::net::{
-    Body, Bytes, CredentialsMode, HeaderMap, Method, Origin, RedirectMode, RequestMode,
-    ResponseKind, ScriptRequest, ScriptResponse, Url,
+    Body, BodyPart, BodySink, Bytes, CredentialsMode, HeaderMap, Method, Origin, RedirectMode,
+    RequestMode, ResponseKind, ScriptRequest, ScriptResponse, Url,
     http::{HeaderName, HeaderValue, header},
 };
 
@@ -46,6 +46,8 @@ pub(crate) struct ScriptClients {
     #[cfg(feature = "cache")]
     cache_manager: crate::CACacheManager,
     anonymous: Client,
+    /// Has the cookies, and only speaks the version of HTTP that WebSocket connections start with
+    pub(crate) sockets: Client,
 }
 
 impl ScriptClients {
@@ -53,6 +55,9 @@ impl ScriptClients {
         let builder = || reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
         let anonymous = builder().build().unwrap();
         let credentialed = builder();
+        let sockets = builder().http1_only();
+        #[cfg(feature = "cookies")]
+        let sockets = sockets.cookie_provider(cookies.clone());
         #[cfg(feature = "cookies")]
         let credentialed = credentialed.cookie_provider(cookies);
         let credentialed = credentialed.build().unwrap();
@@ -71,6 +76,8 @@ impl ScriptClients {
             credentialed: credentialed.into(),
             #[allow(clippy::useless_conversion, reason = "depends on the features")]
             anonymous: anonymous.into(),
+            #[allow(clippy::useless_conversion, reason = "depends on the features")]
+            sockets: sockets.build().unwrap().into(),
         }
     }
 
@@ -93,6 +100,7 @@ impl ScriptClients {
             redirect,
             may_use_cache,
             needs_preflight,
+            body_sink,
         } = script_request;
         if mode == RequestMode::NoCors
             && !(is_safelisted_method(&request.method)
@@ -164,7 +172,13 @@ impl ScriptClients {
                 builder = builder.header(header::CONTENT_LENGTH, "0");
             }
             let builder = builder.apply_body(request.body.clone(), None).await;
+            #[cfg(feature = "cache")]
+            let uncached = crate::Uncached::default();
+            #[cfg(feature = "cache")]
+            let builder = builder.with_extension(uncached.clone());
             let response = send(builder, &request, Some(&origin)).await?;
+            #[cfg(feature = "cache")]
+            let response = uncached.take().unwrap_or(response);
             let status = response.status();
             if needs_permission {
                 check_access(response.headers(), &origin_header, has_credentials)?;
@@ -207,6 +221,14 @@ impl ScriptClients {
             let status_text = status_text(&response);
             let mut url = request.url;
             url.set_fragment(None);
+            let response = crate::limit_body(response);
+            let body = match body_sink {
+                Some(sink) => {
+                    crate::spawn(pass_on_body(response, sink, _permit));
+                    Bytes::new()
+                }
+                None => response.bytes().await?,
+            };
             return Ok(ScriptResponse {
                 kind,
                 url: url.into(),
@@ -214,7 +236,7 @@ impl ScriptClients {
                 status: status.as_u16(),
                 status_text,
                 headers,
-                body: crate::limit_body(response).bytes().await?,
+                body,
             });
         }
     }
@@ -281,7 +303,30 @@ impl ScriptClients {
     pub async fn clear_cache(&self) {}
 }
 
-fn blocked<T>(reason: &str) -> Result<T, ProviderError> {
+/// Give `sink` the parts of the body as they arrive.
+async fn pass_on_body(
+    mut response: reqwest::Response,
+    sink: BodySink,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+) {
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                if !sink.send(BodyPart::Data(chunk)) {
+                    return;
+                }
+            }
+            Ok(None) => break,
+            Err(error) => {
+                sink.send(BodyPart::Error(error.to_string()));
+                return;
+            }
+        }
+    }
+    sink.send(BodyPart::End);
+}
+
+pub(crate) fn blocked<T>(reason: &str) -> Result<T, ProviderError> {
     Err(ProviderError::Blocked(reason.to_string()))
 }
 
@@ -317,7 +362,7 @@ fn status_text(response: &reqwest::Response) -> String {
 }
 
 /// Whether scripts of `origin` may make a request to `url` at all
-fn check_url(url: &Url, origin: &Origin) -> Result<(), ProviderError> {
+pub(crate) fn check_url(url: &Url, origin: &Origin) -> Result<(), ProviderError> {
     if !matches!(url.scheme(), "http" | "https") {
         return blocked("the URL is not an HTTP URL");
     }

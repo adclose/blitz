@@ -1,10 +1,11 @@
     // The Fetch API, on top of the `__blitz_fetch` native. That one decides what a script may
-    // request and what it gets to see; nothing here is needed for security. Bodies are
-    // read as a whole, so there are no streams.
+    // request and what it gets to see; nothing here is needed for security.
     // What `XMLHttpRequest` needs of it
     let internalFetch;
     if (typeof globalThis.fetch !== "function") {
         const nativeFetch = __blitz_fetch;
+        const readBody = __blitz_read_body;
+        const cancelBody = __blitz_cancel_body;
         const secret = {};
 
         class Headers {
@@ -162,6 +163,51 @@
             return form;
         };
 
+        // A body that is still being loaded
+        class Incoming {
+            #native;
+            #error;
+            #reject;
+            constructor(native) { this.#native = native; }
+            // A buffer with what has arrived or with everything, or `null` if there is nothing left
+            read(all) {
+                return new Promise((resolve, reject) => {
+                    if (this.#error) throw this.#error.reason;
+                    this.#reject = reject;
+                    const next = () => {
+                        if (this.#error) return;
+                        try {
+                            const buffer = readBody(this.#native, all, next);
+                            if (buffer !== undefined) resolve(buffer);
+                        } catch (error) {
+                            reject(error);
+                        }
+                    };
+                    next();
+                });
+            }
+            cancel(reason) {
+                if (this.#error) return;
+                this.#error = { reason };
+                cancelBody(this.#native);
+                this.#reject?.(reason);
+            }
+            // `onAbort` gets what makes the stream fail.
+            stream(onAbort) {
+                return streams().streamOfBytes.make({
+                    start: (controller) => onAbort((reason) => controller.error(reason)),
+                    pull: async (controller) => {
+                        const buffer = await this.read(false);
+                        if (buffer) controller.enqueue(new Uint8Array(buffer));
+                        else controller.close();
+                    },
+                    cancel: (reason) => this.cancel(reason),
+                });
+            }
+        }
+        const isStream = (value) => value instanceof Object && Symbol.asyncIterator in value &&
+            streams().streamOfBytes.is(value);
+
         // The bytes of a body, which nothing else refers to, and its content type
         const extract = (body) => {
             if (body instanceof ArrayBuffer) return [new Uint8Array(body.slice(0)), null];
@@ -182,28 +228,81 @@
         };
 
         class Body {
-            // `null` or an `Uint8Array`
+            // What the body is: `null`, an `Uint8Array`, an `Incoming`, or a stream once somebody
+            // needs one
             #bytes = null;
+            #incoming = null;
+            #stream = null;
             #used = false;
+            #abort = null;
             #headers;
             constructor(key, body, headers) {
                 if (key !== secret) throw new TypeError("Illegal constructor");
                 this.#headers = headers;
                 if (body === null || body === undefined) return;
-                const [bytes, type] = extract(body);
-                this.#bytes = bytes;
-                if (type && !headers.has("content-type")) headers.set("content-type", type);
+                if (body instanceof Incoming) {
+                    this.#incoming = body;
+                } else if (isStream(body)) {
+                    const { isUsed, isLocked } = streams().streamOfBytes;
+                    if (isUsed(body) || isLocked(body)) throw new TypeError("The stream was already used");
+                    this.#stream = body;
+                } else {
+                    const [bytes, type] = extract(body);
+                    this.#bytes = bytes;
+                    if (type && !headers.has("content-type")) headers.set("content-type", type);
+                }
+            }
+            #check() {
+                if (this.bodyUsed || (this.#stream && this.#stream.locked)) {
+                    throw new TypeError("The body was already used");
+                }
             }
             static bytesOf(key, body) {
                 if (key !== secret) throw new TypeError("Illegal invocation");
-                if (body.#used) throw new TypeError("The body was already used");
+                body.#check();
                 return body.#bytes;
             }
-            get bodyUsed() { return this.#used; }
+            // What another object can be made of
+            static copyOf(key, body) {
+                if (key !== secret) throw new TypeError("Illegal invocation");
+                body.#check();
+                if (body.#bytes) return body.#bytes;
+                if (!body.#incoming && !body.#stream) return null;
+                const [own, other] = body.body.tee();
+                body.#stream = own;
+                return other;
+            }
+            // Makes the rest of the body fail.
+            static abort(key, body, reason) {
+                if (key !== secret) throw new TypeError("Illegal invocation");
+                body.#incoming?.cancel(reason);
+                body.#abort?.(reason);
+            }
+            get body() {
+                if (this.#stream) return this.#stream;
+                if (this.#incoming) {
+                    this.#stream = this.#incoming.stream((abort) => { this.#abort = abort; });
+                } else if (this.#bytes) {
+                    const bytes = this.#bytes;
+                    this.#stream = streams().streamOfBytes.make({
+                        start(controller) {
+                            if (bytes.byteLength > 0) controller.enqueue(bytes);
+                            controller.close();
+                        },
+                    });
+                    this.#bytes = null;
+                }
+                return this.#stream;
+            }
+            get bodyUsed() {
+                return this.#used || (this.#stream !== null && streams().streamOfBytes.isUsed(this.#stream));
+            }
             async bytes() {
-                if (this.#used) throw new TypeError("The body was already used");
-                if (this.#bytes) this.#used = true;
-                return this.#bytes ?? new Uint8Array();
+                this.#check();
+                if (this.#stream) return streams().bytesOfStream(this.#stream);
+                if (this.#bytes || this.#incoming) this.#used = true;
+                if (!this.#incoming) return this.#bytes ?? new Uint8Array();
+                return new Uint8Array(await this.#incoming.read(true) ?? 0);
             }
             async arrayBuffer() {
                 const bytes = await this.bytes();
@@ -254,7 +353,7 @@
                 if (/^(connect|trace|track)$/i.test(method) || !/^[!#$%&'*+\-.^_`|~\w]+$/.test(method)) {
                     throw new TypeError(`Invalid method: ${method}`);
                 }
-                const body = init.body ?? (from ? Body.bytesOf(secret, from) : null);
+                const body = init.body ?? (from ? Body.copyOf(secret, from) : null);
                 if (body !== null && (method === "GET" || method === "HEAD")) {
                     throw new TypeError("A request with this method can't have a body");
                 }
@@ -276,7 +375,6 @@
                 });
             }
             clone() {
-                Body.bytesOf(secret, this);
                 return new Request(this);
             }
         }
@@ -308,7 +406,7 @@
             get ok() { return this.status >= 200 && this.status <= 299; }
             clone() {
                 const { url, type, redirected } = this;
-                return new Response(Body.bytesOf(secret, this), this, { key: secret, url, type, redirected });
+                return new Response(Body.copyOf(secret, this), this, { key: secret, url, type, redirected });
             }
             static json(data, init = {}) {
                 const headers = new Headers(init?.headers);
@@ -323,18 +421,20 @@
 
         // Send a request, and call `callback` with a response or with `undefined` and an error.
         // If there is a response already, or without a callback, this returns it instead.
-        const send = (request, callback, needsPreflight = false) => {
+        // The body of the response can arrive later if it `isStreamed`.
+        const send = (request, callback, needsPreflight = false, isStreamed = false) => {
             const { url, method, headers, mode, credentials, redirect, cache } = request;
             const convert = ([status, url, body, type, redirected, flat, statusText]) => {
                 const headers = [];
                 for (let i = 0; i < flat.length; i += 2) headers.push([flat[i], flat[i + 1]]);
                 const isEmpty = method === "HEAD" || status === 0 || hasNullBody(status);
+                if (!isEmpty && !(body instanceof ArrayBuffer)) body = new Incoming(body);
                 return new Response(isEmpty ? null : body, { status, statusText, headers },
                     { key: secret, url, type, redirected });
             };
             const response = nativeFetch(
                 url, method, [...headers].flat(), Body.bytesOf(secret, request)?.buffer,
-                [mode, credentials, redirect, cache, needsPreflight],
+                [mode, credentials, redirect, cache, needsPreflight, isStreamed],
                 callback && ((response, error) => {
                     if (response) callback(convert(response));
                     else callback(undefined, error);
@@ -348,18 +448,31 @@
         globalThis.Headers = Headers;
         globalThis.Request = Request;
         globalThis.Response = Response;
-        globalThis.fetch = function fetch(input, init) {
-            return new Promise((resolve, reject) => {
-                const request = new Request(input, init);
-                const { signal } = request;
+        globalThis.fetch = async function fetch(input, init) {
+            let request = new Request(input, init);
+            const { signal } = request;
+            signal.throwIfAborted();
+            if (isStream(init?.body)) {
+                // It can only be sent as a whole.
+                const { bytesOfStream } = streams();
+                request = new Request(request, { body: await bytesOfStream(request.body) });
                 signal.throwIfAborted();
-                signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-                const response = send(request, (response, error) => {
-                    if (response) resolve(response);
-                    else reject(error);
-                });
+            }
+            return new Promise((resolve, reject) => {
+                let received;
+                signal.addEventListener("abort", () => {
+                    reject(signal.reason);
+                    if (received) Body.abort(secret, received, signal.reason);
+                }, { once: true });
+                const receive = (response, error) => {
+                    if (!response) return reject(error);
+                    received = response;
+                    if (signal.aborted) Body.abort(secret, response, signal.reason);
+                    resolve(response);
+                };
+                const response = send(request, receive, false, true);
                 // Otherwise it is on its way.
-                if (response) resolve(response);
+                if (response) receive(response);
             });
         };
     }

@@ -3,9 +3,9 @@
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
-use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
+use boa_engine::{Context, JsArgs, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
 
-use super::{css, events, fetch, media, timers, window};
+use super::{bodies, css, events, fetch, media, timers, window};
 use crate::dom::node_wrapper;
 use crate::state::DomCtx;
 
@@ -21,15 +21,31 @@ pub(super) const FRAMES_JS: &str = concat!(
     "})();\n",
 );
 
+/// Scripts that only run once something needs them. The bootstrap script knows them by their index.
+const LAZY_JS: &[&str] = &[
+    include_str!("bootstrap/streams.js"),
+    include_str!("bootstrap/sockets.js"),
+];
+
+/// `__blitz_lazy(index)`: the result of one of [`LAZY_JS`]
+fn run_lazy_script(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let index = args.get_or_undefined(0).to_u32(context)? as usize;
+    context.eval(Source::from_bytes(LAZY_JS[index]))
+}
+
 pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
 
 // Concatenate into one IIFE to preserve shared lexical bindings, installation
 // order, and short-circuiting on errors. Geometry remains a separate evaluation.
 pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n(function () {\n",
+    include_str!("bootstrap/lazy.js"),
+    "\n",
     include_str!("bootstrap/url_search_params.js"),
     "\n",
     include_str!("bootstrap/window.js"),
+    "\n",
+    include_str!("bootstrap/encoding.js"),
     "\n",
     include_str!("bootstrap/blob.js"),
     "\n",
@@ -152,6 +168,9 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     // Resource fetch backing the bootstrap's `fetch()`
     register_global_fn(context, "__blitz_fetch", 6, fetch::fetch);
     register_global_fn(context, "__blitz_decode", 2, fetch::decode);
+    register_global_fn(context, "__blitz_read_body", 3, bodies::read);
+    register_global_fn(context, "__blitz_cancel_body", 1, bodies::cancel);
+    register_global_fn(context, "__blitz_lazy", 1, run_lazy_script);
 
     // `Range`
     use crate::dom::range;
@@ -195,11 +214,14 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
             crate::dom::custom_elements::FUNCTIONS,
         ),
         ("__blitz_collections", crate::dom::collections::FUNCTIONS),
+        ("__blitz_encoding", crate::dom::encoding::FUNCTIONS),
         ("__blitz_environment", crate::dom::environment::FUNCTIONS),
         ("__blitz_forms", crate::dom::forms::FUNCTIONS),
         ("__blitz_shadow", crate::dom::shadow::FUNCTIONS),
         ("__blitz_frames", crate::dom::frames::FUNCTIONS),
         ("__blitz_history", crate::dom::history::FUNCTIONS),
+        ("__blitz_sockets", super::sockets::FUNCTIONS),
+        ("__blitz_channels", crate::channels::FUNCTIONS),
         ("__blitz_storage", crate::dom::storage::FUNCTIONS),
         ("__blitz_blob", crate::dom::storage::BLOB_FUNCTIONS),
     ] {

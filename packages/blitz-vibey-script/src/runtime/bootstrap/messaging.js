@@ -111,6 +111,46 @@
     }
     define(globalThis, { MessagePort, MessageChannel });
 
+    // https://html.spec.whatwg.org/#broadcasting-to-other-browsing-contexts
+    const [openChannel, postToChannel, closeChannel] = __blitz_channels;
+    delete globalThis.__blitz_channels;
+    class BroadcastChannel extends EventTarget {
+        #name;
+        #id;
+        constructor(name) {
+            if (arguments.length === 0) throw new TypeError("A name is required");
+            super();
+            this.#name = String(name);
+            this.#id = openChannel(this.#name);
+            listening.set(this.#id, this);
+        }
+        get name() { return this.#name; }
+        postMessage(message) {
+            if (arguments.length === 0) throw new TypeError("A message is required");
+            if (this.#id === null) throw new DOMException("The channel is closed", "InvalidStateError");
+            send((data) => postToChannel(this.#name, this.#id, data), serialize(message));
+        }
+        close() {
+            if (this.#id === null) return;
+            listening.delete(this.#id);
+            closeChannel(this.#name, this.#id);
+            this.#id = null;
+        }
+    }
+    for (const event of ["message", "messageerror"]) {
+        const values = new WeakMap();
+        Object.defineProperty(BroadcastChannel.prototype, `on${event}`, {
+            configurable: true,
+            enumerable: true,
+            get() { return values.get(this) ?? null; },
+            set(handler) { values.set(this, typeof handler === "function" ? handler : null); },
+        });
+    }
+    Object.defineProperty(BroadcastChannel.prototype, Symbol.toStringTag, {
+        value: "BroadcastChannel", configurable: true,
+    });
+    define(globalThis, { BroadcastChannel });
+
     setMessageCallback((port, data, origin, source, ids) => {
         const ports = ids.map(createPort);
         const event = new MessageEvent("message", {

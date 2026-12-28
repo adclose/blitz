@@ -54,9 +54,21 @@ pub(crate) struct Message {
     port: Option<u64>,
     data: JsValueStore,
     /// The origin and the window of the sender
-    source: Option<(String, WindowId)>,
+    source: Option<(String, Option<WindowId>)>,
     /// The ports that come with it
     ports: Vec<u64>,
+}
+
+impl Message {
+    /// A message for the `BroadcastChannel` that has the number `port`
+    pub fn broadcast(port: u64, data: JsValueStore, origin: &str) -> Self {
+        Self {
+            port: Some(port),
+            data,
+            source: Some((origin.to_string(), None)),
+            ports: Vec::new(),
+        }
+    }
 }
 
 /// One end of a `MessageChannel`
@@ -77,7 +89,7 @@ impl DomCtx {
         }
     }
 
-    pub(super) fn page(&self) -> JsResult<Rc<Page>> {
+    pub(crate) fn page(&self) -> JsResult<Rc<Page>> {
         self.frame
             .page
             .upgrade()
@@ -512,7 +524,7 @@ fn post_message(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResul
         target.receive(Message {
             port: None,
             data,
-            source: Some((origin, ctx.frame.window)),
+            source: Some((origin, Some(ctx.frame.window))),
             ports,
         });
     }
@@ -637,6 +649,7 @@ impl DomCtx {
         context: &mut Context,
     ) -> JsResult<()> {
         if let Some(id) = message.port
+            && message.source.is_none()
             && !self.page()?.ports.borrow().contains_key(&id)
         {
             // It has been closed.
@@ -654,7 +667,10 @@ impl DomCtx {
             .port
             .map_or(JsValue::null(), |id| (id as f64).into());
         let (origin, source) = match message.source {
-            Some((origin, source)) => (js_str(&origin), JsValue::from(source)),
+            Some((origin, source)) => (
+                js_str(&origin),
+                source.map_or(JsValue::null(), JsValue::from),
+            ),
             None => (js_string!("").into(), JsValue::null()),
         };
         let args = [port, data, origin, source, ports.into()];

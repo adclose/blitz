@@ -25,6 +25,8 @@ pub use cookies::CookieJar;
 mod redirect;
 #[cfg(not(target_arch = "wasm32"))]
 mod script;
+#[cfg(not(target_arch = "wasm32"))]
+mod socket;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod body_limit;
@@ -87,7 +89,70 @@ fn limit_response<'a>(
     extensions: &'a mut blitz_traits::net::http::Extensions,
     next: reqwest_middleware::Next<'a>,
 ) -> Pin<Box<dyn Future<Output = reqwest_middleware::Result<reqwest::Response>> + Send + 'a>> {
-    Box::pin(async move { next.run(request, extensions).await.map(limit_body) })
+    Box::pin(async move {
+        let response = limit_body(next.run(request, extensions).await?);
+        if let Some(uncached) = extensions.get::<Uncached>()
+            && !may_cache(&response)
+        {
+            return Ok(uncached.keep(response));
+        }
+        Ok(response)
+    })
+}
+
+/// Takes a response past the cache, which would wait for the whole body even if it can't store it
+#[cfg(feature = "cache")]
+#[derive(Clone, Default)]
+struct Uncached(Arc<Mutex<Option<reqwest::Response>>>);
+
+#[cfg(feature = "cache")]
+impl Uncached {
+    fn take(&self) -> Option<reqwest::Response> {
+        self.0.lock().unwrap().take()
+    }
+
+    /// Returns what the cache gets instead.
+    fn keep(&self, response: reqwest::Response) -> reqwest::Response {
+        use blitz_traits::net::http::{self, header};
+        use reqwest::ResponseBuilderExt as _;
+
+        let placeholder = http::Response::builder()
+            .url(response.url().clone())
+            .status(response.status())
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(reqwest::Body::default());
+        *self.0.lock().unwrap() = Some(response);
+        placeholder.unwrap().into()
+    }
+}
+
+/// Whether it could make sense to store a response
+#[cfg(feature = "cache")]
+fn may_cache(response: &reqwest::Response) -> bool {
+    use blitz_traits::net::http::header;
+
+    let headers = response.headers();
+    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return true;
+    }
+    let text = |name: header::HeaderName| {
+        let value = headers.get(name).and_then(|value| value.to_str().ok());
+        value.unwrap_or_default().to_ascii_lowercase()
+    };
+    if text(header::CACHE_CONTROL).contains("no-store")
+        || text(header::CONTENT_TYPE).starts_with("text/event-stream")
+    {
+        return false;
+    }
+    [
+        header::CACHE_CONTROL,
+        header::EXPIRES,
+        header::ETAG,
+        header::LAST_MODIFIED,
+        header::CONTENT_LENGTH,
+    ]
+    .iter()
+    .any(|name| headers.contains_key(name))
 }
 
 #[cfg(feature = "cache")]
@@ -450,6 +515,29 @@ impl NetProvider for Provider {
             waker.wake(doc_id);
         });
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_socket(
+        &self,
+        doc_id: usize,
+        request: blitz_traits::net::SocketRequest,
+        report: blitz_traits::net::SocketCallback,
+    ) -> Option<blitz_traits::net::SocketSender> {
+        let clients = self.script_clients.clone();
+        let waker = self.waker.clone();
+        let (sender, commands) = tokio::sync::mpsc::unbounded_channel();
+        spawn(async move {
+            let report = move |event| {
+                report(event);
+                waker.wake(doc_id);
+            };
+            socket::run(clients, request, commands, report).await;
+        });
+        Some(Box::new(move |command| {
+            // This fails when the connection is closed already.
+            let _ = sender.send(command);
+        }))
+    }
 }
 
 struct AbortFetch<F, T> {
@@ -744,6 +832,7 @@ mod tests {
                 redirect: RedirectMode::Follow,
                 may_use_cache: false,
                 needs_preflight: false,
+                body_sink: None,
             };
             let response = runtime.block_on(async {
                 let (tx, rx) = tokio::sync::oneshot::channel();
@@ -787,5 +876,149 @@ mod tests {
             assert!(body.len() < MIB / 100);
             assert!(respond("Content-Encoding: gzip\r\n", body).is_err());
         }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// Parts of a body arrive before the response is complete, also if it could go to the cache.
+    #[test]
+    fn bodies_arrive_in_parts() {
+        use blitz_traits::net::{
+            AbortSignal, BodyPart, BodySink, CredentialsMode, RedirectMode, RequestMode,
+            ScriptRequest,
+        };
+
+        for may_use_cache in [false, true] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url: Url = format!("http://{}/", listener.local_addr().unwrap())
+                .parse()
+                .unwrap();
+            let (go_on, wait) = std::sync::mpsc::channel::<()>();
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n";
+                stream.write_all(head.as_bytes()).unwrap();
+                wait.recv().unwrap();
+                stream.write_all(b"3\r\ntwo\r\n0\r\n\r\n").unwrap();
+            });
+            let (sender, mut parts) = tokio::sync::mpsc::unbounded_channel();
+            let mut request = Request::get(url.clone());
+            request.signal = Some(AbortSignal::default());
+            let request = ScriptRequest {
+                origin: url.origin(),
+                request,
+                mode: RequestMode::Cors,
+                credentials: CredentialsMode::SameOrigin,
+                redirect: RedirectMode::Follow,
+                may_use_cache,
+                needs_preflight: false,
+                body_sink: Some(BodySink(Arc::new(move |part| sender.send(part).is_ok()))),
+            };
+            runtime().block_on(async {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let callback = Box::new(move |response| drop(tx.send(response)));
+                let provider = Provider::new(None);
+                provider.fetch_for_script(0, request, callback);
+                let response = rx.await.unwrap().unwrap();
+                assert_eq!((response.status, response.body.len()), (200, 0));
+                let is = |part: Option<BodyPart>, text: &str| {
+                    assert!(matches!(part, Some(BodyPart::Data(data)) if data == text));
+                };
+                is(parts.recv().await, "one");
+                go_on.send(()).unwrap();
+                is(parts.recv().await, "two");
+                assert!(matches!(parts.recv().await, Some(BodyPart::End)));
+            });
+        }
+    }
+
+    #[test]
+    fn web_sockets() {
+        use blitz_traits::net::{SocketCommand, SocketEvent, SocketRequest};
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::{Message, handshake::server as handshake};
+
+        runtime().block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/chat", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let check = |request: &handshake::Request, mut response: handshake::Response| {
+                        assert_eq!(request.uri(), "/chat");
+                        assert_eq!(request.headers()["origin"], "http://page.test");
+                        let protocols = request.headers().get("sec-websocket-protocol");
+                        if protocols.is_some_and(|it| it == "a, b") {
+                            let headers = response.headers_mut();
+                            headers.insert("sec-websocket-protocol", "b".parse().unwrap());
+                        }
+                        Ok(response)
+                    };
+                    let socket = tokio_tungstenite::accept_hdr_async(stream, check).await;
+                    let mut socket = socket.unwrap();
+                    while let Some(Ok(message)) = socket.next().await {
+                        match message {
+                            Message::Text(text) if text == "bye" => {
+                                let code = 4001.into();
+                                let reason = "enough".into();
+                                let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame { code, reason };
+                                let _ = socket.close(Some(frame)).await;
+                            }
+                            Message::Text(_) | Message::Binary(_) => socket.send(message).await.unwrap(),
+                            _ => {}
+                        }
+                    }
+                }
+            });
+            let provider = Provider::new(None);
+            let open = |protocols: &[&str]| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                let request = SocketRequest {
+                    request: Request::get(url.parse().unwrap()),
+                    origin: "http://page.test".parse::<Url>().unwrap().origin(),
+                    protocols: protocols.iter().map(|it| it.to_string()).collect(),
+                };
+                let report = Box::new(move |event| drop(tx.send(event)));
+                (provider.open_socket(0, request, report).unwrap(), rx)
+            };
+
+            let (send, mut events) = open(&["a", "b"]);
+            let opened = events.recv().await;
+            assert!(matches!(opened, Some(SocketEvent::Opened { protocol }) if protocol == "b"));
+            send(SocketCommand::Text("é".to_string()));
+            assert!(matches!(events.recv().await, Some(SocketEvent::Sent(2))));
+            assert!(matches!(events.recv().await, Some(SocketEvent::Text(text)) if text == "é"));
+            send(SocketCommand::Binary(Bytes::from_static(&[1, 2])));
+            assert!(matches!(events.recv().await, Some(SocketEvent::Sent(2))));
+            assert!(matches!(events.recv().await, Some(SocketEvent::Binary(data)) if data == [1, 2][..]));
+            send(SocketCommand::Text("bye".to_string()));
+            assert!(matches!(events.recv().await, Some(SocketEvent::Sent(3))));
+            let closed = events.recv().await;
+            assert!(
+                matches!(&closed, Some(SocketEvent::Closed { code: 4001, reason, was_clean: true }) if reason == "enough"),
+                "{closed:?}"
+            );
+            assert!(events.recv().await.is_none());
+
+            let (send, mut events) = open(&[]);
+            assert!(matches!(events.recv().await, Some(SocketEvent::Opened { .. })));
+            send(SocketCommand::Close(Some((3000, "done".to_string()))));
+            let closed = events.recv().await;
+            assert!(
+                matches!(closed, Some(SocketEvent::Closed { code: 3000, was_clean: true, .. })),
+                "{closed:?}"
+            );
+
+            // The server doesn't know this protocol.
+            let (_send, mut events) = open(&["c"]);
+            assert!(matches!(events.recv().await, Some(SocketEvent::Failed(_))));
+            let closed = events.recv().await;
+            assert!(matches!(closed, Some(SocketEvent::Closed { code: 1006, was_clean: false, .. })));
+        });
     }
 }

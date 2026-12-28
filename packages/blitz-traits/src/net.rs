@@ -28,6 +28,19 @@ pub trait NetProvider: Send + Sync + 'static {
         callback(Err("requests of scripts are not supported".to_string()));
     }
 
+    /// Open a WebSocket connection for a script. `report` is told what happens, on any thread.
+    /// The connection is closed when the sender that this returns is dropped.
+    ///
+    /// Not supported by default.
+    fn open_socket(
+        &self,
+        _doc_id: usize,
+        _request: SocketRequest,
+        _report: SocketCallback,
+    ) -> Option<SocketSender> {
+        None
+    }
+
     /// Whether this provider is a no-op (e.g. `DummyNetProvider`) that will never
     /// deliver resources. When true, callers must NOT register resources as
     /// "pending critical" — doing so blocks painting forever, since the
@@ -130,6 +143,79 @@ pub struct ScriptRequest {
     /// Whether another origin has to be asked first even if any page could make the request with
     /// a form
     pub needs_preflight: bool,
+    /// Gets the body in parts, after the callback has been given a response without one. Without
+    /// this the callback waits for the body.
+    pub body_sink: Option<BodySink>,
+}
+
+/// What receives a body in parts, on any thread
+#[derive(Clone)]
+pub struct BodySink(pub Arc<dyn Fn(BodyPart) -> bool + Send + Sync>);
+
+impl BodySink {
+    /// Returns whether the rest is wanted.
+    pub fn send(&self, part: BodyPart) -> bool {
+        (self.0)(part)
+    }
+}
+
+impl std::fmt::Debug for BodySink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BodySink")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum BodyPart {
+    Data(Bytes),
+    /// The body is complete.
+    End,
+    /// The rest can't be loaded.
+    Error(String),
+}
+
+/// A WebSocket connection that a script wants to open
+#[derive(Debug, Clone)]
+pub struct SocketRequest {
+    /// The URL can have the scheme `ws` or `wss`.
+    pub request: Request,
+    /// The origin of the document that the script belongs to
+    pub origin: Origin,
+    /// The protocols that the server can choose from
+    pub protocols: Vec<String>,
+}
+
+pub type SocketCallback = Box<dyn Fn(SocketEvent) + Send + Sync + 'static>;
+pub type SocketSender = Box<dyn Fn(SocketCommand) + Send + Sync + 'static>;
+
+/// What happens to a WebSocket connection
+#[derive(Debug, Clone)]
+pub enum SocketEvent {
+    /// This has the protocol that the server has chosen, which can be empty.
+    Opened {
+        protocol: String,
+    },
+    Text(String),
+    Binary(Bytes),
+    /// A message of this many bytes has been sent.
+    Sent(usize),
+    /// Something went wrong. [`Closed`](Self::Closed) follows.
+    Failed(String),
+    /// This is the last event.
+    Closed {
+        code: u16,
+        reason: String,
+        was_clean: bool,
+    },
+}
+
+/// What a script does with a WebSocket connection
+#[derive(Debug, Clone)]
+pub enum SocketCommand {
+    Text(String),
+    Binary(Bytes),
+    /// With the code and the reason to give, if any
+    Close(Option<(u16, String)>),
 }
 
 /// <https://fetch.spec.whatwg.org/#concept-request-mode>

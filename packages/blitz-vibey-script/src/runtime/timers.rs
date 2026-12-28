@@ -159,7 +159,12 @@ impl ScriptRuntime {
     /// Pass on the messages that have arrived. Returns whether there were any.
     pub fn deliver_messages(&mut self) -> bool {
         // Those that are sent in the meantime have to wait.
-        let count = self.ctx.state.borrow().messages.len();
+        let count = {
+            let mut state = self.ctx.state.borrow_mut();
+            let broadcast = state.channel_inbox.take();
+            state.messages.extend(broadcast);
+            state.messages.len()
+        };
         for _ in 0..count {
             let ctx = self.ctx.clone();
             ctx.deliver_message(&mut self.context);

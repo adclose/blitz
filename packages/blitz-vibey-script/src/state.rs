@@ -13,11 +13,13 @@ use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string};
 
+use crate::channels::ChannelInbox;
 use crate::clock::ScriptClock;
 use crate::dom::frames::Message;
 use crate::fetch::ScriptFetcher;
 use crate::frames::Frame;
 use crate::runtime::scripts::{ScriptQueue, Sources};
+use crate::runtime::sockets::Sockets;
 use crate::runtime::{BlitzModuleLoader, NetworkRequests};
 use crate::storage::{StorageArea, StorageInbox};
 use crate::timers::TimerQueue;
@@ -213,6 +215,10 @@ pub(crate) struct RuntimeState {
     pub storage_areas: [Option<StorageArea>; 2],
     /// The changes that other documents have made to it
     pub storage_inbox: Arc<StorageInbox>,
+    /// What other documents have sent to its `BroadcastChannel`s
+    pub channel_inbox: Arc<ChannelInbox>,
+    /// The WebSocket connections
+    pub sockets: Sockets,
     /// The session history, which that of the browser replaces for the page itself
     pub history: Option<Arc<dyn crate::history::SessionHistory>>,
     /// The entries of the history that the user or a script goes to
@@ -304,6 +310,7 @@ impl DomCtx {
             clock,
             network_requests: NetworkRequests::new(Arc::clone(&waker)),
             storage_inbox: Arc::new(StorageInbox::new(Arc::clone(&waker))),
+            channel_inbox: Arc::new(ChannelInbox::new(Arc::clone(&waker))),
             waker,
             url: frame.url.clone(),
             ..Default::default()

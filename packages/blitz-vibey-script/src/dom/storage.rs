@@ -39,7 +39,7 @@ impl DomCtx {
 
     /// What identifies the data that this document has access to. Documents with an origin of
     /// their own have none.
-    fn storage_key(&self) -> Option<String> {
+    pub fn storage_key(&self) -> Option<String> {
         let frame = &self.frame;
         if !frame.origin.is_tuple() {
             if frame.is_in_frame() {

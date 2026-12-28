@@ -30,6 +30,7 @@
 #![allow(clippy::collapsible_if)]
 
 mod blob;
+mod channels;
 mod clock;
 mod cookies;
 mod document;

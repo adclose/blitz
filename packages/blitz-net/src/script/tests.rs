@@ -80,6 +80,7 @@ fn request(origin: &str, url: Url) -> ScriptRequest {
         redirect: RedirectMode::Follow,
         may_use_cache: false,
         needs_preflight: false,
+        body_sink: None,
     }
 }
 

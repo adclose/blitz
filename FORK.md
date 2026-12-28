@@ -113,8 +113,12 @@ anything else, use upstream. The licenses are unchanged.
 - Setting a style property to the value that it already has doesn't restyle the element.
 - Responses larger than 256 MiB, after decompression, are refused.
 - `fetch()` and `XMLHttpRequest` work over the network, with `FormData` and abort signals. Other origins have to
-  allow access with CORS, which `blitz-net` checks. Other sites only get cookies that allow this. Bodies
-  can't be streamed, and permissions from preflight requests aren't remembered.
+  allow access with CORS, which `blitz-net` checks. Other sites only get cookies that allow this.
+  Permissions from preflight requests aren't remembered.
+- Streams: `ReadableStream`, `WritableStream`, `TransformStream` and text decoding in parts. The bodies of responses
+  arrive in parts, bodies of requests are sent as a whole.
+- `WebSocket`, `EventSource`, and `BroadcastChannel` between the tabs and frames of an origin. The WebSocket protocol is
+  handled by `tungstenite`, over connections that `reqwest` makes.
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
 

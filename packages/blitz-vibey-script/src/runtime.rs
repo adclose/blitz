@@ -19,6 +19,7 @@ pub(crate) use modules::BlitzModuleLoader;
 use modules::PageModuleLoader;
 use scripts::Sources;
 
+mod bodies;
 mod bootstrap;
 mod css;
 mod events;
@@ -28,6 +29,7 @@ pub(crate) use fetch::NetworkRequests;
 mod media;
 mod modules;
 pub(crate) mod scripts;
+pub(crate) mod sockets;
 mod timers;
 pub(crate) use timers::FRAME_INTERVAL;
 mod window;

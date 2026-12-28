@@ -1,0 +1,38 @@
+    // Scripts that define things which most pages don't use. They run when they are needed first.
+    const evaluateLazily = __blitz_lazy;
+    delete globalThis.__blitz_lazy;
+    const loadLazily = (index, provide) => {
+        let result;
+        return () => (result ??= evaluateLazily(index)(provide?.() ?? {}));
+    };
+    const defineLazily = (names, load) => {
+        for (const name of names) {
+            const define = (value) => Object.defineProperty(globalThis, name, {
+                value, writable: true, configurable: true, enumerable: false,
+            });
+            Object.defineProperty(globalThis, name, {
+                configurable: true,
+                get() {
+                    define(undefined);
+                    const value = load()[name];
+                    define(value);
+                    return value;
+                },
+                set: define,
+            });
+        }
+    };
+
+    const streams = loadLazily(0);
+    defineLazily([
+        "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamBYOBReader",
+        "ReadableStreamDefaultController", "ReadableByteStreamController",
+        "WritableStream", "WritableStreamDefaultWriter", "WritableStreamDefaultController",
+        "TransformStream", "TransformStreamDefaultController",
+        "ByteLengthQueuingStrategy", "CountQueuingStrategy", "TextDecoderStream", "TextEncoderStream",
+    ], streams);
+
+    const socketFunctions = __blitz_sockets;
+    delete globalThis.__blitz_sockets;
+    defineLazily(["WebSocket", "EventSource"],
+        loadLazily(1, () => ({ blobBytes, internalFetch, natives: socketFunctions })));

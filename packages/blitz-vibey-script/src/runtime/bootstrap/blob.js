@@ -56,6 +56,15 @@
         }
         async arrayBuffer() { return blobBytes.get(this).slice().buffer; }
         async bytes() { return blobBytes.get(this).slice(); }
+        stream() {
+            const bytes = blobBytes.get(this);
+            return streams().streamOfBytes.make({
+                start(controller) {
+                    if (bytes.length > 0) controller.enqueue(bytes.slice());
+                    controller.close();
+                },
+            });
+        }
         async text() { return new TextDecoder().decode(blobBytes.get(this)); }
         get [Symbol.toStringTag]() { return "Blob"; }
     }

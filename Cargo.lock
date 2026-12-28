@@ -892,6 +892,7 @@ dependencies = [
  "cookie_store",
  "data-url",
  "directories",
+ "futures-util",
  "http-body-util",
  "http-cache",
  "http-cache-reqwest",
@@ -900,6 +901,7 @@ dependencies = [
  "reqwest",
  "reqwest-middleware",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "url",
  "wasm-bindgen-futures",
@@ -8605,6 +8607,18 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "tokio-tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "17a073bfed563fa236697a068031408a93cd9522e08abf9933ead3e73411bd71"
+dependencies = [
+ "futures-util",
+ "log",
+ "tokio",
+ "tungstenite 0.30.0",
 ]
 
 [[package]]

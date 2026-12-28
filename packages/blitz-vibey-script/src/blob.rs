@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request, RequestSource};
-use blitz_traits::net::{ScriptCallback, ScriptRequest};
+use blitz_traits::net::{
+    ScriptCallback, ScriptRequest, SocketCallback, SocketRequest, SocketSender,
+};
 use url::{Origin, Url};
 
 #[derive(Clone)]
@@ -97,6 +99,15 @@ impl NetProvider for BlobProvider {
 
     fn fetch_for_script(&self, doc_id: usize, request: ScriptRequest, callback: ScriptCallback) {
         self.0.fetch_for_script(doc_id, request, callback);
+    }
+
+    fn open_socket(
+        &self,
+        doc_id: usize,
+        request: SocketRequest,
+        report: SocketCallback,
+    ) -> Option<SocketSender> {
+        self.0.open_socket(doc_id, request, report)
     }
 
     fn is_noop(&self) -> bool {

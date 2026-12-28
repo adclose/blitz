@@ -122,6 +122,7 @@
         defineEvent("MessageEvent", event, {
             data: null, origin: "", lastEventId: "", source: null, ports: [],
         });
+        defineEvent("CloseEvent", event, { wasClean: false, code: 0, reason: "" });
         defineEvent("PopStateEvent", event, { state: null });
         defineEvent("StorageEvent", event, {
             key: null, oldValue: null, newValue: null, url: "", storageArea: null,

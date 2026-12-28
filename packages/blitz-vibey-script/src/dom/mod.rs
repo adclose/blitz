@@ -11,6 +11,7 @@ pub(crate) mod collections;
 pub(crate) mod custom_elements;
 pub(crate) mod document;
 pub(crate) mod element;
+pub(crate) mod encoding;
 pub(crate) mod environment;
 pub(crate) mod event;
 pub(crate) mod forms;

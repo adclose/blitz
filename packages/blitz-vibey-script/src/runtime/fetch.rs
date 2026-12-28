@@ -7,14 +7,15 @@ use std::time::Duration;
 
 use blitz_traits::net::http::{HeaderName, HeaderValue, header};
 use blitz_traits::net::{
-    Body, CredentialsMode, HeaderMap, Method, RedirectMode, RequestMode, ResponseKind,
-    ScriptRequest, ScriptResponse,
+    AbortSignal, Body, CredentialsMode, HeaderMap, Method, RedirectMode, RequestMode, ResponseKind,
+    ScriptRequest, ScriptResponse, SocketEvent,
 };
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::{AlignedVec, JsArray, JsArrayBuffer};
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsString, JsValue};
 use url::Url;
 
+use super::bodies::{self, IncomingBody};
 use super::{ScriptRuntime, events::report_js_error};
 use crate::dom::dom_ctx;
 use crate::fetch::{FetchError, document_may_load};
@@ -22,16 +23,24 @@ use crate::fetch::{FetchError, document_may_load};
 /// How long a synchronous request may block the page
 const MAX_BLOCKING_TIME: Duration = Duration::from_secs(60);
 
-/// What a request over the network has resulted in
-struct Completed {
+/// What has arrived over the network for a request or a connection
+pub(super) enum Arrival {
+    Response(Result<ScriptResponse, String>),
+    /// A script that waits for a body can read it now.
+    Body,
+    Socket(SocketEvent),
+}
+
+/// What has arrived, and what for
+struct Arrived {
     id: u64,
-    result: Result<ScriptResponse, String>,
+    arrival: Arrival,
 }
 
 /// What requests share with the threads that they complete on
 #[derive(Default)]
-struct Shared {
-    completed: Mutex<Vec<Completed>>,
+pub(super) struct Shared {
+    completed: Mutex<Vec<Arrived>>,
     /// Notified when something is added to [`Self::completed`]
     has_completed: Condvar,
     waker: Arc<Mutex<Option<Waker>>>,
@@ -43,6 +52,10 @@ pub(crate) struct NetworkRequests {
     next_id: u64,
     /// What to call once a request has completed
     callbacks: HashMap<u64, JsObject>,
+    /// What to call once a body can be read
+    readers: HashMap<u64, JsObject>,
+    /// The bodies of the responses that haven't arrived yet
+    bodies: HashMap<u64, JsValue>,
     shared: Arc<Shared>,
 }
 
@@ -57,12 +70,27 @@ impl NetworkRequests {
             ..Default::default()
         }
     }
+
+    pub(super) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    pub(super) fn next_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Call `reader` once the body `id` can be read.
+    pub(super) fn wait(&mut self, id: u64, reader: JsObject) {
+        self.readers.insert(id, reader);
+    }
 }
 
 impl Shared {
-    fn complete(&self, id: u64, result: Result<ScriptResponse, String>) {
-        let completed = Completed { id, result };
-        self.completed.lock().unwrap().push(completed);
+    pub(super) fn add(&self, id: u64, arrival: Arrival) {
+        let arrived = Arrived { id, arrival };
+        self.completed.lock().unwrap().push(arrived);
         self.has_completed.notify_all();
         if let Some(waker) = self.waker.lock().unwrap().as_ref() {
             waker.wake_by_ref();
@@ -72,20 +100,26 @@ impl Shared {
     /// Block until the request `id` has completed.
     fn wait_for(&self, id: u64) -> Result<ScriptResponse, String> {
         let completed = self.completed.lock().unwrap();
-        let is_pending = |completed: &mut Vec<Completed>| completed.iter().all(|c| c.id != id);
+        let is_pending = |completed: &mut Vec<Arrived>| completed.iter().all(|c| c.id != id);
         let (mut completed, _) = self
             .has_completed
             .wait_timeout_while(completed, MAX_BLOCKING_TIME, is_pending)
             .unwrap();
-        match completed.iter().position(|completed| completed.id == id) {
-            Some(index) => completed.remove(index).result,
-            None => Err("it took too long".to_string()),
+        let index = completed.iter().position(|completed| completed.id == id);
+        match index.map(|index| completed.remove(index).arrival) {
+            Some(Arrival::Response(result)) => result,
+            _ => Err("it took too long".to_string()),
         }
     }
 }
 
 /// `[status, url, body, type, redirected, [name, value, …], statusText]`, as `bootstrap/fetch.js` expects it
-fn to_js(response: &ScriptResponse, context: &mut Context) -> JsResult<JsValue> {
+/// `body` is what the body will arrive in, if that isn't here yet.
+fn to_js(
+    response: &ScriptResponse,
+    body: Option<JsValue>,
+    context: &mut Context,
+) -> JsResult<JsValue> {
     let kind = match response.kind {
         ResponseKind::Basic => "basic",
         ResponseKind::Cors => "cors",
@@ -98,11 +132,17 @@ fn to_js(response: &ScriptResponse, context: &mut Context) -> JsResult<JsValue> 
         .flat_map(|(name, value)| [name.as_str().into(), value.as_bytes().escape_latin1()])
         .map(|text: std::borrow::Cow<'_, str>| JsString::from(&*text).into())
         .collect();
-    let body = AlignedVec::from_slice(0, &response.body);
+    let body = match body {
+        Some(body) => body,
+        None => {
+            let body = AlignedVec::from_slice(0, &response.body);
+            JsArrayBuffer::from_byte_block(body, context)?.into()
+        }
+    };
     let parts = [
         response.status.into(),
         JsString::from(response.url.as_str()).into(),
-        JsArrayBuffer::from_byte_block(body, context)?.into(),
+        body,
         JsString::from(kind).into(),
         response.redirected.into(),
         JsArray::from_iter(headers, context).into(),
@@ -298,6 +338,7 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     let may_use_cache = !matches!(option(3)?.as_str(), "no-store" | "reload" | "no-cache");
 
     let needs_preflight = options.get(4, context)?.to_boolean();
+    let is_streamed = options.get(5, context)?.to_boolean();
 
     let fetcher = ctx.state.borrow().fetcher.clone();
     let url = match ctx.base_url() {
@@ -319,7 +360,7 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         if let Ok(value) = HeaderValue::from_str(&blob.content_type) {
             response.headers.insert(header::CONTENT_TYPE, value);
         }
-        return to_js(&response, context);
+        return to_js(&response, None, context);
     }
 
     let is_http = matches!(url.scheme(), "http" | "https");
@@ -334,9 +375,9 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         _ => Err(FetchError::Forbidden(url.clone())),
     };
     match result {
-        Ok(body) => return to_js(&local_response(200, &url, body), context),
+        Ok(body) => return to_js(&local_response(200, &url, body), None, context),
         Err(FetchError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-            return to_js(&local_response(404, &url, Vec::new()), context);
+            return to_js(&local_response(404, &url, Vec::new()), None, context);
         }
         Err(FetchError::UnsupportedScheme(_))
             if is_http && !ctx.doc.borrow().net_provider.is_noop() => {}
@@ -359,8 +400,7 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     let (id, shared) = {
         let mut state = ctx.state.borrow_mut();
         let requests = &mut state.network_requests;
-        let id = requests.next_id;
-        requests.next_id += 1;
+        let id = requests.next_id();
         if let Some(callback) = &callback {
             requests.callbacks.insert(id, callback.clone());
         }
@@ -371,6 +411,9 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     request.method = method;
     request.headers = headers;
     request.body = body;
+    let incoming = is_streamed.then(|| IncomingBody::new(id, &shared));
+    let signal = AbortSignal::default();
+    request.signal = Some(signal.clone());
     let request = ScriptRequest {
         request,
         origin: ctx.frame.origin.clone(),
@@ -379,16 +422,25 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
         redirect,
         may_use_cache,
         needs_preflight,
+        body_sink: incoming.as_ref().map(IncomingBody::sink),
     };
+    if let Some(body) = incoming {
+        let body = bodies::to_js(body, signal);
+        ctx.state
+            .borrow_mut()
+            .network_requests
+            .bodies
+            .insert(id, body);
+    }
     let handle = Arc::clone(&shared);
-    let complete = Box::new(move |result| handle.complete(id, result));
+    let complete = Box::new(move |result| handle.add(id, Arrival::Response(result)));
     doc.net_provider
         .fetch_for_script(doc.id(), request, complete);
     drop(doc);
     if callback.is_none() {
         let response = shared.wait_for(id);
         let response = response.map_err(|error| network_error(&input, &error))?;
-        return to_js(&response, context);
+        return to_js(&response, None, context);
     }
     Ok(JsValue::undefined())
 }
@@ -401,15 +453,35 @@ impl ScriptRuntime {
         if completed.is_empty() {
             return false;
         }
-        for Completed { id, result } in completed {
-            let mut state = self.ctx.state.borrow_mut();
-            let callback = state.network_requests.callbacks.remove(&id);
-            drop(state);
+        for Arrived { id, arrival } in completed {
+            let (result, callback, body) = match arrival {
+                Arrival::Response(result) => {
+                    let requests = &mut self.ctx.state.borrow_mut().network_requests;
+                    let body = requests.bodies.remove(&id);
+                    (result, requests.callbacks.remove(&id), body)
+                }
+                Arrival::Body => {
+                    let mut state = self.ctx.state.borrow_mut();
+                    let reader = state.network_requests.readers.remove(&id);
+                    drop(state);
+                    self.read_body(reader);
+                    continue;
+                }
+                Arrival::Socket(event) => {
+                    self.report_socket_event(id, event);
+                    self.run_jobs("WebSocket");
+                    continue;
+                }
+            };
             let Some(callback) = callback else { continue };
 
             let context = &mut self.context;
             let args = match result {
-                Ok(response) => to_js(&response, context).map(|response| vec![response]),
+                Ok(response) => {
+                    // Not every provider gives bodies in parts.
+                    let body = body.filter(|_| response.body.is_empty());
+                    to_js(&response, body, context).map(|response| vec![response])
+                }
                 Err(error) => Err(JsNativeError::typ()
                     .with_message(format!("Failed to fetch: {error}"))
                     .into()),
@@ -425,5 +497,13 @@ impl ScriptRuntime {
         }
         self.run_jobs("fetch microtasks");
         true
+    }
+    /// Tell a script that it can read a body.
+    fn read_body(&mut self, reader: Option<JsObject>) {
+        let Some(reader) = reader else { return };
+        if let Err(error) = reader.call(&JsValue::undefined(), &[], &mut self.context) {
+            report_js_error(&self.ctx, &mut self.context, "body", &error);
+        }
+        self.run_jobs("body");
     }
 }
