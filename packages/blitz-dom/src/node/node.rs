@@ -983,6 +983,15 @@ impl Node {
                 f64::from(input.vertical_centering_offset(self.final_layout().content_box_height()))
             })
     }
+
+    /// Like [`Self::text_input_v_centering_offset`], but for the placeholder if that is painted
+    pub fn visible_text_v_centering_offset(&self) -> f64 {
+        self.element_data()
+            .and_then(|el| el.text_input_data())
+            .map_or(0.0, |input| {
+                f64::from(input.visible_centering_offset(self.final_layout().content_box_height()))
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

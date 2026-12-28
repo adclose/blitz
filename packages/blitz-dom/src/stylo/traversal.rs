@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use crate::StyleThreading;
 use crate::node::Node;
+use markup5ever::local_name;
 use style::global_style_data::STYLE_THREAD_POOL;
 use style::properties::ComputedValues;
 use style::selector_parser::RestyleDamage;
@@ -74,6 +75,7 @@ impl crate::document::BaseDocument {
         let token = RecalcStyle::pre_traverse(root, &context);
 
         let mut nodes_needing_style_image_flush = Vec::new();
+        let mut restyled_inputs = Vec::new();
         if token.should_traverse() {
             // Style the elements, resolving their data
             let mut traverser = RecalcStyle::new(context);
@@ -89,6 +91,7 @@ impl crate::document::BaseDocument {
             style::driver::traverse_dom(&traverser, token, rayon_pool);
             nodes_needing_style_image_flush =
                 std::mem::take(traverser.nodes_needing_style_image_flush.get_mut().unwrap());
+            restyled_inputs = std::mem::take(traverser.restyled_inputs.get_mut().unwrap());
             // A subtree that becomes `display: none` skips box construction and the
             // out-of-flow pass. Clear the lists they build so that nothing visits
             // boxes from the last visible layout that have lost their styles or
@@ -109,6 +112,10 @@ impl crate::document::BaseDocument {
         self.snapshots.clear();
         drop(ua_or_user);
         drop(author);
+
+        for input in restyled_inputs {
+            self.update_placeholder(input);
+        }
 
         for event in animation_driver.finish(self) {
             self.queue_event(event);
@@ -199,6 +206,8 @@ pub struct RecalcStyle<'a> {
     /// because their style changed during this traversal.
     nodes_needing_style_image_flush: Mutex<Vec<NodeId>>,
     newly_hidden_nodes: Mutex<Vec<NodeId>>,
+    /// Text inputs with a placeholder, whose `::placeholder` may look different now
+    restyled_inputs: Mutex<Vec<NodeId>>,
 }
 
 impl<'a> RecalcStyle<'a> {
@@ -207,6 +216,7 @@ impl<'a> RecalcStyle<'a> {
             context,
             nodes_needing_style_image_flush: Mutex::new(Vec::new()),
             newly_hidden_nodes: Mutex::new(Vec::new()),
+            restyled_inputs: Mutex::new(Vec::new()),
         }
     }
 }
@@ -224,7 +234,16 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
             let mut data = unsafe { el.ensure_data() };
             let was_displayed =
                 data.styles.get_primary().is_some() && !data.styles.is_display_none();
+            let has_placeholder = el.0.element_data().is_some_and(|el| {
+                el.text_input_data().is_some() && el.has_attr(local_name!("placeholder"))
+            });
+            let old_style = has_placeholder
+                .then(|| data.styles.get_primary().map(|style| style.raw_ptr()))
+                .flatten();
             recalc_style_at(self, context, el, &mut data, note_child);
+            if has_placeholder && old_style != data.styles.get_primary().map(|it| it.raw_ptr()) {
+                self.restyled_inputs.lock().unwrap().push(el.id);
+            }
 
             if was_displayed && data.styles.is_display_none() {
                 self.newly_hidden_nodes.lock().unwrap().push(el.id);

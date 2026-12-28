@@ -9,6 +9,8 @@ use keyboard_types::{Key, Modifiers, NamedKey};
 use parley::{FontContext, LayoutContext};
 use parley_web::TextEditor;
 use std::range::Range;
+use style::properties::ComputedValues;
+use style::servo_arc::Arc as ServoArc;
 
 use crate::text::parley::TextBrush;
 use crate::util::ACTION_MOD;
@@ -25,6 +27,15 @@ pub enum GeneratedTextInputEvent {
     Submit,
 }
 
+/// What an empty text input shows in place of its text: its `placeholder`, laid out in the style
+/// of its `::placeholder`.
+pub struct TextInputPlaceholder {
+    /// The placeholder's text, laid out as the input lays its own out.
+    pub editor: Box<TextEditor<TextBrush>>,
+    /// The style of the input's `::placeholder`, which paint draws the text in.
+    pub style: ServoArc<ComputedValues>,
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct TextSelectionEndpoints {
     anchor: usize,
@@ -34,6 +45,8 @@ pub(crate) struct TextSelectionEndpoints {
 pub struct TextInputData {
     /// The editor holding the input's value, selection and text layout
     pub editor: Box<TextEditor<TextBrush>>,
+    /// What the input shows while it holds no text, when it has a `placeholder`.
+    pub placeholder: Option<TextInputPlaceholder>,
     wrap_width: Option<f32>,
     /// Whether the input is a singleline or multiline input
     pub is_multiline: bool,
@@ -49,6 +62,12 @@ pub struct TextInputData {
     pub content_box_subpixel_offset: taffy::Point<f32>,
 }
 
+fn centering_offset(editor: &TextEditor<TextBrush>, content_box_height: f32) -> f32 {
+    editor.try_layout().map_or(0.0, |layout| {
+        ((content_box_height - layout.height() / layout.scale()) / 2.0).max(0.0)
+    })
+}
+
 // FIXME: Implement Clone for PlainEditor
 impl Clone for TextInputData {
     fn clone(&self) -> Self {
@@ -61,6 +80,7 @@ impl TextInputData {
         let editor = Box::new(TextEditor::new(16.0));
         Self {
             editor,
+            placeholder: None,
             wrap_width: None,
             is_multiline,
             scroll_offset: 0.0,
@@ -114,17 +134,57 @@ impl TextInputData {
     }
 
     pub(crate) fn set_scale(&mut self, scale: f32) {
-        self.editor.set_scale(scale);
-        if let Some(width) = self.wrap_width {
-            self.editor.set_width(Some(width * scale));
+        let placeholder = self.placeholder.as_mut().map(|it| &mut it.editor);
+        for editor in std::iter::once(&mut self.editor).chain(placeholder) {
+            editor.set_scale(scale);
+            if let Some(width) = self.wrap_width {
+                editor.set_width(Some(width * scale));
+            }
         }
     }
 
     /// Sets the editor's wrap width in CSS pixels.
     pub(crate) fn set_wrap_width(&mut self, width: Option<f32>) {
         self.wrap_width = width;
-        self.editor
-            .set_width(width.map(|width| width * self.editor.scale()));
+        let width = width.map(|width| width * self.editor.scale());
+        self.editor.set_width(width);
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.set_width(width);
+        }
+    }
+
+    pub(crate) fn has_wrap_width(&self) -> bool {
+        self.wrap_width.is_some()
+    }
+
+    pub(crate) fn set_placeholder(
+        &mut self,
+        mut placeholder: Option<TextInputPlaceholder>,
+        scale: f32,
+    ) {
+        // The editor of the value stays as it is, as touching it would drop its layout.
+        if let Some(placeholder) = &mut placeholder {
+            placeholder.editor.set_scale(scale);
+            let width = self.wrap_width.map(|width| width * scale);
+            placeholder.editor.set_width(width);
+        }
+        self.placeholder = placeholder;
+    }
+
+    pub(crate) fn refresh_placeholder(
+        &mut self,
+        font_ctx: &mut FontContext,
+        layout_ctx: &mut LayoutContext<TextBrush>,
+    ) {
+        if let Some(placeholder) = &mut self.placeholder {
+            placeholder.editor.refresh_layout(font_ctx, layout_ctx);
+        }
+    }
+
+    /// What the input shows now: its placeholder if it holds no text
+    pub fn visible_placeholder(&self) -> Option<&TextInputPlaceholder> {
+        let placeholder = self.placeholder.as_ref();
+        placeholder.filter(|_| self.editor.raw_text().is_empty())
     }
 
     /// Returns the CSS-pixel offset that centers a single line in the content box.
@@ -132,9 +192,17 @@ impl TextInputData {
         if self.is_multiline {
             return 0.0;
         }
-        self.editor.try_layout().map_or(0.0, |layout| {
-            ((content_box_height - layout.height() / layout.scale()) / 2.0).max(0.0)
-        })
+        centering_offset(&self.editor, content_box_height)
+    }
+
+    /// Like [`Self::vertical_centering_offset`], but for what is painted now
+    pub(crate) fn visible_centering_offset(&self, content_box_height: f32) -> f32 {
+        match self.visible_placeholder() {
+            Some(placeholder) if !self.is_multiline => {
+                centering_offset(&placeholder.editor, content_box_height)
+            }
+            _ => self.vertical_centering_offset(content_box_height),
+        }
     }
 
     /// Handles a click at a CSS-pixel point relative to the scrolled text origin.

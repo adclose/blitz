@@ -5,9 +5,11 @@ use stylo_taffy::CopyStyleGetters;
 
 use markup5ever::{QualName, local_name, ns};
 use parley::StyleProperty;
+use parley_web::TextEditor;
 use style::{
     computed_values::position::T as PositionProperty,
     data::ElementData as StyloElementData,
+    selector_parser::{PseudoElement, RestyleDamage},
     shared_lock::StylesheetGuards,
     values::{
         computed::{Content, ContentItem, Display, Float},
@@ -23,9 +25,11 @@ use crate::{
     layout::damage::{
         CONSTRUCT_BOX, CONSTRUCT_DESCENDENT, CONSTRUCT_FC, sort_layout_children_by_order,
     },
-    node::{NodeFlags, NodeKind, SpecialElementData, TextInputData, TextLayout},
+    node::{
+        NodeFlags, NodeKind, SpecialElementData, TextInputData, TextInputPlaceholder, TextLayout,
+    },
     qual_name,
-    text::parley::stylo_to_parley,
+    text::parley::{TextBrush, stylo_to_parley},
     traversal::iter_children_and_pseudos,
 };
 
@@ -976,28 +980,7 @@ fn create_text_editor(
     text_input_data.set_scale(doc.viewport.scale());
     text_input_data.set_wrap_width(None);
     let editor = &mut text_input_data.editor;
-
-    let styles = editor.edit_styles();
-    styles.retain(|_| false);
-    styles.insert(StyleProperty::FontFamily(parley_style.font_family));
-    styles.insert(StyleProperty::FontSize(parley_style.font_size));
-    styles.insert(StyleProperty::FontWidth(parley_style.font_width));
-    styles.insert(StyleProperty::FontStyle(parley_style.font_style));
-    styles.insert(StyleProperty::FontWeight(parley_style.font_weight));
-    styles.insert(StyleProperty::FontVariations(parley_style.font_variations));
-    styles.insert(StyleProperty::FontFeatures(parley_style.font_features));
-    styles.insert(StyleProperty::LineHeight(parley_style.line_height));
-    styles.insert(StyleProperty::WordSpacing(parley_style.word_spacing));
-    styles.insert(StyleProperty::LetterSpacing(parley_style.letter_spacing));
-    styles.insert(StyleProperty::WordBreak(parley_style.word_break));
-    styles.insert(StyleProperty::OverflowWrap(parley_style.overflow_wrap));
-    styles.insert(StyleProperty::TextWrapMode(parley_style.text_wrap_mode));
-    styles.insert(StyleProperty::WhiteSpaceCollapse(
-        parley_style.white_space_collapse,
-    ));
-    styles.insert(StyleProperty::Brush(parley_style.brush));
-    editor.set_alignment(alignment);
-    editor.set_base_direction(base_direction);
+    style_text_editor(editor, parley_style, alignment, base_direction);
 
     // This runs again when the `type` attribute changes, which is what masks or reveals the value.
     editor
@@ -1009,6 +992,90 @@ fn create_text_editor(
     if !is_multiline {
         editor.refresh_layout(&mut doc.font_ctx.lock().unwrap(), &mut doc.layout_ctx);
     }
+    doc.update_placeholder(input_element_id);
+}
+
+impl BaseDocument {
+    /// Lay out what a text input shows while it holds no text: its `placeholder`, styled by the
+    /// rules that target its `::placeholder`.
+    pub(crate) fn update_placeholder(&mut self, input_id: NodeId) {
+        let node = &self.nodes[input_id];
+        let Some(input) = node.element_data().and_then(|el| el.text_input_data()) else {
+            return;
+        };
+        let is_multiline = input.is_multiline;
+        // A single line has no line breaks. An empty `placeholder` is the same as none.
+        let text = node.attr(local_name!("placeholder")).map(|text| {
+            if is_multiline {
+                text.replace("\r\n", "\n")
+            } else {
+                text.replace(['\n', '\r'], "")
+            }
+        });
+        let placeholder = text.filter(|text| !text.is_empty()).and_then(|text| {
+            let style = self.lazy_pseudo_style(input_id, &PseudoElement::Placeholder)?;
+            let mut editor = Box::new(TextEditor::new(16.0));
+            style_text_editor(
+                &mut editor,
+                stylo_to_parley::style(input_id, &style),
+                stylo_to_parley::text_align(style.clone_text_align()),
+                stylo_to_parley::base_direction(
+                    style.clone_direction(),
+                    style.clone_unicode_bidi(),
+                ),
+            );
+            editor.set_text(&text);
+            Some(TextInputPlaceholder { editor, style })
+        });
+
+        let scale = self.viewport.scale();
+        let element = self.nodes[input_id].element_data_mut();
+        let Some(input) = element.and_then(|el| el.text_input_data_mut()) else {
+            return;
+        };
+        if placeholder.is_none() && input.placeholder.is_none() {
+            return;
+        }
+        input.set_placeholder(placeholder, scale);
+        // A textarea's text is laid out once layout knows its width, unless that is known already.
+        if !is_multiline || input.has_wrap_width() {
+            let font_ctx = &mut self.font_ctx.lock().unwrap();
+            input.refresh_placeholder(font_ctx, &mut self.layout_ctx);
+        }
+        let node = &mut self.nodes[input_id];
+        node.insert_damage(RestyleDamage::REPAINT);
+        self.has_changes = true;
+    }
+}
+
+/// Gives a text input's editor, or its placeholder's, the font, line, and wrapping of `style`.
+fn style_text_editor(
+    editor: &mut TextEditor<TextBrush>,
+    style: parley::TextStyle<'static, 'static, TextBrush>,
+    alignment: parley::layout::Alignment,
+    base_direction: parley::BaseDirection,
+) {
+    let styles = editor.edit_styles();
+    styles.retain(|_| false);
+    styles.insert(StyleProperty::FontFamily(style.font_family));
+    styles.insert(StyleProperty::FontSize(style.font_size));
+    styles.insert(StyleProperty::FontWidth(style.font_width));
+    styles.insert(StyleProperty::FontStyle(style.font_style));
+    styles.insert(StyleProperty::FontWeight(style.font_weight));
+    styles.insert(StyleProperty::FontVariations(style.font_variations));
+    styles.insert(StyleProperty::FontFeatures(style.font_features));
+    styles.insert(StyleProperty::LineHeight(style.line_height));
+    styles.insert(StyleProperty::WordSpacing(style.word_spacing));
+    styles.insert(StyleProperty::LetterSpacing(style.letter_spacing));
+    styles.insert(StyleProperty::WordBreak(style.word_break));
+    styles.insert(StyleProperty::OverflowWrap(style.overflow_wrap));
+    styles.insert(StyleProperty::TextWrapMode(style.text_wrap_mode));
+    styles.insert(StyleProperty::WhiteSpaceCollapse(
+        style.white_space_collapse,
+    ));
+    styles.insert(StyleProperty::Brush(style.brush));
+    editor.set_alignment(alignment);
+    editor.set_base_direction(base_direction);
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {

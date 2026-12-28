@@ -1169,16 +1169,33 @@ impl ElementCx<'_, '_> {
                 };
             }
 
-            // Render text
+            // Render text, or the placeholder in the color of its `::placeholder` while there is none
+            let placeholder = input_data.visible_placeholder();
+            let (layout, brush_override) = match placeholder {
+                Some(placeholder) => {
+                    let color = placeholder.style.get_inherited_text().color.as_srgb_color();
+                    let opacity = placeholder.style.get_effects().opacity;
+                    (
+                        placeholder.editor.try_layout(),
+                        Some(color.multiply_alpha(opacity)),
+                    )
+                }
+                None => (input_data.editor.try_layout(), None),
+            };
+            let shift = self.node.visible_text_v_centering_offset() - y_offset;
+            let transform = transform * Affine::translate((0.0, shift * self.scale));
+            let Some(layout) = layout else {
+                return;
+            };
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
                 scene,
-                input_data.editor.try_layout().unwrap().lines(),
+                layout.lines(),
                 self.context.dom,
                 transform,
                 TextPaintOptions {
                     scale: self.scale,
-                    brush_override: None,
+                    brush_override,
                     hint: self.visual_zoom == 1.0,
                 },
                 self.node.id,
