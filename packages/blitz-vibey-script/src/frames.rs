@@ -455,6 +455,7 @@ impl HtmlParserProvider for FrameParser {
             return self.provider.parse_document(html, config);
         };
         let mut doc = BaseDocument::new(config);
+        doc.attributes_set_control_state = false;
         {
             let mut mutator = doc.mutate();
             DocumentHtmlParser::parse_markup_into_mutator(&mut mutator, html);

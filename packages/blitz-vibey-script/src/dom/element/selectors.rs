@@ -1,5 +1,6 @@
 //! Scoped element selector queries and descendant collections.
 
+use crate::dom::collections::{Query, live_list};
 use crate::dom::{dom_ctx, this_node_id};
 use crate::dom::{node_wrapper, to_rust_string};
 use boa_engine::{Context, JsResult, JsValue};
@@ -103,21 +104,8 @@ pub(super) fn get_elements_by_tag_name(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let tag = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
-        .to_ascii_lowercase();
-    let match_all = tag == "*";
-
-    let matches = crate::dom::collect_matching_descendants(&ctx.doc.borrow(), node_id, |element| {
-        match_all || &*element.name.local == tag.as_str()
-    });
-
-    let wrappers: Vec<JsValue> = matches
-        .into_iter()
-        .map(|match_id| node_wrapper(&ctx, match_id, context).into())
-        .collect();
-    Ok(crate::dom::dom_list(wrappers, context))
+    let name = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    live_list(this, Query::TagName(name), context)
 }
 
 pub(super) fn get_elements_by_class_name(
@@ -125,22 +113,7 @@ pub(super) fn get_elements_by_class_name(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let class_arg = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let class_names: Vec<&str> = class_arg.split_whitespace().collect();
-
-    let matches = if class_names.is_empty() {
-        Vec::new()
-    } else {
-        crate::dom::collect_matching_descendants(&ctx.doc.borrow(), node_id, |element| {
-            crate::dom::matches_class_names(element, &class_names)
-        })
-    };
-
-    let wrappers: Vec<JsValue> = matches
-        .into_iter()
-        .map(|match_id| node_wrapper(&ctx, match_id, context).into())
-        .collect();
-    Ok(crate::dom::dom_list(wrappers, context))
+    let names = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    let names = names.split_ascii_whitespace().map(str::to_string).collect();
+    live_list(this, Query::ClassNames(names), context)
 }

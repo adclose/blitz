@@ -448,6 +448,30 @@ fn collect_layout_children_with_wrap(
 
     flush_pseudo_elements(doc, container_node_id);
 
+    if matches!(
+        doc.nodes[container_node_id]
+            .element_data()
+            .map(|el| &el.special_data),
+        Some(SpecialElementData::Select(_) | SpecialElementData::Option(_))
+    ) {
+        doc.deferred_construction_nodes.push(ConstructionTask {
+            node_id: container_node_id,
+            data: ConstructionTaskData::InlineLayout(Box::new(TextLayout::new())),
+        });
+        doc.nodes[container_node_id]
+            .flags
+            .insert(NodeFlags::IS_INLINE_ROOT);
+        return;
+    }
+
+    // The content of a `<progress>` or `<meter>` is only for browsers that don't have them.
+    let is_gauge = doc.nodes[container_node_id]
+        .element_data()
+        .is_some_and(|element| element.is_gauge());
+    if is_gauge {
+        return;
+    }
+
     if let Some(el) = doc.nodes[container_node_id].data.downcast_element() {
         // Handle text inputs
         let tag_name = el.name.local.as_ref();
@@ -459,11 +483,8 @@ fn collect_layout_children_with_wrap(
             if tag_name == "textarea" {
                 create_text_editor(doc, container_node_id, true, false);
                 return;
-            } else if matches!(
-                type_attr,
-                None | Some("text" | "password" | "email" | "number" | "search" | "tel" | "url")
-            ) {
-                let is_password = type_attr == Some("password");
+            } else if crate::control_value::is_text_type(type_attr) {
+                let is_password = type_attr.is_some_and(|ty| ty.eq_ignore_ascii_case("password"));
                 create_text_editor(doc, container_node_id, false, is_password);
                 return;
             } else if matches!(type_attr, Some("checkbox" | "radio")) {
@@ -937,6 +958,7 @@ fn create_text_editor(
     is_multiline: bool,
     is_password: bool,
 ) {
+    let value = doc.control_value(input_element_id).unwrap_or_default();
     let node = &mut doc.nodes[input_element_id];
     let parley_style = node
         .primary_styles()
@@ -952,10 +974,16 @@ fn create_text_editor(
         .map(|s| stylo_to_parley::base_direction(s.clone_direction(), s.clone_unicode_bidi()))
         .unwrap_or(parley::BaseDirection::Auto);
 
-    let initial_text = if is_multiline {
+    let pending_value = doc
+        .pending_controls
+        .get_mut(&input_element_id)
+        .and_then(|pending| pending.value.take());
+    let initial_text = if let Some(value) = pending_value {
+        value
+    } else if is_multiline {
         node.text_content()
     } else {
-        node.attr(local_name!("value")).unwrap_or("").to_string()
+        value
     };
     let is_focussed = node.is_focussed();
     let element = &mut node.data.downcast_element_mut().unwrap();
@@ -1005,13 +1033,19 @@ impl BaseDocument {
         };
         let is_multiline = input.is_multiline;
         // A single line has no line breaks. An empty `placeholder` is the same as none.
-        let text = node.attr(local_name!("placeholder")).map(|text| {
-            if is_multiline {
-                text.replace("\r\n", "\n")
-            } else {
-                text.replace(['\n', '\r'], "")
-            }
-        });
+        // Dates and times are typed in for now, so say how.
+        let format = node
+            .attr(local_name!("type"))
+            .and_then(crate::control_value::value_format);
+        let text = format
+            .or(node.attr(local_name!("placeholder")))
+            .map(|text| {
+                if is_multiline {
+                    text.replace("\r\n", "\n")
+                } else {
+                    text.replace(['\n', '\r'], "")
+                }
+            });
         let placeholder = text.filter(|text| !text.is_empty()).and_then(|text| {
             let style = self.lazy_pseudo_style(input_id, &PseudoElement::Placeholder)?;
             let mut editor = Box::new(TextEditor::new(16.0));
@@ -1079,11 +1113,11 @@ fn style_text_editor(
 }
 
 fn create_checkbox_input(doc: &mut BaseDocument, input_element_id: NodeId) {
+    let checked = doc.control_checked(input_element_id);
     let node = &mut doc.nodes[input_element_id];
 
     let element = &mut node.data.downcast_element_mut().unwrap();
     if !matches!(element.special_data, SpecialElementData::CheckboxInput(_)) {
-        let checked = element.has_attr(local_name!("checked"));
         element.special_data = SpecialElementData::CheckboxInput(checked);
         element.set_checkbox_input_checked(checked);
     }

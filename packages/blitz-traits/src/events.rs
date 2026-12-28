@@ -256,6 +256,7 @@ pub enum DomEventKind {
     Cut,
     Paste,
     Reset,
+    Invalid,
     BeforeToggle,
     Toggle,
     Cancel,
@@ -357,6 +358,7 @@ impl FromStr for DomEventKind {
 
             "submit" => Ok(Self::Submit),
             "reset" => Ok(Self::Reset),
+            "invalid" => Ok(Self::Invalid),
             "beforetoggle" => Ok(Self::BeforeToggle),
             "toggle" => Ok(Self::Toggle),
             "cancel" => Ok(Self::Cancel),
@@ -445,6 +447,8 @@ pub enum DomEventData {
     Cut(BlitzClipboardEvent),
     Paste(BlitzClipboardEvent),
     Reset(BlitzResetEvent),
+    /// The user tries to submit a form with a control that doesn't have a valid value
+    Invalid(BlitzInvalidEvent),
     /// A popover is about to open or close
     BeforeToggle(BlitzToggleEvent),
     /// A popover has opened or closed
@@ -552,6 +556,7 @@ impl DomEventData {
 
             Self::Submit { .. } => "submit",
             Self::Reset { .. } => "reset",
+            Self::Invalid(_) => "invalid",
             Self::BeforeToggle { .. } => "beforetoggle",
             Self::Toggle { .. } => "toggle",
             Self::Cancel => "cancel",
@@ -641,6 +646,7 @@ impl DomEventData {
 
             Self::Submit { .. } => DomEventKind::Submit,
             Self::Reset { .. } => DomEventKind::Reset,
+            Self::Invalid(_) => DomEventKind::Invalid,
             Self::BeforeToggle { .. } => DomEventKind::BeforeToggle,
             Self::Toggle { .. } => DomEventKind::Toggle,
             Self::Cancel => DomEventKind::Cancel,
@@ -725,6 +731,7 @@ impl DomEventData {
 
             Self::Submit { .. } => true,
             Self::Reset { .. } => true,
+            Self::Invalid(_) => true,
             Self::BeforeToggle(event) => event.is_open,
             Self::Cancel => true,
             Self::Toggle(_) | Self::Close => false,
@@ -808,6 +815,7 @@ impl DomEventData {
 
             Self::Submit { .. } => true,
             Self::Reset { .. } => true,
+            Self::Invalid(_) => false,
             Self::BeforeToggle(_) | Self::Toggle(_) | Self::Cancel | Self::Close => false,
             Self::Load | Self::Error => false,
 
@@ -1518,6 +1526,12 @@ pub enum BlitzSelectionDirection {
 #[derive(Clone, Debug)]
 pub struct BlitzSubmitEvent {
     pub submitter: Option<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlitzInvalidEvent {
+    /// Whether to tell the user about it, unless the page does
+    pub is_reported: bool,
 }
 
 #[derive(Clone, Debug)]

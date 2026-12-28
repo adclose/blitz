@@ -77,7 +77,7 @@ impl DomCtx {
         }
     }
 
-    fn page(&self) -> JsResult<Rc<Page>> {
+    pub(super) fn page(&self) -> JsResult<Rc<Page>> {
         self.frame
             .page
             .upgrade()
@@ -189,7 +189,7 @@ fn adopt(value: &JsValue, ctx: &DomCtx) -> JsResult<()> {
     {
         let mut from = source_ctx.state.borrow_mut();
         let mut to = ctx.state.borrow_mut();
-        from.last_child_nodes = None;
+        from.live_lists.clear();
         for &(old, new) in &copies {
             if let Some(wrapper) = from.node_wrappers.remove(&old) {
                 if let Some(node) = wrapper.downcast_ref::<NodeRef>() {

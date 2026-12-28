@@ -123,11 +123,15 @@ pub(crate) struct RuntimeState {
     /// by the *same* JS object: scripts rely on object identity (`===`) and on
     /// expando properties persisting across accesses.
     pub node_wrappers: HashMap<NodeId, JsObject>,
-    /// The list that `childNodes` has returned last, with the node and its children then
-    pub last_child_nodes: Option<(NodeId, Vec<NodeId>, JsValue)>,
+    /// The lists that scripts have asked for, by the node and what is in the list
+    pub live_lists: HashMap<(NodeId, crate::dom::collections::Query), JsObject>,
     /// The document's single JS Selection wrapper.
     pub selection: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
+    /// `NodeList.prototype`
+    pub node_list_proto: Option<JsObject>,
+    /// `HTMLCollection.prototype`
+    pub collection_proto: Option<JsObject>,
     pub node_listeners: HashMap<NodeId, ListenerMap>,
     /// The functions that `on<event>` attributes stand for, by the element and the event, with
     /// their code

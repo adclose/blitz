@@ -214,6 +214,7 @@ impl BaseDocument {
 
     /// An attribute is about to change.
     pub(crate) fn record_attribute_mutation(&mut self, target: NodeId, name: &QualName) {
+        self.tree_version += 1;
         if !self.has_mutation_observers() {
             return;
         }
@@ -305,6 +306,7 @@ impl BaseDocument {
 
     /// `node_id` has been removed from `parent_id`, where it was the child number `index`.
     pub(crate) fn record_removal(&mut self, parent_id: NodeId, node_id: NodeId, index: usize) {
+        self.tree_version += 1;
         if !self.has_mutation_observers() {
             return;
         }
@@ -348,6 +350,7 @@ impl BaseDocument {
         node_ids: &[NodeId],
         index: usize,
     ) {
+        self.tree_version += 1;
         if node_ids.is_empty() || !self.has_mutation_observers() {
             return;
         }

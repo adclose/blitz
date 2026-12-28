@@ -292,6 +292,7 @@ impl DocumentMutator<'_> {
         text: &str,
     ) -> Result<(), AppendTextErr> {
         self.doc.record_text_mutation(node_id);
+        self.mark_select_dirty(node_id);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let node = &mut self.doc.nodes[node_id];
         node.insert_damage(ALL_DAMAGE);
@@ -341,6 +342,10 @@ impl DocumentMutator<'_> {
             .custom_element_attribute_changes(node_id, &name, Some(value));
         self.doc
             .update_shadow_tree_for_attribute(node_id, &name.local);
+        self.mark_select_dirty_for_attribute(node_id);
+        if name.local == local_name!("selected") {
+            self.doc.option_attribute_changed(node_id, true);
+        }
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
@@ -366,6 +371,10 @@ impl DocumentMutator<'_> {
             }
         }
 
+        let is_strict = !self.doc.attributes_set_control_state;
+        let is_html_checked = is_strict
+            && name.local == local_name!("checked")
+            && self.doc.attribute_sets_checked(node_id);
         let node = &mut self.doc.nodes[node_id];
 
         let NodeData::Element(ref mut element) = node.data else {
@@ -447,7 +456,12 @@ impl DocumentMutator<'_> {
         }
 
         if *attr == local_name!("value") {
-            // As for text inputs, this also changes a value that was changed before
+            if !self.doc.attribute_sets_value(node_id) {
+                return;
+            }
+            let Some(element) = self.doc.nodes[node_id].element_data_mut() else {
+                return;
+            };
             element.reset_range_input_value();
             if let Some(input_data) = element.text_input_data_mut() {
                 // Update text input value
@@ -497,7 +511,11 @@ impl DocumentMutator<'_> {
             if (tag, attr) == tag_and_attr!("input", "checked")
                 && element.checkbox_input_checked().is_some()
             {
-                set_input_checked_state(element, value.to_string());
+                if is_html_checked {
+                    element.set_checkbox_input_checked(true);
+                } else if !is_strict {
+                    set_input_checked_state(element, value.to_string());
+                }
             }
             return;
         }
@@ -509,7 +527,11 @@ impl DocumentMutator<'_> {
         }
 
         if (tag, attr) == tag_and_attr!("input", "checked") {
-            set_input_checked_state(element, value.to_string());
+            if is_html_checked {
+                element.set_checkbox_input_checked(true);
+            } else if !is_strict {
+                set_input_checked_state(element, value.to_string());
+            }
         } else if (tag, attr) == tag_and_attr!("img", "src")
             || (cfg!(feature = "svg")
                 && matches!(
@@ -553,6 +575,10 @@ impl DocumentMutator<'_> {
         {
             self.doc.drop_from_top_layer(node_id);
         }
+        self.mark_select_dirty_for_attribute(node_id);
+        if name.local == local_name!("selected") {
+            self.doc.option_attribute_changed(node_id, false);
+        }
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
@@ -570,6 +596,8 @@ impl DocumentMutator<'_> {
             }
         }
 
+        let attribute_sets_value = self.doc.attribute_sets_value(node_id);
+        let attribute_sets_checked = self.doc.attribute_sets_checked(node_id);
         let node = &mut self.doc.nodes[node_id];
 
         let Some(element) = node.element_data_mut() else {
@@ -641,7 +669,7 @@ impl DocumentMutator<'_> {
 
         let mut selection_changed = false;
         // Update text input value
-        if name.local == local_name!("value") {
+        if name.local == local_name!("value") && attribute_sets_value {
             if let Some(input_data) = element.text_input_data_mut() {
                 if input_data.editor.raw_text() != "" {
                     let previous = input_data.selection_endpoints();
@@ -681,7 +709,9 @@ impl DocumentMutator<'_> {
             element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
         } else if (tag, attr) == tag_and_attr!("input", "checked") {
-            element.set_checkbox_input_checked(false);
+            if attribute_sets_checked {
+                element.set_checkbox_input_checked(false);
+            }
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
         } else if (tag, attr) == tag_and_attr!("link", "href") {
@@ -863,6 +893,11 @@ impl DocumentMutator<'_> {
                 local_name!("type")
                     | local_name!("value")
                     | local_name!("checked")
+                    | local_name!("selected")
+                    | local_name!("label")
+                    | local_name!("disabled")
+                    | local_name!("multiple")
+                    | local_name!("size")
                     | local_name!("width")
                     | local_name!("height")
                     | local_name!("colspan")
@@ -1339,6 +1374,7 @@ impl DocumentMutator<'_> {
 
 impl<'doc> DocumentMutator<'doc> {
     pub fn flush(&mut self) {
+        self.refresh_selects();
         if self.recompute_is_animating {
             self.doc.has_canvas = self.doc.compute_has_canvas();
         }
@@ -1453,6 +1489,10 @@ impl<'doc> DocumentMutator<'doc> {
 
             // Custom post-processing by element tag name
             let tag = element.name.local.as_ref();
+            if tag == "select" && element.name.ns == markup5ever::ns!(html) {
+                doc.select_nodes.insert(node_id);
+                doc.dirty_select_nodes.insert(node_id);
+            }
             match tag {
                 "title" => self.title_node = Some(node_id),
                 "form" => {
@@ -1530,6 +1570,11 @@ impl<'doc> DocumentMutator<'doc> {
             if doc.nodes[node_id].is_layer_root() {
                 doc.drop_from_top_layer(node_id);
             }
+            if doc.open_select == Some(node_id) {
+                doc.close_select();
+            }
+            doc.select_nodes.remove(&node_id);
+            doc.dirty_select_nodes.remove(&node_id);
             doc.nodes[node_id]
                 .flags
                 .set(NodeFlags::IS_IN_DOCUMENT, false);
@@ -1588,6 +1633,7 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::TextInput(_) => {}
                 SpecialElementData::CheckboxInput(_) => {}
                 SpecialElementData::RangeInput(_) => {}
+                SpecialElementData::Select(_) | SpecialElementData::Option(_) => {}
                 #[cfg(feature = "file-input")]
                 SpecialElementData::FileInput(_) => {}
                 SpecialElementData::None => {}
@@ -1605,6 +1651,8 @@ impl<'doc> DocumentMutator<'doc> {
         if !self.doc.nodes[node_id].flags.is_in_document() {
             return;
         }
+
+        self.mark_select_dirty(node_id);
 
         let Some(tag_name) = self.doc.nodes[node_id]
             .data
@@ -1848,9 +1896,10 @@ impl<'doc> DocumentMutator<'doc> {
         // Checkbox state must exist even if the input never gets a box (e.g. `display: none`
         // inside a `<label>`), so that it can be toggled and matched by `:checked`.
         if let ("input", Some("checkbox" | "radio")) = (tagname, type_attr) {
+            let is_checked = self.doc.control_checked(target_id);
             let element = self.doc.nodes[target_id].element_data_mut().unwrap();
             if element.checkbox_input_checked().is_none() {
-                let checked = element.has_attr(local_name!("checked"));
+                let checked = is_checked;
                 element.special_data = SpecialElementData::CheckboxInput(checked);
                 element.set_checkbox_input_checked(checked);
             }

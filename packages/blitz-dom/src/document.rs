@@ -469,6 +469,22 @@ pub struct BaseDocument {
     /// The element that matches `:target`
     pub(crate) fragment_target: Option<NodeId>,
     pub(crate) anchor_index: crate::anchor::AnchorIndex,
+    pub(crate) select_nodes: HashSet<NodeId>,
+    pub(crate) dirty_select_nodes: HashSet<NodeId>,
+    pub open_select: Option<NodeId>,
+    pub(crate) select_pointer_capture: bool,
+    /// What the user is told about the value of a control
+    pub(crate) validation_bubble: Option<(NodeId, String)>,
+    pub(crate) select_states: crate::select::SelectStates,
+    /// Goes up with each change of nodes or attributes
+    pub(crate) tree_version: u64,
+    pub(crate) pending_controls: HashMap<NodeId, crate::control_value::PendingControl>,
+    /// Whether the `value` and `checked` attributes always set the state of a form control, also
+    /// after the user changed it, and the `value` attribute of a `<select>` selects an option.
+    ///
+    /// Frameworks that only have attributes rely on this. Turn it off for what HTML asks for:
+    /// attributes are the defaults, and scripts have properties for the state.
+    pub attributes_set_control_state: bool,
     /// Nodes that contain sub documents
     pub(crate) sub_document_nodes: HashSet<NodeId>,
     /// Load state (abort controller and in-flight request id) for each
@@ -709,6 +725,15 @@ impl BaseDocument {
             form_control_statuses: HashMap::new(),
             dirty_form_states: HashSet::new(),
             fragment_target: None,
+            select_nodes: HashSet::new(),
+            dirty_select_nodes: HashSet::new(),
+            open_select: None,
+            select_pointer_capture: false,
+            validation_bubble: None,
+            select_states: Default::default(),
+            tree_version: 0,
+            pending_controls: HashMap::new(),
+            attributes_set_control_state: true,
             net_provider,
             navigation_provider,
             shell_provider,
@@ -1409,19 +1434,8 @@ impl BaseDocument {
         checked
     }
 
-    pub fn toggle_radio(&mut self, radio_set_name: String, target_radio_id: NodeId) {
-        let radio_ids: Vec<NodeId> = self
-            .nodes
-            .iter()
-            .filter_map(|(i, node)| {
-                let el = node.data.downcast_element()?;
-                (el.attr(local_name!("name")) == Some(&radio_set_name)
-                    && el.checkbox_input_checked().is_some())
-                .then_some(i)
-            })
-            .collect();
-
-        for i in radio_ids {
+    pub fn toggle_radio(&mut self, target_radio_id: NodeId) {
+        for i in self.radio_group(target_radio_id) {
             let checked = i == target_radio_id;
             self.snapshot_node_and(i, ElementState::CHECKED, |node| {
                 if let Some(el) = node.element_data_mut() {
@@ -1627,6 +1641,8 @@ impl BaseDocument {
         }
         self.anchor_index.remove(node_id);
         self.custom_elements.forget(node_id);
+        self.select_states.forget(node_id);
+        self.pending_controls.remove(&node_id);
         self.forget_in_shadow_trees(node_id);
         self.nodes.remove(node_id)
     }
@@ -1794,6 +1810,11 @@ impl BaseDocument {
 
     /// Whether the DOM or focus changed since the last [`Self::clear_changes`]
     /// (i.e. whether the accessibility tree is out of date)
+    /// A number that goes up whenever nodes or attributes change
+    pub fn tree_version(&self) -> u64 {
+        self.tree_version
+    }
+
     pub fn has_changes(&self) -> bool {
         self.has_changes
     }
@@ -1846,6 +1867,7 @@ impl BaseDocument {
         }
         let new_node_id = self.create_node(data);
         self.copy_custom_element_is(node_id, new_node_id);
+        self.copy_control_state(node_id, new_node_id);
         new_node_id
     }
 
@@ -2861,6 +2883,7 @@ impl BaseDocument {
     }
 
     pub(crate) fn clear_focus_at(&mut self, timestamp: Timestamp) {
+        self.close_select();
         if let Some(id) = self.focus_node_id {
             let shell_provider = self.shell_provider.clone();
             self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
@@ -3064,6 +3087,12 @@ impl BaseDocument {
             self.commit_focused_input_change(id, timestamp);
         }
 
+        if self
+            .open_select
+            .is_some_and(|select| select != focus_node_id)
+        {
+            self.close_select();
+        }
         self.focus_node_id = Some(focus_node_id);
         self.snapshot_focused_input_value();
         if !options.prevent_scroll && source != FocusSource::Pointer {

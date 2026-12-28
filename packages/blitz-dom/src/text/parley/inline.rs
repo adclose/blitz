@@ -21,6 +21,8 @@ pub(crate) struct InlineLayoutBox {
 pub struct TextLayout {
     pub text: String,
     pub content_widths: Option<ContentWidths>,
+    /// The width of the widest option of a drop-down in CSS pixels, which it has room for
+    pub widest_option: f32,
     pub layout: parley::layout::Layout<TextBrush>,
     pub(crate) boxes: Vec<InlineLayoutBox>,
     /// Block-axis offset (in CSS px) of the line boxes from the top of the container's content

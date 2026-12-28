@@ -36,6 +36,7 @@ pub(crate) mod multicol;
 pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod round;
+mod select;
 pub(crate) mod table;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
@@ -286,6 +287,14 @@ impl LayoutPassState<'_> {
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
         let orthogonal_percent_basis = self.orthogonal_percent_basis_of(dom_node_id(node_id));
+        if matches!(
+            self.nodes[dom_node_id(node_id)]
+                .element_data()
+                .map(|el| &el.special_data),
+            Some(SpecialElementData::Select(_))
+        ) {
+            return self.compute_select_layout(dom_node_id(node_id), inputs);
+        }
         let node = &mut self.nodes[dom_node_id(node_id)];
 
         let font_styles = node.primary_styles().map(|style| {
@@ -427,19 +436,36 @@ impl LayoutPassState<'_> {
                                 },
                             );
                         }
-                        None
-                        | Some(
-                            "text" | "password" | "email" | "number" | "tel" | "url" | "search",
-                        ) => {
+                        ty if crate::control_value::is_text_type(ty) => {
+                            // This is in characters. The average one is about this wide.
+                            const CHARACTER: f32 = 0.55;
+                            let has_size = ty.is_none_or(|ty| {
+                                ["text", "search", "url", "tel", "email", "password"]
+                                    .iter()
+                                    .any(|other| ty.eq_ignore_ascii_case(other))
+                            });
+                            let size: Option<u16> = element_data.attr_parsed(local_name!("size"));
+                            // Dates have the same size whatever the space.
+                            let format = ty.and_then(crate::control_value::value_format);
+                            let characters = match format {
+                                Some(format) => Some(format.len() as f32 + 4.0),
+                                None => size.filter(|size| has_size && *size > 0).map(f32::from),
+                            };
+                            let width = characters
+                                .map(|count| count * font_size.unwrap_or(16.0) * CHARACTER)
+                                .unwrap_or(300.0);
+                            let min_width = if format.is_some() { width } else { 0.0 };
                             return compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
                                 |_known_size, _available_space| taffy::Size {
                                     width: match inputs.available_space.width {
-                                        AvailableSpace::Definite(limit) => limit.min(300.0),
-                                        AvailableSpace::MinContent => 0.0,
-                                        AvailableSpace::MaxContent => 300.0,
+                                        AvailableSpace::Definite(limit) => {
+                                            limit.clamp(min_width, width)
+                                        }
+                                        AvailableSpace::MinContent => min_width,
+                                        AvailableSpace::MaxContent => width,
                                     },
                                     height: resolved_line_height.unwrap_or(16.0),
                                 },

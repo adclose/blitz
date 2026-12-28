@@ -95,6 +95,14 @@ anything else, use upstream. The licenses are unchanged.
   which one has opened the page, and each redirect is decided on its own. Pages in frames of other
   sites don't get such cookies. The cache keeps responses for other sites apart.
 - `matchMedia()`, whose listeners can have an abort signal.
+- `<select>` as a drop-down or a list with rows, with groups and several selected options. `<progress>`, `<meter>`,
+  file and color inputs are drawn. Dates and times are typed in, as there is no calendar yet, and colors can't be
+  picked.
+- Forms are checked before they are submitted, with a message at the first control that isn't valid.
+- Scripts have the properties of forms, their controls, tables and most other elements. `value` and `checked` don't
+  change the attributes any more, and changing the attributes doesn't replace what the user has entered.
+- `childNodes`, `children`, `getElementsByTagName()` and so on follow the document. They are native objects, thanks to
+  an addition to our fork of Boa.
 - International domain names.
 - Selectors like `svg[viewBox]` and `linearGradient` match SVG elements.
 - Setting a style property to the value that it already has doesn't restyle the element.
@@ -153,6 +161,7 @@ Their commits are merged with the original authorship. Thank you!
 | [#1815](https://github.com/DioxusLabs/blitz/pull/1815) | Draw a text input's placeholder in the style of its ::placeholder | Danila Poyarkov |
 | [#1325](https://github.com/DioxusLabs/blitz/pull/1325) | Paint input placeholders (only its tests and default color) | Kevin Goedecke |
 | [#1119](https://github.com/DioxusLabs/blitz/pull/1119) | Web Animations (only the playback state machine and script bindings, adapted) | Nico Burns |
+| [#1321](https://github.com/DioxusLabs/blitz/pull/1321) | Implement single-select `<select>` element (the drop-down, extended for lists with rows and scripts) | Nico Burns |
 
 ## Reviewed but not merged
 

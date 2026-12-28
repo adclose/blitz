@@ -41,13 +41,33 @@ pub(crate) fn build_inline_layout_into(
             .and_then(|parent_id| nodes[parent_id].primary_styles())
     });
 
-    let parley_style = root_node_style
+    let mut parley_style = root_node_style
         .as_ref()
         .map(|s| stylo_to_parley::style(inline_context_root_node_id, s))
         .unwrap_or_else(|| parley::TextStyle {
             white_space_collapse: WhiteSpaceCollapse::Collapse,
             ..Default::default()
         });
+
+    // A drop-down shows the label of its selected option instead of its content
+    let select_label = root_node
+        .element_data()
+        .and_then(|el| match &el.special_data {
+            crate::node::SpecialElementData::Select(data) => Some(data.label.as_str()),
+            crate::node::SpecialElementData::Option(label) => Some(label.as_str()),
+            _ => None,
+        });
+    let select_labels = root_node
+        .element_data()
+        .and_then(|el| match &el.special_data {
+            crate::node::SpecialElementData::Select(data) => Some(&data.longest_labels[..]),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if select_label.is_some() {
+        parley_style.white_space_collapse = WhiteSpaceCollapse::Preserve;
+    }
+    let label_style = parley_style.clone();
 
     let text_transform = root_node_style
         .as_deref()
@@ -67,6 +87,25 @@ pub(crate) fn build_inline_layout_into(
             style.clone_direction(),
             style.clone_unicode_bidi(),
         ));
+    }
+
+    if let Some(label) = select_label {
+        builder.push_text(inline_context_root_node_id.as_u64(), label);
+        text_layout.boxes.clear();
+        let (text, offset_map) = builder.build_into(&mut text_layout.layout);
+        text_layout.text = text;
+        text_layout.offset_map = offset_map;
+        text_layout.layout.break_all_lines(None);
+        let mut widest = text_layout.layout.width();
+        for label in select_labels {
+            let mut runs = layout_ctx.tree_builder(font_ctx, scale, true, &label_style);
+            runs.push_text(label);
+            let (mut layout, _) = runs.build();
+            layout.break_all_lines(None);
+            widest = widest.max(layout.width());
+        }
+        text_layout.widest_option = widest / scale;
+        return;
     }
 
     // Render position-inside list items

@@ -4,6 +4,7 @@ mod attributes;
 #[cfg(feature = "custom-widget")]
 mod custom_widget;
 mod element;
+mod gauge;
 mod node;
 mod range_input;
 pub(crate) mod scrollbar;
@@ -23,9 +24,10 @@ pub use custom_widget::{
 pub(crate) use element::parse_classes;
 pub use element::{
     CanvasData, DocumentData, ElementData, ImageData, ImageResourceData, LayoutData,
-    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, SpecialElementData,
-    SpecialElementType, Status,
+    ListItemLayout, ListItemLayoutPosition, Marker, RasterImageData, SelectData,
+    SpecialElementData, SpecialElementType, Status,
 };
+pub use gauge::{Gauge, GaugeQuality, MeterValues};
 pub use node::*;
 pub use parley_web::Affinity;
 pub(crate) use range_input::parse_number;

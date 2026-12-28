@@ -7,6 +7,7 @@ use boa_engine::object::JsObject;
 use boa_engine::value::JsValue;
 use boa_engine::{Context, JsNativeError, JsResult};
 
+use super::collections::{Query, live_list};
 use super::{
     define_accessor, define_method, dom_ctx, js_str, node_id_of_value, node_or_null, node_wrapper,
     this_node_id, to_rust_string,
@@ -179,32 +180,8 @@ fn parent_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     Ok(node_or_null(&ctx, parent_id, context))
 }
 
-fn child_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -> Vec<NodeId> {
-    ctx.doc
-        .borrow()
-        .get_node(node_id)
-        .map(|node| node.children.to_vec())
-        .unwrap_or_default()
-}
-
 fn child_nodes(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let children = child_ids(&ctx, node_id);
-    // Sanitizers check that it is the same list if they ask again.
-    if let Some((id, ids, list)) = &ctx.state.borrow().last_child_nodes
-        && *id == node_id
-        && *ids == children
-    {
-        return Ok(list.clone());
-    }
-    let wrappers: Vec<JsValue> = children
-        .iter()
-        .map(|child_id| node_wrapper(&ctx, *child_id, context).into())
-        .collect();
-    let list = crate::dom::dom_list(wrappers, context);
-    ctx.state.borrow_mut().last_child_nodes = Some((node_id, children, list.clone()));
-    Ok(list)
+    live_list(this, Query::ChildNodes, context)
 }
 
 fn first_child(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -907,6 +884,7 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
             };
             drop(mutr);
             doc.copy_custom_element_is(node_id, copy_id);
+            doc.copy_control_state(node_id, copy_id);
             copy_id
         }
     };

@@ -413,6 +413,7 @@ impl EventHandler for DioxusEventHandler<'_> {
             // TODO: pass these on to Dioxus
             DomEventData::BeforeToggle(_)
             | DomEventData::Toggle(_)
+            | DomEventData::Invalid(_)
             | DomEventData::Cancel
             | DomEventData::Close => None,
 

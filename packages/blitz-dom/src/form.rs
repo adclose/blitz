@@ -6,7 +6,7 @@ use crate::{
     traversal::{AncestorTraverser, TreeTraverser},
 };
 use blitz_traits::{
-    events::{BlitzResetEvent, BlitzSubmitEvent, DomEventData},
+    events::{BlitzInvalidEvent, BlitzResetEvent, BlitzSubmitEvent, DomEventData},
     navigation::NavigationOptions,
     net::{Body, Entry, EntryValue, FormData, Method},
     time::Timestamp,
@@ -79,6 +79,9 @@ impl BaseDocument {
         submitter_id: Option<NodeId>,
         timestamp: Timestamp,
     ) {
+        if !self.check_before_submitting(form_id, submitter_id, timestamp) {
+            return;
+        }
         self.queue_ua_event(
             form_id,
             DomEventData::Submit(BlitzSubmitEvent {
@@ -101,6 +104,42 @@ impl BaseDocument {
             )
         })
         .is_some_and(|method| method.eq_ignore_ascii_case("dialog"))
+    }
+
+    /// Whether the controls of a form have valid values. If not, the user is told so.
+    fn check_before_submitting(
+        &mut self,
+        form_id: NodeId,
+        submitter_id: Option<NodeId>,
+        timestamp: Timestamp,
+    ) -> bool {
+        let has_attr = |id: NodeId, name: LocalName| {
+            self.get_node(id)
+                .and_then(|node| node.element_data())
+                .is_some_and(|element| element.has_attr(name))
+        };
+        if has_attr(form_id, local_name!("novalidate"))
+            || submitter_id.is_some_and(|id| has_attr(id, local_name!("formnovalidate")))
+        {
+            return true;
+        }
+        let is_invalid = |id: &NodeId| {
+            self.controls_to_form.get(id) == Some(&form_id)
+                && self
+                    .validity(*id)
+                    .is_some_and(|validity| !validity.is_valid())
+        };
+        let invalid: Vec<_> = TreeTraverser::new(self).filter(is_invalid).collect();
+        for control in self.controls_of_form(form_id) {
+            self.show_user_validity(control);
+        }
+        for (index, &control) in invalid.iter().enumerate() {
+            let event = BlitzInvalidEvent {
+                is_reported: index == 0,
+            };
+            self.queue_ua_event(control, DomEventData::Invalid(event), timestamp);
+        }
+        invalid.is_empty()
     }
 
     pub(crate) fn queue_reset_form(&mut self, form_id: NodeId, timestamp: Timestamp) {
@@ -168,6 +207,10 @@ impl BaseDocument {
                     });
                     changed = true;
                 }
+            }
+
+            if self.reset_select(id) {
+                changed = true;
             }
 
             if self.nodes[id]
@@ -448,11 +491,14 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
             continue;
         };
 
-        // TODO: If the field element is a select element,
-        //  then for each option element in the select element's
-        //  list of options whose selectedness is true and that is not disabled,
-        //  create an entry with name and the value of the option element,
-        //  and append it to entry list.
+        if element.name.local == local_name!("select") {
+            for option in doc.selected_options(control_id) {
+                if !doc.option_disabled(option) {
+                    create_entry(name, EntryValue::String(doc.option_value(option)));
+                }
+            }
+            continue;
+        }
 
         // Otherwise, if the field element is an input element whose type attribute is in the Checkbox state or the Radio Button state, then:
         if element.name.local == local_name!("input")
@@ -494,12 +540,12 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
             create_entry(name, charset.into());
         }
         // Otherwise, create an entry with name and the value of the field element, and append it to entry list.
-        else if let Some(text) = element.text_input_data() {
-            create_entry(name, text.editor.text().as_ref().into());
-        } else if let Some(value) = element.range_input_value() {
-            create_entry(name, value.to_string().as_str().into());
-        } else if let Some(value) = element.attr(local_name!("value")) {
-            create_entry(name, value.into());
+        else {
+            let value = doc.control_value(control_id).unwrap_or_else(|| {
+                let value = element.attr(local_name!("value"));
+                value.unwrap_or_default().to_string()
+            });
+            create_entry(name, value.as_str().into());
         }
     }
     entry_list

@@ -86,6 +86,7 @@ impl ScriptDocument {
         }
 
         let mut doc = BaseDocument::new(config);
+        doc.attributes_set_control_state = false;
         let mut mutr = doc.mutate();
         parse(&mut mutr, content);
         drop(mutr);

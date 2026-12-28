@@ -3,8 +3,7 @@
 use super::attributes::{attr_getter, attr_setter, clear_attr, read_attr, write_attr};
 use crate::dom::js_str;
 use crate::dom::{dom_ctx, this_node_id, to_rust_string};
-use blitz_dom::node::ElementData;
-use blitz_dom::{BaseDocument, FocusOptions, FocusSource, NodeId};
+use blitz_dom::{FocusOptions, FocusSource, NodeId};
 use boa_engine::object::ObjectInitializer;
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
@@ -71,72 +70,19 @@ pub(super) fn set_autofocus(
 pub(super) fn get_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let value = {
-        let doc = ctx.doc.borrow();
-        doc.get_node(node_id)
-            .and_then(|node| node.element_data())
-            .map(|element| match element.text_input_data() {
-                Some(input_data) => input_data.editor.raw_text().to_string(),
-                None if element.is_range_input() => element
-                    .range_input_value()
-                    .map(|value| value.to_string())
-                    .unwrap_or_default(),
-                None => match &*element.name.local {
-                    // It only has an editor once it has been laid out.
-                    "textarea" => doc
-                        .get_node(node_id)
-                        .map(|node| node.text_content())
-                        .unwrap_or_default(),
-                    "select" => selected_option(&doc, node_id)
-                        .map(|option| option_value(&doc, option))
-                        .unwrap_or_default(),
-                    "option" => option_value(&doc, node_id),
-                    _ => attribute(element, "value").unwrap_or_default(),
-                },
-            })
-            .unwrap_or_default()
+    let doc = ctx.doc.borrow();
+    let Some(element) = doc.get_node(node_id).and_then(|node| node.element_data()) else {
+        return Ok(js_str(""));
+    };
+    let value = match &*element.name.local {
+        "select" => doc.select_value(node_id),
+        "option" => doc.option_value(node_id),
+        _ => doc.control_value(node_id).unwrap_or_else(|| {
+            let value = element.attr(blitz_dom::local_name!("value"));
+            value.unwrap_or_default().to_string()
+        }),
     };
     Ok(js_str(&value))
-}
-
-fn attribute(element: &ElementData, name: &str) -> Option<String> {
-    let mut attrs = element.attrs().iter();
-    let attr = attrs.find(|attr| &*attr.name.local == name)?;
-    Some(attr.value.clone())
-}
-
-/// The value of an `<option>`: its attribute or else its text
-fn option_value(doc: &BaseDocument, option: NodeId) -> String {
-    let Some(node) = doc.get_node(option) else {
-        return String::new();
-    };
-    let value = node.element_data().and_then(|e| attribute(e, "value"));
-    value.unwrap_or_else(|| {
-        let text = node.text_content();
-        text.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
-    })
-}
-
-/// The option of a `<select>` that its markup selects, or else the first that isn't disabled
-fn selected_option(doc: &BaseDocument, select: NodeId) -> Option<NodeId> {
-    let mut first = None;
-    let mut selected = None;
-    let mut stack = vec![select];
-    while let Some(id) = stack.pop() {
-        let Some(node) = doc.get_node(id) else {
-            continue;
-        };
-        stack.extend(node.children.iter().rev());
-        let Some(option) = node.element_data().filter(|e| &*e.name.local == "option") else {
-            continue;
-        };
-        if attribute(option, "selected").is_some() {
-            selected = Some(id);
-        } else if first.is_none() && attribute(option, "disabled").is_none() {
-            first = Some(id);
-        }
-    }
-    selected.or(first)
 }
 
 pub(super) fn set_value(
@@ -146,21 +92,36 @@ pub(super) fn set_value(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let is_range_input = ctx
-        .doc
-        .borrow()
-        .get_node(node_id)
-        .and_then(|node| node.element_data())
-        .is_some_and(|element| element.is_range_input());
-    if is_range_input {
-        let value = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-        ctx.doc
-            .borrow_mut()
-            .set_range_input_value(node_id, value.trim().parse().ok());
+    let value = args.first().cloned().unwrap_or_default();
+    let name = {
+        let doc = ctx.doc.borrow();
+        let element = doc.get_node(node_id).and_then(|node| node.element_data());
+        element.map(|element| element.name.local.clone())
+    };
+    // `null` clears text.
+    let is_text = name
+        .as_ref()
+        .is_some_and(|name| matches!(&**name, "input" | "textarea"));
+    let value = if is_text && value.is_null() {
+        String::new()
+    } else {
+        to_rust_string(&value, context)?
+    };
+    let mut doc = ctx.doc.borrow_mut();
+    if name.is_some_and(|name| &*name == "select") {
+        let option = doc
+            .select_options(node_id)
+            .into_iter()
+            .find(|&option| doc.option_value(option) == value);
+        doc.set_selected_option(node_id, option);
         return Ok(JsValue::undefined());
     }
-
-    attr_setter("value", this, args, context)
+    if doc.set_control_value(node_id, &value) {
+        return Ok(JsValue::undefined());
+    }
+    drop(doc);
+    write_attr(&ctx, node_id, "value", &value);
+    Ok(JsValue::undefined())
 }
 
 pub(super) fn get_checked(
@@ -170,17 +131,7 @@ pub(super) fn get_checked(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let checked = {
-        let doc = ctx.doc.borrow();
-        doc.get_node(node_id)
-            .and_then(|node| node.element_data())
-            .map(|element| {
-                element
-                    .checkbox_input_checked()
-                    .unwrap_or_else(|| element.attr(blitz_dom::local_name!("checked")).is_some())
-            })
-            .unwrap_or(false)
-    };
+    let checked = ctx.doc.borrow().control_checked(node_id);
     Ok(JsValue::from(checked))
 }
 
@@ -192,13 +143,7 @@ pub(super) fn set_checked(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let checked = args.first().map(JsValue::to_boolean).unwrap_or(false);
-    // blitz-dom's checked handling parses the value as a boolean
-    write_attr(
-        &ctx,
-        node_id,
-        "checked",
-        if checked { "true" } else { "false" },
-    );
+    ctx.doc.borrow_mut().set_control_checked(node_id, checked);
     Ok(JsValue::undefined())
 }
 
@@ -398,22 +343,7 @@ pub(super) fn get_validation_message(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let doc = ctx.doc.borrow();
-    let Some(validity) = doc.validity(node_id) else {
-        return Ok(js_str(""));
-    };
-    let message = match doc.custom_validity(node_id) {
-        Some(message) => message,
-        None if validity.is_valid() => "",
-        None if validity.value_missing => "Please fill out this field.",
-        None if validity.bad_input => "Please enter a number.",
-        None if validity.type_mismatch => "Please enter a valid value of this type.",
-        None if validity.pattern_mismatch => "Please match the requested format.",
-        None if validity.too_long => "Please shorten this text.",
-        None if validity.too_short => "Please lengthen this text.",
-        None if validity.range_underflow => "Please select a higher value.",
-        None if validity.range_overflow => "Please select a lower value.",
-        None => "Please select a valid value.",
-    };
+    let message = doc.validation_message(node_id).unwrap_or_default();
     Ok(js_str(message))
 }
 

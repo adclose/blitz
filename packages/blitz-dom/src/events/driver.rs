@@ -231,6 +231,23 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
             return;
         }
 
+        if matches!(
+            event,
+            UiEventData::PointerDown(_) | UiEventData::KeyDown(_) | UiEventData::Wheel(_)
+        ) {
+            self.doc.inner_mut().hide_validation_bubble();
+        }
+
+        // An open drop-down list gets the events first
+        let is_consumed = self
+            .doc
+            .inner_mut()
+            .handle_select_ui_event(&event, timestamp);
+        if is_consumed {
+            self.flush_pending_events();
+            return;
+        }
+
         let doc = self.doc.inner();
 
         // A non-hovering pointer (finger) ends hover once it is lifted or cancelled

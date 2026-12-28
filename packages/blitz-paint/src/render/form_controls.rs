@@ -3,17 +3,76 @@ use crate::color::{Color, ToColorColor as _};
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::local_name;
+use blitz_dom::node::{Gauge, GaugeQuality};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Shape, Stroke, Vec2};
 use peniko::Fill;
 use style::computed_values::direction::T as Direction;
 
 impl ElementCx<'_, '_> {
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
+        if self.element.name.ns == blitz_dom::ns!(html)
+            && matches!(
+                self.element.special_data,
+                blitz_dom::node::SpecialElementData::Select(_)
+            )
+        {
+            if self.style.slow_clone_appearance() == style::values::specified::Appearance::None {
+                return;
+            }
+            let frame = self.frame.border_box;
+            let font_size = self
+                .style
+                .get_font()
+                .slow_clone_font_size()
+                .used_size()
+                .px() as f64;
+            let width = font_size * self.scale * 0.3;
+            let x = frame.x1 - 12.0 * self.scale;
+            let y = frame.center().y;
+            let mut path = BezPath::new();
+            path.move_to((x - width / 2.0, y - width / 4.0));
+            path.line_to((x, y + width / 4.0));
+            path.line_to((x + width / 2.0, y - width / 4.0));
+            scene.stroke(
+                &Stroke::new(font_size * self.scale * 0.08),
+                self.transform,
+                self.style.clone_color().as_srgb_color(),
+                None,
+                &path,
+                AntiAliasing::Enabled,
+            );
+            return;
+        }
+        if let Some(gauge) = self.element.gauge() {
+            self.draw_gauge(scene, gauge);
+            return;
+        }
         if self.element.name.local != local_name!("input") {
             return;
         }
         if let Some(fraction) = self.element.range_input_fraction() {
             self.draw_range_input(scene, fraction);
+            return;
+        }
+        if self
+            .node
+            .attr(local_name!("type"))
+            .is_some_and(|ty| ty.eq_ignore_ascii_case("color"))
+        {
+            let value = self.context.dom.control_value(self.node.id);
+            let color = value.and_then(|value| {
+                let value = u32::from_str_radix(value.strip_prefix('#')?, 16).ok()?;
+                let [_, r, g, b] = value.to_be_bytes();
+                Some(Color::from_rgb8(r, g, b))
+            });
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                color.unwrap_or(Color::BLACK),
+                None,
+                &self.frame.content_box(),
+                AntiAliasing::Enabled,
+            );
             return;
         }
         let Some(checked) = self.element.checkbox_input_checked() else {
@@ -119,6 +178,67 @@ impl ElementCx<'_, '_> {
         fill(accent, &|| {
             Circle::new((thumb_x, center_y), radius).to_path(0.1)
         });
+    }
+}
+
+impl ElementCx<'_, '_> {
+    /// Draws a `<progress>` or `<meter>`: the track and how much of it is filled.
+    fn draw_gauge(&self, scene: &mut impl PaintScene, gauge: Gauge) {
+        const TRACK: Color = Color::from_rgb8(239, 239, 239);
+        const TRACK_BORDER: Color = Color::from_rgb8(178, 178, 178);
+
+        let content_box = self.frame.content_box();
+        if content_box.width() <= 0.0 || content_box.height() <= 0.0 {
+            return;
+        }
+        // Pages that style it have a track of their own. This fills that.
+        let has_own_track = self.style.get_background().background_color
+            != style::values::computed::Color::TRANSPARENT_BLACK;
+        let half_height = content_box.height() * if has_own_track { 0.5 } else { 0.3 };
+        let center_y = content_box.center().y;
+        let track = Rect::new(
+            content_box.x0,
+            center_y - half_height,
+            content_box.x1,
+            center_y + half_height,
+        );
+        let color = match gauge.quality {
+            GaugeQuality::Progress => Color::from_rgb8(0, 117, 255),
+            GaugeQuality::Optimum => Color::from_rgb8(16, 124, 16),
+            GaugeQuality::Suboptimum => Color::from_rgb8(255, 185, 0),
+            GaugeQuality::EvenLessGood => Color::from_rgb8(216, 59, 1),
+        };
+        let is_rtl = self.style.clone_direction() == Direction::Rtl;
+        // A `<progress>` without a value only says that something is happening.
+        let (start, end) = match gauge.fraction {
+            Some(fraction) if is_rtl => (1.0 - fraction, 1.0),
+            Some(fraction) => (0.0, fraction),
+            None => (0.3, 0.7),
+        };
+        let filled = Rect::new(
+            track.x0 + start * track.width(),
+            track.y0,
+            track.x0 + end * track.width(),
+            track.y1,
+        );
+        let mut fill = |color: Color, rect: Rect, radius: f64| {
+            scene.fill(
+                Fill::NonZero,
+                self.transform,
+                color,
+                None,
+                &rect.to_rounded_rect(radius),
+                AntiAliasing::Enabled,
+            );
+        };
+        if !has_own_track {
+            fill(TRACK_BORDER, track, half_height);
+            fill(TRACK, track.inset(-self.scale), half_height - self.scale);
+        }
+        if filled.width() > 0.0 {
+            let radius = if has_own_track { 0.0 } else { half_height };
+            fill(color, filled, radius.min(filled.width() / 2.0));
+        }
     }
 }
 

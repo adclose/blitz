@@ -80,6 +80,78 @@ input {
     display: inline-block;
 }
 
+select:not([multiple]):not([size]),
+select:not([multiple])[size="1"],
+select:not([multiple])[size="0"] {
+    display: inline-block;
+    box-sizing: border-box;
+    appearance: auto;
+    border: 1px solid #999;
+    padding: 2px 22px 2px 4px;
+    background-color: white;
+    white-space: normal;
+    cursor: default;
+    user-select: none;
+}
+
+/* https://html.spec.whatwg.org/multipage/rendering.html#the-progress-element */
+progress,
+meter {
+    appearance: auto;
+    display: inline-block;
+    box-sizing: border-box;
+    width: 10em;
+    height: 1em;
+    vertical-align: -0.2em;
+}
+
+meter {
+    width: 5em;
+}
+
+/* A select with rows. How many of them it shows is a presentational hint. */
+select:is([multiple], [size]:not([size="1"], [size="0"], [size=""])) {
+    display: inline-block;
+    box-sizing: border-box;
+    border: 1px solid #999;
+    background-color: white;
+    overflow-x: hidden;
+    overflow-y: auto;
+    white-space: nowrap;
+    cursor: default;
+    user-select: none;
+    vertical-align: text-bottom;
+
+    & option, & optgroup {
+        display: block;
+        padding: 0 2px;
+        line-height: 1.2;
+        min-height: 1.2em;
+    }
+
+    & optgroup::before {
+        content: attr(label);
+        font-weight: bold;
+    }
+
+    & optgroup > option {
+        padding-left: 1em;
+    }
+
+    & option:disabled, & optgroup:disabled {
+        color: #8c8c8c;
+    }
+
+    & option:checked {
+        background-color: #d0d0d0;
+    }
+
+    &:focus option:checked {
+        background-color: #2662be;
+        color: white;
+    }
+}
+
 /* https://html.spec.whatwg.org/#hidden-elements */
 input[type="hidden" i] {
     display: none !important;
@@ -110,6 +182,16 @@ input,
 select,
 button {
     font-family: system-ui, sans-serif;
+}
+
+input,
+select,
+textarea {
+    color: FieldText;
+}
+
+button {
+    color: ButtonText;
 }
 
 textarea {
@@ -148,6 +230,14 @@ select {
 
 :focus-visible {
     outline: 2px solid #4D90FE;
+}
+
+input[type="color" i] {
+    box-sizing: border-box;
+    width: 50px;
+    height: 27px;
+    padding: 4px;
+    background-color: #EFEFEF;
 }
 
 input[type="range" i] {

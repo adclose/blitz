@@ -409,12 +409,28 @@ pub enum SpecialElementData {
     CheckboxInput(bool),
     /// The value of an `<input type="range">` that was changed from that of its attribute
     RangeInput(f64),
+    Select(SelectData),
+    /// The label of an `<option>` in a list with rows
+    Option(String),
     /// Selected files
     #[cfg(feature = "file-input")]
     FileInput(FileData),
     /// No data (for nodes that don't need any node-specific data)
     #[default]
     None,
+}
+
+/// The state of a `<select>` that is a drop-down
+#[derive(Clone, Default)]
+pub struct SelectData {
+    pub selected: Option<NodeId>,
+    pub open: bool,
+    pub highlighted: Option<NodeId>,
+    pub scroll_offset: usize,
+    pub(crate) label: String,
+    /// The labels of which one is the widest
+    pub(crate) longest_labels: Vec<String>,
+    pub(crate) value: Option<String>,
 }
 
 impl Clone for SpecialElementData {
@@ -430,6 +446,8 @@ impl Clone for SpecialElementData {
             Self::TextInput(data) => Self::TextInput(data.clone()),
             Self::CheckboxInput(data) => Self::CheckboxInput(*data),
             Self::RangeInput(value) => Self::RangeInput(*value),
+            // This is set up again once the clone gets into a document.
+            Self::Select(_) | Self::Option(_) => Self::None,
             #[cfg(feature = "file-input")]
             Self::FileInput(data) => Self::FileInput(data.clone()),
             Self::None => Self::None,
@@ -1231,6 +1249,8 @@ impl std::fmt::Debug for SpecialElementData {
             SpecialElementData::TextInput(_) => f.write_str("NodeSpecificData::TextInput"),
             SpecialElementData::CheckboxInput(_) => f.write_str("NodeSpecificData::CheckboxInput"),
             SpecialElementData::RangeInput(_) => f.write_str("NodeSpecificData::RangeInput"),
+            SpecialElementData::Select(_) => f.write_str("NodeSpecificData::Select"),
+            SpecialElementData::Option(_) => f.write_str("NodeSpecificData::Option"),
             #[cfg(feature = "file-input")]
             SpecialElementData::FileInput(_) => f.write_str("NodeSpecificData::FileInput"),
             SpecialElementData::None => f.write_str("NodeSpecificData::None"),

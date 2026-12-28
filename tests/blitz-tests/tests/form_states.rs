@@ -34,7 +34,8 @@ fn validity_follows_the_attributes() {
         ("<input id=x pattern='[a-z]|[0-9]+' value=12>", true),
         ("<input id=x pattern='[a-z]|[0-9]+' value=12a>", false),
         ("<input id=x pattern='a)(b' value=12a>", true),
-        ("<input id=x type=number value=a>", false),
+        // This value is dropped, so the input is empty.
+        ("<input id=x type=number value=a>", true),
         ("<input id=x type=number min=2 value=1>", false),
         ("<input id=x type=number min=0 step=0.1 value=0.3>", true),
         ("<input id=x type=number min=0 step=0.1 value=0.35>", false),

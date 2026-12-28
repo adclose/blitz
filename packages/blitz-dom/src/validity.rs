@@ -8,9 +8,11 @@ use markup5ever::local_name;
 use std::cmp::Ordering;
 use style_dom::ElementState;
 
+use crate::control_value::{parse_date_or_time, value_format};
 use crate::node::{ElementData, parse_number};
 use crate::traversal::{AncestorTraverser, TreeTraverser};
-use crate::{BaseDocument, NodeId};
+use crate::{BaseDocument, FocusSource, NodeId};
+use blitz_traits::time::Timestamp;
 
 /// The states that [`BaseDocument::flush_form_states`] keeps up to date.
 const FORM_STATES: ElementState = ElementState::VALIDITY_STATES
@@ -45,7 +47,11 @@ pub(crate) struct FormControlStatus {
     /// The message given to `setCustomValidity()`
     custom_error: String,
     /// The user has edited the value, so that its length is checked.
-    is_edited: bool,
+    pub(crate) is_edited: bool,
+    /// A script has set the value, so that the attribute no longer does.
+    pub(crate) is_value_set: bool,
+    /// The same for whether it is checked
+    pub(crate) is_checked_set: bool,
     /// The user has finished a change or tried to submit the form, so that `:user-valid` or
     /// `:user-invalid` matches.
     is_user_checked: bool,
@@ -62,7 +68,9 @@ enum InputKind {
     Other,
 }
 
-fn input_type(element: &ElementData) -> String {
+pub(crate) use crate::node::parse_number as parse_control_number;
+
+pub(crate) fn input_type(element: &ElementData) -> String {
     element
         .attr(local_name!("type"))
         .unwrap_or("text")
@@ -134,13 +142,11 @@ fn is_step_mismatch(element: &ElementData, value: f64) -> bool {
 impl BaseDocument {
     /// The text that is in a text control.
     fn text_control_value(&self, node_id: NodeId) -> Option<String> {
-        let node = self.get_node(node_id)?;
-        let element = node.element_data()?;
-        Some(match element.text_input_data() {
-            Some(input) => input.editor.raw_text().to_string(),
-            None if element.name.local == local_name!("textarea") => node.text_content(),
-            None => element.attr(local_name!("value")).unwrap_or("").to_string(),
-        })
+        let element = self.get_node(node_id)?.element_data()?;
+        match element.text_input_data() {
+            Some(input) => Some(input.editor.raw_text().to_string()),
+            None => self.control_value(node_id),
+        }
     }
 
     /// Whether the constraints of a form control are checked.
@@ -185,7 +191,7 @@ impl BaseDocument {
 
         match element.name.local {
             local_name!("select") => {
-                validity.value_missing = is_required && self.selected_value(node_id).is_empty();
+                validity.value_missing = is_required && self.is_select_value_missing(node_id);
                 return Some(validity);
             }
             local_name!("button") => return Some(validity),
@@ -248,6 +254,9 @@ impl BaseDocument {
                 None => validity.bad_input = true,
             }
         }
+        if !is_textarea && value_format(&ty).is_some() {
+            validity.bad_input = parse_date_or_time(&ty, &value).is_none();
+        }
         if ty != "range" {
             let compare_to = |limit| compare_to_limit(kind, &value, element.attr(limit)?);
             validity.range_underflow = compare_to(local_name!("min")) == Some(Ordering::Less);
@@ -256,40 +265,8 @@ impl BaseDocument {
         Some(validity)
     }
 
-    /// The value of the selected option of a `<select>`.
-    fn selected_value(&self, select_id: NodeId) -> String {
-        let options = || {
-            TreeTraverser::new_with_root(self, select_id).filter(|&id| {
-                self.nodes[id]
-                    .data
-                    .is_element_with_tag_name(&local_name!("option"))
-            })
-        };
-        let has_attr = |id: NodeId, name| {
-            self.nodes[id]
-                .element_data()
-                .is_some_and(|element| element.has_attr(name))
-        };
-        let selected = options()
-            .filter(|&id| has_attr(id, local_name!("selected")))
-            .last()
-            .or_else(|| {
-                if has_attr(select_id, local_name!("multiple")) {
-                    return None;
-                }
-                options().find(|&id| !has_attr(id, local_name!("disabled")))
-            });
-        selected.map_or(String::new(), |id| {
-            let node = &self.nodes[id];
-            match node.attr(local_name!("value")) {
-                Some(value) => value.to_string(),
-                None => node.text_content().trim().to_string(),
-            }
-        })
-    }
-
     /// The radio buttons in the same group as `node_id`, including itself.
-    fn radio_group(&self, node_id: NodeId) -> Vec<NodeId> {
+    pub(crate) fn radio_group(&self, node_id: NodeId) -> Vec<NodeId> {
         let group_of = |id: NodeId| {
             let element = self.get_node(id)?.element_data()?;
             let is_radio =
@@ -368,9 +345,7 @@ impl BaseDocument {
             }
             DomEventData::Submit(_) => {
                 for control_id in self.controls_of_form(node_id) {
-                    let status = self.form_control_statuses.entry(control_id).or_default();
-                    status.is_user_checked = true;
-                    self.mark_form_state_dirty(control_id);
+                    self.show_user_validity(control_id);
                 }
             }
             _ => return,
@@ -378,16 +353,77 @@ impl BaseDocument {
         self.mark_form_state_dirty(node_id);
     }
 
+    /// Let `:user-valid` or `:user-invalid` match from now on.
+    pub(crate) fn show_user_validity(&mut self, node_id: NodeId) {
+        let status = self.form_control_statuses.entry(node_id).or_default();
+        status.is_user_checked = true;
+        self.mark_form_state_dirty(node_id);
+    }
+
+    /// What to tell the user about the value of a control, if anything is wrong with it
+    pub fn validation_message(&self, node_id: NodeId) -> Option<&str> {
+        let validity = self.validity(node_id)?;
+        if let Some(message) = self.custom_validity(node_id) {
+            return Some(message);
+        }
+        let ty = self
+            .get_node(node_id)
+            .and_then(|node| node.element_data())
+            .map(input_type)
+            .unwrap_or_default();
+        Some(match validity {
+            it if it.is_valid() => return None,
+            it if it.value_missing => match ty.as_str() {
+                "checkbox" => "Please check this box if you want to proceed.",
+                "radio" => "Please select one of these options.",
+                "file" => "Please select a file.",
+                _ => "Please fill out this field.",
+            },
+            it if it.bad_input && ty == "number" => "Please enter a number.",
+            it if it.bad_input => "Please enter a valid value.",
+            it if it.type_mismatch && ty == "email" => "Please enter an email address.",
+            it if it.type_mismatch && ty == "url" => "Please enter a URL.",
+            it if it.pattern_mismatch => "Please match the requested format.",
+            it if it.too_long => "Please shorten this text.",
+            it if it.too_short => "Please lengthen this text.",
+            it if it.range_underflow => "Please select a higher value.",
+            it if it.range_overflow => "Please select a lower value.",
+            _ => "Please select a valid value.",
+        })
+    }
+
+    /// Bring the user to a control whose value isn't valid, and say what is wrong.
+    pub(crate) fn report_invalid_control(&mut self, node_id: NodeId, timestamp: Timestamp) {
+        let Some(message) = self.validation_message(node_id).map(str::to_string) else {
+            return;
+        };
+        self.set_focus_to_with_source_at(node_id, FocusSource::Keyboard, timestamp);
+        self.validation_bubble = Some((node_id, message));
+        self.has_changes = true;
+        self.shell_provider.request_redraw();
+    }
+
+    /// The user does something, so the message has been read.
+    pub(crate) fn hide_validation_bubble(&mut self) {
+        if self.validation_bubble.take().is_some() {
+            self.has_changes = true;
+            self.shell_provider.request_redraw();
+        }
+    }
+
     /// Forget what the user did to a form control that is reset.
     pub(crate) fn reset_form_control_status(&mut self, node_id: NodeId) {
         if let Some(status) = self.form_control_statuses.get_mut(&node_id) {
             status.is_edited = false;
+            status.is_value_set = false;
+            status.is_checked_set = false;
             status.is_user_checked = false;
         }
+        self.pending_controls.remove(&node_id);
         self.mark_form_state_dirty(node_id);
     }
 
-    fn controls_of_form(&self, form_id: NodeId) -> Vec<NodeId> {
+    pub(crate) fn controls_of_form(&self, form_id: NodeId) -> Vec<NodeId> {
         self.controls_to_form
             .iter()
             .filter_map(|(&id, &owner)| (owner == form_id).then_some(id))
@@ -502,6 +538,7 @@ impl BaseDocument {
         for node_id in std::mem::take(&mut self.dirty_form_states) {
             let Some(node) = self.get_node(node_id) else {
                 self.form_control_statuses.remove(&node_id);
+                self.pending_controls.remove(&node_id);
                 continue;
             };
             let Some(element) = node.element_data() else {

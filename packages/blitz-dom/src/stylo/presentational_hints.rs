@@ -488,6 +488,31 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
             }
         }
 
+        // A `<select>` with rows is as tall as the number of them that it shows. The rows are
+        // 1.2em (see default.css), and the rest is for the borders.
+        if *tag == local_name!("select") {
+            let is_multiple = elem.has_attr(local_name!("multiple"));
+            let rows = elem
+                .attr(local_name!("size"))
+                .and_then(|size| size.trim().parse::<u16>().ok())
+                .filter(|rows| *rows > 0)
+                .unwrap_or(if is_multiple { 4 } else { 1 });
+            let is_relevant = *name == local_name!("multiple") || *name == local_name!("size");
+            if is_relevant && (is_multiple || rows > 1) {
+                let height = NoCalcLength::parse_dimension_with_flags(
+                    style_traits::ParsingMode::DEFAULT,
+                    false,
+                    f32::from(rows) * 1.2 + 0.15,
+                    "em",
+                );
+                if let Ok(height) = height {
+                    hints.push(PropertyDeclaration::Height(size(LengthPercentage::Length(
+                        height,
+                    ))));
+                }
+            }
+        }
+
         // `hr`'s `color` maps to `color` as a legacy colour value, and its
         // `size` to the border widths (with `color` or `noshade` present)
         // or to the height. The solid border style that `color` and

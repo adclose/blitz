@@ -7,10 +7,12 @@
 //! host-defined data on the Boa [`Context`].
 
 pub(crate) mod animation;
+pub(crate) mod collections;
 pub(crate) mod custom_elements;
 pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod event;
+pub(crate) mod forms;
 pub(crate) mod frames;
 pub(crate) mod hyperlink;
 pub(crate) mod intersection_observer;
@@ -363,34 +365,17 @@ pub(crate) fn define_accessor(
     .expect("failed to define DOM accessor");
 }
 
-/// A DOM list (`NodeList`, `HTMLCollection`) for script. Lists are plain arrays here; each also gets the lists'
-/// `item(index)`, which answers `null` past the end.
+/// A list of nodes for script that doesn't change
 pub(crate) fn dom_list(items: Vec<JsValue>, context: &mut Context) -> JsValue {
     let list: JsObject = boa_engine::object::builtins::JsArray::from_iter(items, context).into();
-    define_method(&list, "item", 1, list_item, context);
-    list.into()
-}
-
-fn list_item(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let Some(list) = this.as_object() else {
-        return Ok(JsValue::null());
-    };
-    let index = match args.first() {
-        Some(value) => value.to_number(context)?,
-        None => 0.0,
-    };
-    let index = if index.is_finite() {
-        index.trunc()
-    } else {
-        0.0
-    };
-    let length = list
-        .get(PropertyKey::from(JsString::from("length")), context)?
-        .to_length(context)?;
-    if index < 0.0 || index >= length as f64 {
-        return Ok(JsValue::null());
+    // The interface comes from `bootstrap/collections.js`.
+    let proto = dom_ctx(context)
+        .ok()
+        .and_then(|ctx| ctx.state.borrow().node_list_proto.clone());
+    if let Some(proto) = proto {
+        list.set_prototype(Some(proto));
     }
-    list.get(index as u32, context)
+    list.into()
 }
 
 /// Define a plain data property

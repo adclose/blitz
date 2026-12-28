@@ -62,7 +62,8 @@
                 if (String(form?.tagName).toLowerCase() !== "form") {
                     throw new TypeError("The argument must be a form");
                 }
-                for (const control of form.querySelectorAll("input, select, textarea")) {
+                for (const control of form.elements) {
+                    if (!control.matches("input, select, textarea")) continue;
                     const name = control.getAttribute("name");
                     const type = control.getAttribute("type")?.toLowerCase();
                     if (!name || control.matches(":disabled")) continue;
@@ -76,8 +77,8 @@
                     if (["checkbox", "radio"].includes(type)) {
                         if (control.checked) this.append(name, control.getAttribute("value") ?? "on");
                     } else if (control.hasAttribute("multiple") && control.matches("select")) {
-                        for (const option of control.querySelectorAll("option[selected]")) {
-                            this.append(name, option.value);
+                        for (const option of control.selectedOptions) {
+                            if (!option.matches(":disabled")) this.append(name, option.value);
                         }
                     } else {
                         this.append(name, control.value ?? "");

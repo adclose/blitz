@@ -136,6 +136,7 @@ fn map_dom_event_to_ui_event(
         DomEventData::FocusOut(_) => None,
         DomEventData::Submit(_)
         | DomEventData::Reset(_)
+        | DomEventData::Invalid(_)
         | DomEventData::BeforeToggle(_)
         | DomEventData::Toggle(_)
         | DomEventData::Cancel
@@ -471,6 +472,11 @@ pub(crate) fn handle_dom_event(
         }
         DomEventData::Reset(_) => {
             doc.reset_form(target_node_id);
+        }
+        DomEventData::Invalid(data) => {
+            if data.is_reported {
+                doc.report_invalid_control(target_node_id, timestamp);
+            }
         }
         DomEventData::BeforeToggle(event) => {
             doc.toggle_popover(target_node_id, event.is_open, timestamp);

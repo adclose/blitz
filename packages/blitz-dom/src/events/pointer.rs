@@ -16,6 +16,8 @@ use style::values::computed::{Overflow, TouchAction, UserSelect};
 use style_dom::ElementState;
 use taffy::AbsoluteAxis;
 
+use keyboard_types::Modifiers;
+
 use crate::{
     BaseDocument, FocusSource,
     node::{ScrollbarRef, SpecialElementData},
@@ -476,6 +478,27 @@ pub(crate) fn handle_pointerdown(
     // but not DOM children), so we use the hit result for text selection.
     let actual_target = hit.node_id;
 
+    if button == MouseEventButton::Main && !event.is_finger() {
+        if doc.press_dropdown(actual_target, timestamp) {
+            return;
+        }
+        if let Some((select, option)) = doc.list_box_at(actual_target) {
+            if doc.nodes[select]
+                .element_data()
+                .is_some_and(|element| !element.is_disabled())
+            {
+                doc.clear_text_selection();
+                doc.set_focus_to_with_source_at(select, FocusSource::Pointer, timestamp);
+                if let Some(option) = option {
+                    let extend = mods.contains(Modifiers::SHIFT);
+                    let toggle = mods.intersects(Modifiers::CONTROL | Modifiers::META);
+                    doc.press_list_box_option(select, option, extend, toggle, timestamp);
+                }
+            }
+            return;
+        }
+    }
+
     // Check what kind of element we're dealing with and extract needed info
     enum ClickTarget {
         TextInput {
@@ -715,16 +738,17 @@ impl BaseDocument {
             return None;
         }
         let was_indeterminate = el.element_state.contains(ElementState::INDETERMINATE);
-        let name = el.attr(local_name!("name")).map(str::to_string);
+        let has_name = el
+            .attr(local_name!("name"))
+            .is_some_and(|name| !name.is_empty());
         let mut previous_radio = None;
         if el.attr(local_name!("type")) == Some("radio") {
-            if let Some(name) = name {
-                previous_radio = self.nodes.iter().find_map(|(id, node)| {
-                    let el = node.element_data()?;
-                    let is_in_group = el.attr(local_name!("name")) == Some(&name);
-                    (is_in_group && el.checkbox_input_checked()?).then_some(id)
+            if has_name {
+                previous_radio = self.radio_group(target).into_iter().find(|&id| {
+                    let el = self.nodes[id].element_data();
+                    el.and_then(|el| el.checkbox_input_checked()) == Some(true)
                 });
-                self.toggle_radio(name, target);
+                self.toggle_radio(target);
             } else {
                 self.set_checked_state(target, true, false);
             }
@@ -951,11 +975,29 @@ pub(crate) fn handle_click(
                 #[cfg(feature = "file-input")]
                 local_name!("input") if el.attr(local_name!("type")) == Some("file") => {
                     use crate::qual_name;
-                    //TODO: Handle accept attribute https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/accept by passing an appropriate filter
-                    let multiple = el.attr(local_name!("multiple")).is_some();
-                    let files = doc.shell_provider.open_file_dialog(multiple, None);
+                    use blitz_traits::shell::FileDialogFilter;
+                    let multiple = el.has_attr(local_name!("multiple"));
+                    // Only extensions can be filters. Any file is fine for other types.
+                    let accept = el.attr(local_name!("accept")).unwrap_or_default();
+                    let accepted: Option<Vec<_>> = accept
+                        .split(',')
+                        .map(|ty| ty.trim().strip_prefix('.').map(str::to_string))
+                        .collect();
+                    let filter = accepted.map(|extensions| FileDialogFilter {
+                        name: accept.to_string(),
+                        extensions,
+                    });
+                    let files = doc.shell_provider.open_file_dialog(multiple, filter);
+                    // The user has changed their mind.
+                    if files.is_empty() {
+                        break 'matched;
+                    }
 
-                    if let Some(file) = files.first() {
+                    let sets_attribute = doc.attributes_set_control_state;
+                    let Some(el) = doc.nodes[node_id].element_data_mut() else {
+                        break 'matched;
+                    };
+                    if sets_attribute && let Some(file) = files.first() {
                         el.attrs
                             .set(qual_name!("value", html), &file.to_string_lossy());
                     }
@@ -971,17 +1013,22 @@ pub(crate) fn handle_click(
                         x => format!("{x} Files Selected"),
                     };
 
-                    if files.is_empty() {
-                        el.special_data = SpecialElementData::None;
-                    } else {
-                        el.special_data = SpecialElementData::FileInput(files.into())
-                    }
+                    el.special_data = SpecialElementData::FileInput(files.into());
                     let child_label_id = doc.nodes[node_id].children[1];
                     let child_text_id = doc.nodes[child_label_id].children[0];
                     let text_data = doc.nodes[child_text_id]
                         .text_data_mut()
                         .expect("Text data not found");
                     text_data.content = text_content;
+                    doc.nodes[child_label_id].insert_damage(crate::layout::damage::ALL_DAMAGE);
+                    doc.nodes[child_label_id].mark_ancestors_dirty();
+                    let value = doc.control_value(node_id).unwrap_or_default();
+                    let input = BlitzInputEvent {
+                        value: value.clone(),
+                    };
+                    doc.queue_ua_event(node_id, DomEventData::Input(input), timestamp);
+                    let change = BlitzInputEvent { value };
+                    doc.queue_ua_event(node_id, DomEventData::Change(change), timestamp);
                 }
                 _ => {}
             }

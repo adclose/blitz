@@ -4,7 +4,8 @@ use blitz_dom::NodeId;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsArgs, JsResult, JsValue};
 
-use super::{define_accessor, define_method, dom_ctx, js_str, node_wrapper, this_node_id};
+use super::collections::{Query, live_list};
+use super::{define_accessor, define_method, dom_ctx, js_str, this_node_id};
 
 mod attributes;
 mod form_controls;
@@ -909,14 +910,7 @@ pub(crate) fn element_child_ids(doc: &blitz_dom::BaseDocument, node_id: NodeId) 
 }
 
 pub(crate) fn children(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let ctx = dom_ctx(context)?;
-    let node_id = this_node_id(this)?;
-    let child_ids = element_child_ids(&ctx.doc.borrow(), node_id);
-    let wrappers: Vec<JsValue> = child_ids
-        .into_iter()
-        .map(|child_id| node_wrapper(&ctx, child_id, context).into())
-        .collect();
-    Ok(crate::dom::dom_list(wrappers, context))
+    live_list(this, Query::Children, context)
 }
 
 pub(crate) fn child_element_count(
