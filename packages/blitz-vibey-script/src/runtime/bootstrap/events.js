@@ -114,6 +114,7 @@
         defineEvent("TransitionEvent", event, {
             propertyName: "", elapsedTime: 0, pseudoElement: "",
         });
+        defineEvent("AnimationPlaybackEvent", event, { currentTime: null, timelineTime: null });
         defineEvent("ClipboardEvent", event, { clipboardData: null });
         defineEvent("ErrorEvent", event, {
             message: "", filename: "", lineno: 0, colno: 0, error: undefined,

@@ -344,7 +344,10 @@ impl ScriptDocument {
     /// to dispatch or scripts to run, and a frame interval from now if it is animating.
     pub fn next_frame_deadline(&self) -> Option<Timestamp> {
         let inner = self.inner.borrow();
-        if inner.has_pending_events() || self.runtime.has_loaded_scripts() {
+        if inner.has_pending_events()
+            || self.runtime.has_frame_reports()
+            || self.runtime.has_loaded_scripts()
+        {
             Some(self.clock_now())
         } else if inner.is_animating() {
             Some(self.clock_now() + FRAME_INTERVAL)
@@ -516,6 +519,7 @@ impl Document for ScriptDocument {
         }
 
         ran |= self.flush_pending_dom_events();
+        ran |= self.runtime.report_frame();
         let has_changed = {
             let doc = self.inner.borrow();
             doc.has_pending_mutation_observers()

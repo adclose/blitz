@@ -1,10 +1,14 @@
 //! Versioned storage for the nodes of the DOM tree.
 
+use std::collections::HashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use blitz_traits::node_id::NodeId;
 use slotmap::{Key as _, KeyData, SlotMap};
+use style::properties::PropertyDeclarationBlock;
+use style::servo_arc::Arc;
+use style::shared_lock::Locked;
 
 use crate::Node;
 
@@ -46,6 +50,8 @@ pub struct NodeTree {
     /// Scroll offset of the viewport (the root element scrolls the viewport,
     /// so its offset lives here rather than on the node).
     viewport_scroll: crate::Point<f64>,
+    /// What the animations of scripts do to elements. Stylo asks the nodes for this.
+    pub(crate) script_rules: HashMap<NodeId, Arc<Locked<PropertyDeclarationBlock>>>,
 }
 
 impl NodeTree {
@@ -56,6 +62,7 @@ impl NodeTree {
             construction_generation: AtomicU64::new(0),
             constructing: AtomicBool::new(false),
             viewport_scroll: crate::Point::ZERO,
+            script_rules: HashMap::new(),
         }
     }
 

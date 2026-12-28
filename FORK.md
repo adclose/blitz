@@ -50,6 +50,13 @@ anything else, use upstream. The licenses are unchanged.
 - Shadow DOM: `attachShadow`, slots, `:host`, `::slotted()`, `::part()`, constructable stylesheets,
   events that are retargeted, focus delegation, and `<template shadowrootmode>`. Components built
   with Lit and Shoelace work. `getHTML()`, `:has-slotted` and `:host-context()` are missing.
+- `element.animate()` and the rest of the Web Animations API, with composition, replacement and
+  `commitStyles()`. This takes the playback states and the interfaces from #1119 below, but works with
+  the released Stylo. `getAnimations()` leaves out CSS animations and transitions, and the boxes of
+  pseudo-elements aren't animated.
+- `ResizeObserver`. Elements within an SVG image and line fragments have no sizes.
+- `performance.now()` has fractions of milliseconds, and `requestAnimationFrame` passes the real time.
+- Placeholders of text inputs, styled by `::placeholder`. This builds on #1815 and #1325 below.
 - Clicking a label clicks its control, and checkboxes change before the handlers of the click run, so
   that these can prevent it.
 - A box that is as wide as its content isn't widened by inline content with a width in percent.
@@ -129,6 +136,9 @@ Their commits are merged with the original authorship. Thank you!
 | [#2082](https://github.com/DioxusLabs/blitz/pull/2082) | Add document.implementation.createHTMLDocument (it returns a real document by now) | Rothy |
 | [#2056](https://github.com/DioxusLabs/blitz/pull/2056) | Run a script inserted by script when it is first connected | Matthew Hall |
 | [#1221](https://github.com/DioxusLabs/blitz/pull/1221) | Drop cached images that no node shows any more | Till0196 |
+| [#1815](https://github.com/DioxusLabs/blitz/pull/1815) | Draw a text input's placeholder in the style of its ::placeholder | Danila Poyarkov |
+| [#1325](https://github.com/DioxusLabs/blitz/pull/1325) | Paint input placeholders (only its tests and default color) | Kevin Goedecke |
+| [#1119](https://github.com/DioxusLabs/blitz/pull/1119) | Web Animations (only the playback state machine and script bindings, adapted) | Nico Burns |
 
 ## Reviewed but not merged
 

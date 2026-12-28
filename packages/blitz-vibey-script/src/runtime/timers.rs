@@ -6,7 +6,7 @@ use boa_engine::{Context, JsResult, JsValue};
 use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};
-use crate::dom::dom_ctx;
+use crate::dom::{dom_ctx, resize_observer};
 
 /// The interval between frames, as far as scripts can tell: the delay of a
 /// `requestAnimationFrame` callback, and how often an animating document wants a frame.
@@ -28,7 +28,11 @@ impl ScriptRuntime {
         if due.is_empty() {
             return false;
         }
-        for timer in due {
+        let now = JsValue::from(self.ctx.state.borrow().script_time());
+        for mut timer in due {
+            if timer.is_animation_frame {
+                timer.args.push(now.clone());
+            }
             if let Err(error) =
                 timer
                     .callback
@@ -114,13 +118,52 @@ pub(super) fn request_animation_frame(
         return Ok(JsValue::from(0));
     };
     // Approximate the next frame as ~16ms away
-    let timestamp = JsValue::from(16.0);
     let mut state = ctx.state.borrow_mut();
     let now = state.clock.now();
-    let id = state
-        .timers
-        .add(now, FRAME_INTERVAL, None, callback, vec![timestamp]);
+    let id = state.timers.add_frame(now, FRAME_INTERVAL, callback);
     Ok(JsValue::from(id as f64))
+}
+
+pub(super) fn now(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let time = dom_ctx(context)?.state.borrow().script_time();
+    Ok(JsValue::from(time))
+}
+
+impl ScriptRuntime {
+    /// Whether scripts have to be told something about the last frame
+    pub fn has_frame_reports(&self) -> bool {
+        !self.ctx.state.borrow().resized.is_empty()
+            || self.ctx.doc.borrow().script_animations().has_actions()
+    }
+
+    /// Tell scripts what the last frame has done to elements that they observe or animate. Returns
+    /// whether there was something.
+    pub fn report_frame(&mut self) -> bool {
+        if !self.has_frame_reports() {
+            return false;
+        }
+        let (on_animation, on_resize, resized) = {
+            let mut state = self.ctx.state.borrow_mut();
+            let resized = std::mem::take(&mut state.resized);
+            let callbacks = (&state.animation_callback, &state.resize_callback);
+            (callbacks.0.clone(), callbacks.1.clone(), resized)
+        };
+        let mut calls = vec![(on_animation, Vec::new())];
+        if !resized.is_empty() {
+            let sizes = resize_observer::describe(&self.ctx, resized, &mut self.context);
+            calls.push((on_resize, vec![sizes]));
+        }
+        for (callback, args) in calls {
+            let Some(callback) = callback else { continue };
+            let result = callback.call(&JsValue::undefined(), &args, &mut self.context);
+            if let Err(error) = result {
+                report_js_error(&self.ctx, &mut self.context, "frame", &error);
+            }
+            self.run_jobs("frame microtasks");
+        }
+        self.ctx.doc.borrow().shell_provider.request_redraw();
+        true
+    }
 }
 
 pub(super) fn clear_timer(

@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::task::Waker;
 
 use blitz_dom::{BaseDocument, NodeId};
+use blitz_traits::events::BlitzResizeEvent;
+use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string};
 use url::Url;
@@ -164,6 +166,14 @@ pub(crate) struct RuntimeState {
     pub scripts: ScriptQueue,
     /// What loads scripts
     pub sources: Option<Rc<Sources>>,
+    /// Handles what has happened to the animations of scripts
+    pub animation_callback: Option<JsObject>,
+    /// Notifies the resize observers
+    pub resize_callback: Option<JsObject>,
+    /// The new sizes of elements that scripts observe
+    pub resized: Vec<(NodeId, BlitzResizeEvent)>,
+    /// The time that `performance.now()` counts from
+    pub time_origin: Timestamp,
     /// Notifies the mutation observer whose number it is called with
     pub mutation_callback: Option<JsObject>,
     /// Whether a microtask is going to notify the mutation observers
@@ -206,6 +216,13 @@ impl RuntimeState {
         }
     }
 
+    /// The time in milliseconds that scripts see
+    pub fn script_time(&self) -> f64 {
+        let elapsed = self.clock.now() - self.time_origin;
+        // A precise clock helps attacks that measure how long something takes.
+        (elapsed.as_secs_f64() * 10_000.0).floor() / 10.0
+    }
+
     /// Make the event loop poll the document.
     pub fn wake(&self) {
         if let Some(waker) = self.waker.lock().unwrap().as_ref() {
@@ -246,8 +263,10 @@ impl DomCtx {
     pub fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
         // Start the script clock at the document's frame time, so that timers and `Date`
         // run on the same timeline as the document's animations
+        let now = doc.borrow().frame_time();
         let state = RuntimeState {
-            clock: ScriptClock::new(doc.borrow().frame_time()),
+            clock: ScriptClock::new(now),
+            time_origin: now,
             ..Default::default()
         };
         Self {

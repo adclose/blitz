@@ -36,6 +36,10 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/mutation_observer.js"),
     "\n",
+    include_str!("bootstrap/resize_observer.js"),
+    "\n",
+    include_str!("bootstrap/animation.js"),
+    "\n",
     include_str!("bootstrap/xhr.js"),
     "\n",
     include_str!("bootstrap/implementation.js"),
@@ -202,6 +206,40 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     use crate::dom::document;
     register_global_fn(context, "__blitz_parse_document", 2, document::parse);
     register_global_fn(context, "__blitz_create_document", 1, document::create);
+
+    register_global_fn(context, "__blitz_now", 0, timers::now);
+
+    // Animations by scripts
+    register_global_fn(
+        context,
+        "__blitz_animation",
+        1,
+        crate::dom::animation::operate,
+    );
+    register_global_fn(
+        context,
+        "__blitz_set_animation_callback",
+        1,
+        |_, args, context| {
+            let ctx = crate::dom::dom_ctx(context)?;
+            ctx.state.borrow_mut().animation_callback = args.first().and_then(JsValue::as_object);
+            Ok(JsValue::undefined())
+        },
+    );
+
+    // `ResizeObserver`
+    use crate::dom::resize_observer;
+    register_global_fn(context, "__blitz_observe_size", 2, resize_observer::observe);
+    register_global_fn(
+        context,
+        "__blitz_set_resize_callback",
+        1,
+        |_, args, context| {
+            let ctx = crate::dom::dom_ctx(context)?;
+            ctx.state.borrow_mut().resize_callback = args.first().and_then(JsValue::as_object);
+            Ok(JsValue::undefined())
+        },
+    );
 
     // `MutationObserver`
     use crate::dom::mutation_observer;

@@ -6,6 +6,7 @@
 //! node id. Native functions look the document up via the [`DomCtx`] stored as
 //! host-defined data on the Boa [`Context`].
 
+pub(crate) mod animation;
 pub(crate) mod custom_elements;
 pub(crate) mod document;
 pub(crate) mod element;
@@ -14,6 +15,7 @@ pub(crate) mod hyperlink;
 pub(crate) mod mutation_observer;
 pub(crate) mod node;
 pub(crate) mod range;
+pub(crate) mod resize_observer;
 pub(crate) mod selection;
 pub(crate) mod shadow;
 pub(crate) mod style;

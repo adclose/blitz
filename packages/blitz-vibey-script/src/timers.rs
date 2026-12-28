@@ -12,6 +12,8 @@ pub(crate) struct Timer {
     pub interval: Option<Duration>,
     pub callback: JsObject,
     pub args: Vec<JsValue>,
+    /// Whether it gets the time as an argument
+    pub is_animation_frame: bool,
 }
 
 #[derive(Default)]
@@ -37,7 +39,16 @@ impl TimerQueue {
             interval,
             callback,
             args,
+            is_animation_frame: false,
         });
+        id
+    }
+
+    pub fn add_frame(&mut self, now: Timestamp, delay: Duration, callback: JsObject) -> u64 {
+        let id = self.add(now, delay, None, callback, Vec::new());
+        if let Some(timer) = self.timers.last_mut() {
+            timer.is_animation_frame = true;
+        }
         id
     }
 
@@ -72,11 +83,12 @@ impl TimerQueue {
                     interval: timer.interval,
                     callback: timer.callback.clone(),
                     args: timer.args.clone(),
+                    is_animation_frame: false,
                 });
             }
         }
 
-        due.sort_by_key(|timer| timer.deadline);
+        due.sort_by_key(|timer| (timer.deadline, timer.id));
         due
     }
 }

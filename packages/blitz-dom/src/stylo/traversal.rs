@@ -37,7 +37,31 @@ static PARALLEL_TRAVERSAL_LOCK: Mutex<()> = Mutex::new(());
 
 impl crate::document::BaseDocument {
     pub fn resolve_stylist(&mut self, now: f64) {
+        self.tick_script_animations(now);
+        self.restyle(now);
+        // What scripts animate can depend on the new styles, and the other way around.
         style::thread_state::enter(ThreadState::LAYOUT);
+        let needs_restyle = self.apply_script_animations(now);
+        style::thread_state::exit(ThreadState::LAYOUT);
+        if needs_restyle {
+            self.restyle(now);
+        }
+    }
+
+    fn restyle(&mut self, now: f64) {
+        style::thread_state::enter(ThreadState::LAYOUT);
+
+        {
+            let guards = StylesheetGuards {
+                author: &self.guard.read(),
+                ua_or_user: &self.guard.read(),
+            };
+            let root = BlitzNode(self.nodes[self.root_node_id].first_element_child().unwrap());
+            self.stylist
+                .flush(&guards)
+                .process_style(root, Some(&self.snapshots));
+        }
+        self.apply_script_animations(now);
 
         let guard = &self.guard;
         let author = guard.read();
@@ -46,12 +70,6 @@ impl crate::document::BaseDocument {
             author: &author,
             ua_or_user: &ua_or_user,
         };
-
-        let root = BlitzNode(self.nodes[self.root_node_id].first_element_child().unwrap());
-
-        self.stylist
-            .flush(&guards)
-            .process_style(root, Some(&self.snapshots));
 
         let mut animation_driver = AnimationDriver::new(now, self.frame_time);
         animation_driver.advance(&self.animations, &mut self.nodes);
@@ -386,7 +404,7 @@ fn sync_pseudo_element_styles(
 /// Whether a node's `background-image`/`mask-image` layers need flushing to
 /// dedicated storage on the node: the URLs referenced by the new style differ
 /// from the image data currently stored on the node.
-fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
+pub(crate) fn needs_style_image_flush(node: &Node, style: &ComputedValues) -> bool {
     use crate::node::ImageResourceData;
     use style::url::ComputedUrl;
     use style::values::computed::image::Image;

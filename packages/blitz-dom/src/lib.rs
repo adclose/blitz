@@ -83,6 +83,7 @@ mod tree;
 
 mod url;
 mod validity;
+pub mod web_animations;
 pub use validity::ValidityState;
 
 pub use cssom::{CssRuleInfo, CssomError};

@@ -21,6 +21,7 @@ use style::applicable_declarations::ApplicableDeclarationBlock;
 use style::bloom::each_relevant_element_hash;
 use style::data::{ElementDataMut, ElementDataRef};
 use style::properties::ComputedValues;
+use style::properties::declaration_block::Importance;
 use style::selector_parser::PseudoElement;
 use style::selector_parser::RestyleDamage;
 use style::servo::selector_parser::extended_filtering;
@@ -54,6 +55,14 @@ impl std::ops::Deref for BlitzNode<'_> {
 impl std::fmt::Debug for BlitzNode<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
+    }
+}
+
+impl BlitzNode<'_> {
+    /// What the animations of scripts do to the element
+    fn script_rule(&self) -> Option<&Arc<Locked<PropertyDeclarationBlock>>> {
+        let rules = &self.0.tree().script_rules;
+        (!rules.is_empty()).then(|| rules.get(&self.0.id)).flatten()
     }
 }
 
@@ -640,6 +649,7 @@ impl<'a> TElement for BlitzNode<'a> {
     fn may_have_animations(&self) -> bool {
         self.element_data()
             .is_some_and(|data| data.may_have_animations.load(Ordering::Relaxed))
+            || self.script_rule().is_some()
     }
 
     fn set_may_have_animations(&self) {
@@ -687,11 +697,24 @@ impl<'a> TElement for BlitzNode<'a> {
         context: &SharedStyleContext,
     ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
         let opaque = TNode::opaque(&TElement::as_node(self));
-        context.animations.get_animation_declarations(
+        let css_rule = context.animations.get_animation_declarations(
             &AnimationSetKey::new_for_non_pseudo(opaque),
             context.current_time_for_animations,
             self.guard(),
-        )
+        );
+        let Some(script_rule) = self.script_rule() else {
+            return css_rule;
+        };
+        let Some(css_rule) = css_rule else {
+            return Some(script_rule.clone());
+        };
+        // Those of scripts come later, so they win.
+        let guard = self.guard().read();
+        let mut block = css_rule.read_with(&guard).clone();
+        for declaration in script_rule.read_with(&guard).declarations() {
+            block.push(declaration.clone(), Importance::Normal);
+        }
+        Some(Arc::new(self.guard().wrap(block)))
     }
 
     fn transition_rule(

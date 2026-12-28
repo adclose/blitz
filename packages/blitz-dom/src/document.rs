@@ -17,6 +17,7 @@ use crate::stylo_to_cursor_icon::stylo_to_cursor_icon;
 use crate::traversal::TreeTraverser;
 use crate::url::DocumentUrl;
 use crate::util::ImageType;
+use crate::web_animations::ScriptAnimations;
 use crate::{
     DocumentConfig, DocumentMutator, DummyHtmlParserProvider, ElementData, EventDriver,
     HtmlParserProvider, Node, NodeData, NoopEventHandler, StyleThreading, TextNodeData, nsname,
@@ -350,6 +351,8 @@ pub struct BaseDocument {
     /// The Stylo engine
     pub(crate) stylist: Stylist,
     pub(crate) animations: DocumentAnimationSet,
+    /// The animations that scripts have created
+    pub(crate) script_animations: ScriptAnimations,
     /// Stylo shared lock
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
@@ -633,6 +636,7 @@ impl BaseDocument {
             dialog_return_values: HashMap::new(),
             stylist,
             animations: DocumentAnimationSet::default(),
+            script_animations: ScriptAnimations::default(),
             snapshots,
             nodes_to_id,
             viewport_initialized: viewport.window_size != (0, 0),
@@ -1162,6 +1166,13 @@ impl BaseDocument {
             });
     }
 
+    /// Report the size of an observed node again, even if it doesn't change, for a new observer.
+    pub fn report_size(&mut self, node_id: NodeId) {
+        if let Some(entry) = self.resize_observers.get_mut(&node_id) {
+            entry.last_size = None;
+        }
+    }
+
     /// Stop observing `node_id` for layout size changes (decrements its observer count and
     /// removes the entry once the count reaches zero).
     pub fn unobserve_resize(&mut self, node_id: NodeId) {
@@ -1190,12 +1201,19 @@ impl BaseDocument {
             let Some(node) = nodes.get(node_id) else {
                 return false;
             };
-            // A detached node stays observed, as it may be re-attached
-            if !node.flags.is_in_document() {
+            // A detached node stays observed, as it may be re-attached. It has no size then, and
+            // neither has one that isn't displayed or that is a part of a line.
+            let has_box = node.flags.is_in_document()
+                && node.display_style().is_some_and(|it| !it.is_none())
+                && !node.is_non_atomic_inline();
+            if !has_box && entry.last_size.is_none() {
                 return true;
             }
 
-            let layout = node.final_layout();
+            let mut layout = *node.final_layout();
+            if !has_box {
+                layout = Default::default();
+            }
             #[cfg(feature = "writing-mode")]
             let vertical = node.layout_data().writing_mode.is_vertical();
             #[cfg(not(feature = "writing-mode"))]
@@ -3510,6 +3528,7 @@ impl BaseDocument {
             "set_frame_time called with a time before the current frame"
         );
         self.frame_time = now;
+        self.script_animations.start_frame();
     }
 
     /// The time the document was created, on the embedder's clock
@@ -3552,6 +3571,7 @@ impl BaseDocument {
 
         self.has_canvas
             | self.has_active_animations
+            | self.script_animations.needs_ticks()
             | self.subdoc_is_animating
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)

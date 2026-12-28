@@ -1,7 +1,7 @@
 //! Integration with blitz-dom's event driver
 
 use blitz_dom::{Document, EventHandler, NodeId};
-use blitz_traits::events::{DomEvent, EventState};
+use blitz_traits::events::{DomEvent, DomEventData, EventState};
 
 use crate::runtime::ScriptRuntime;
 
@@ -19,6 +19,12 @@ impl EventHandler for ScriptEventHandler<'_> {
         _doc: &mut dyn Document,
         event_state: &mut EventState,
     ) {
+        if let DomEventData::Resize(size) = &event.data {
+            // Scripts have observers for this, and no event.
+            let mut state = self.runtime.ctx.state.borrow_mut();
+            state.resized.push((event.target, *size));
+            return;
+        }
         self.runtime.dispatch_dom_event(chain, event, event_state);
     }
 }

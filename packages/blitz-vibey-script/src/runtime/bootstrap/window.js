@@ -43,9 +43,7 @@
         const timeOrigin = Date.now();
         globalThis.performance = {
             timeOrigin,
-            now() {
-                return Date.now() - timeOrigin;
-            },
+            now: __blitz_now,
             toJSON() {
                 return { timeOrigin };
             },
