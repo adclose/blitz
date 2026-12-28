@@ -117,6 +117,12 @@ pub struct Node {
     /// block). The box's `Layout.location` is relative to this node rather than
     /// to its `layout_parent`. `None` for in-flow boxes.
     pub oof_containing_block: Cell<Option<NodeId>>,
+    /// The stacking context that an out-of-flow box is painted in, if that is a box inside of its
+    /// containing block, like the wrapper of a dialog for its backdrop.
+    pub escaped_from: Cell<Option<NodeId>>,
+    /// Whether boxes that were laid out elsewhere are painted as a part of this one, so that they
+    /// can be anywhere on the screen. It can stay set after they are gone.
+    pub paints_escaped: Cell<bool>,
     /// Anonymous block boxes created for this node during layout construction.
     ///
     /// Anonymous blocks live only in the slab (they are not part of the DOM
@@ -484,6 +490,8 @@ impl Node {
             oof_containing_block: Cell::new(None),
             layout_children: RefCell::new(None),
             hoisted_children: RefCell::new(ThinVec::new()),
+            escaped_from: Cell::new(None),
+            paints_escaped: Cell::new(false),
             anonymous_blocks: ThinVec::new(),
             paint_children: RefCell::new(None),
             stacking_context: None,
@@ -1765,6 +1773,7 @@ impl Node {
             || y > overflow_rect.bottom() + client_y);
 
         let matches_hoisted_content = match &self.stacking_context {
+            _ if self.paints_escaped.get() => true,
             Some(sc) => {
                 // Both the point (after the scroll adjustment above) and the
                 // bbox are in this node's unscrolled content coordinates.
@@ -1835,21 +1844,18 @@ impl Node {
             let Some(child) = self.tree().get(*child_id) else {
                 continue;
             };
-            let child_position = child.position();
             let mut child_x = x;
             let mut child_y = y;
-            if child_position.is_absolutely_positioned() {
-                // Fixed-position children of the root element are positioned
-                // against the viewport and do not scroll with it. (A fixed box
-                // whose containing block is a transformed ancestor scrolls with
-                // that ancestor like any other out-of-flow box.)
-                if child_position == Position::Fixed && self.is_root_element() {
-                    child_x -= self.scroll_offset().x as f32;
-                    child_y -= self.scroll_offset().y as f32;
-                    let viewport_scroll = self.tree().viewport_scroll();
-                    child_x -= viewport_scroll.x as f32;
-                    child_y -= viewport_scroll.y as f32;
-                }
+            // Fixed-position children of the root element are positioned
+            // against the viewport and do not scroll with it. (A fixed box
+            // whose containing block is a transformed ancestor scrolls with
+            // that ancestor like any other out-of-flow box.)
+            if child.position() == Position::Fixed && self.is_root_element() {
+                child_x -= self.scroll_offset().x as f32;
+                child_y -= self.scroll_offset().y as f32;
+                let viewport_scroll = self.tree().viewport_scroll();
+                child_x -= viewport_scroll.x as f32;
+                child_y -= viewport_scroll.y as f32;
             } else if let Some(offset) = child.lifted_paint_offset(self.id) {
                 child_x -= offset.x;
                 child_y -= offset.y;

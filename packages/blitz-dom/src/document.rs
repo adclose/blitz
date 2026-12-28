@@ -582,6 +582,11 @@ pub(crate) struct DocumentScratch {
     /// `(paint order, node)` pairs of the paint lists under construction in
     /// `build_paint_tree_impl`.
     pub(crate) keyed_children: Vec<((i32, i32), NodeId)>,
+    /// The out-of-flow boxes that are painted by a box inside of their containing block, as
+    /// `(painter, box)`
+    pub(crate) escaped: Vec<(NodeId, NodeId)>,
+    /// The nodes whose paint lists have to be built again even if they weren't damaged
+    pub(crate) forced: Vec<NodeId>,
 }
 
 bitflags! {

@@ -593,11 +593,13 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // Cull elements that fall entirely outside the current clip rectangle. In addition to
         // the viewport, `clip_rect` is narrowed by any ancestor scrollport (see below), so this
         // also culls elements scrolled out of view inside a clipping/scrolling container.
-        if screen_bbox.x1 < clip_rect.x0
+        // Boxes that aren't laid out in this one can be anywhere.
+        let paints_escaped = node.paints_escaped.get();
+        let is_out_of_view = screen_bbox.x1 < clip_rect.x0
             || screen_bbox.x0 > clip_rect.x1
             || screen_bbox.y1 < clip_rect.y0
-            || screen_bbox.y0 > clip_rect.y1
-        {
+            || screen_bbox.y0 > clip_rect.y1;
+        if is_out_of_view && !paints_escaped {
             return;
         }
 
@@ -622,7 +624,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         let clip_area = content_box_size.width * content_box_size.height;
         let overflow_area =
             node.scrollable_overflow().width() * node.scrollable_overflow().height();
-        if should_clip && clip_area < 0.01 && overflow_area < 0.01 {
+        if should_clip && clip_area < 0.01 && overflow_area < 0.01 && !paints_escaped {
             return;
         }
 
@@ -741,6 +743,21 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     .unwrap_or(Rect::ZERO);
 
                 let mut effect_layer_clip = border_box;
+                if backdrop_filter.is_none() {
+                    // Content that is outside of the box is affected as well.
+                    let inverse = cx.transform.inverse();
+                    if paints_escaped && inverse.is_finite() {
+                        let screen = Rect::new(
+                            self.initial_x,
+                            self.initial_y,
+                            self.initial_x + f64::from(self.width),
+                            self.initial_y + f64::from(self.height),
+                        );
+                        effect_layer_clip = inverse.transform_rect_bbox(screen);
+                    } else if !should_clip {
+                        effect_layer_clip = border_box.union(overflow);
+                    }
+                }
                 effect_layer_clip.x0 += filter_expansion_area.x0;
                 effect_layer_clip.y0 += filter_expansion_area.y0;
                 effect_layer_clip.x1 += filter_expansion_area.x1;
@@ -787,6 +804,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             &overflow_clip_shape(&cx.overflow_frame(), clipped_axes)
                         };
 
+                        // Boxes that are only painted here aren't clipped or scrolled.
+                        let has_unclipped = should_clip && paints_escaped;
+                        let scrolled_transform = self.scrolled_transform(node, cx.transform);
+                        if has_unclipped {
+                            let part = ChildrenPart::EscapedBelow;
+                            cx.draw_children(scene, scrolled_transform, clip_rect, part);
+                        }
+
                         // Clip layer if box requires clipping. Opacity set to 1.0
                         self.layer_manager.maybe_with_layer(
                             scene,
@@ -822,9 +847,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     |scene| cx.draw_inline_layout(scene, content_position),
                                 );
                                 cx.draw_marker(scene, content_position);
-                                cx.draw_children(scene, cx.transform, child_clip_rect);
+                                let part = match has_unclipped {
+                                    true => ChildrenPart::Contained,
+                                    false => ChildrenPart::All,
+                                };
+                                cx.draw_children(scene, cx.transform, child_clip_rect, part);
                             },
                         );
+                        if has_unclipped {
+                            let part = ChildrenPart::EscapedAbove;
+                            cx.draw_children(scene, scrolled_transform, clip_rect, part);
+                        }
 
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
@@ -946,6 +979,16 @@ impl ElementCx<'_, '_> {
         self.frame.border_box.y0 += lowered.max(0.0);
         Some(path)
     }
+}
+
+/// Which children are drawn. Escaped ones are laid out outside of the box that paints them, so
+/// that they aren't clipped to it.
+#[derive(Clone, Copy)]
+enum ChildrenPart {
+    All,
+    Contained,
+    EscapedBelow,
+    EscapedAbove,
 }
 
 /// Where the lines of a block end with an ellipsis, if some do
@@ -1390,11 +1433,28 @@ impl ElementCx<'_, '_> {
         scene: &mut impl PaintScene,
         parent_style_transform: Affine,
         clip_rect: Rect,
+        part: ChildrenPart,
     ) {
+        let is_in_part = |child_id: NodeId, z_index: i32| {
+            let is_escaped = || {
+                let child = self.context.dom.as_ref().tree().get(child_id);
+                child.is_some_and(|child| child.escaped_from.get() == Some(self.node.id))
+            };
+            match part {
+                ChildrenPart::All => true,
+                ChildrenPart::Contained => !is_escaped(),
+                ChildrenPart::EscapedBelow => z_index < 0 && is_escaped(),
+                ChildrenPart::EscapedAbove => z_index >= 0 && is_escaped(),
+            }
+        };
+
         // Negative z_index hoisted nodes
 
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
+                if !is_in_part(hoisted_child.node_id, hoisted_child.z_index) {
+                    continue;
+                }
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,
@@ -1412,6 +1472,9 @@ impl ElementCx<'_, '_> {
         // Regular children
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
+                if !is_in_part(*child_id, 0) {
+                    continue;
+                }
                 // Fixed-position children of the root element are positioned against
                 // the viewport and do not scroll with it, so cancel out the viewport
                 // scroll (applied in `paint_scene`). A fixed box contained by a
@@ -1440,6 +1503,9 @@ impl ElementCx<'_, '_> {
         // Positive z_index hoisted nodes
         if let Some(hoisted) = &self.node.stacking_context {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
+                if !is_in_part(hoisted_child.node_id, hoisted_child.z_index) {
+                    continue;
+                }
                 let position = hoisted_child.position(self.node.tree(), self.node.id);
                 let pos = kurbo::Vec2 {
                     x: position.x as f64 * self.scale,

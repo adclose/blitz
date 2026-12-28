@@ -32,6 +32,22 @@ use taffy::{Point, Rect};
 /// hoisted by Taffy, otherwise `layout_parent`, which is set for every layout
 /// child by `resolve_layout_children`, anonymous blocks included).
 pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: NodeId) -> Point<f32> {
+    let mut position = position_from(tree, Some(sc_root_id), child_id);
+    if tree[child_id].escaped_from.get() == Some(sc_root_id) {
+        // Its containing block is further up than the stacking context, whose content is scrolled
+        // while this isn't.
+        let sc_root = &tree[sc_root_id];
+        let sc_root_position = position_from(tree, None, sc_root_id);
+        let location = sc_root.final_layout().location;
+        let scroll_offset = *sc_root.scroll_offset();
+        position.x -= sc_root_position.x + location.x - scroll_offset.x as f32;
+        position.y -= sc_root_position.y + location.y - scroll_offset.y as f32;
+    }
+    position
+}
+
+/// See [`hoisted_child_position`]. Without an ancestor to stop at, it is that in the document.
+fn position_from(tree: &NodeTree, ancestor: Option<NodeId>, child_id: NodeId) -> Point<f32> {
     let child = &tree[child_id];
     let mut position = Point::ZERO;
     let mut current = child.containing_block();
@@ -51,7 +67,7 @@ pub fn hoisted_child_position(tree: &NodeTree, sc_root_id: NodeId, child_id: Nod
     }
 
     while let Some(id) = current {
-        if id == sc_root_id {
+        if Some(id) == ancestor {
             break;
         }
         let Some(node) = tree.get(id) else {
@@ -146,6 +162,16 @@ impl StackingContext {
 
         let child_rect = |child: &HoistedPaintChild| -> Option<Rect<f32>> {
             let node = tree.get(child.node_id)?;
+            if node.paints_escaped.get() {
+                // What it paints can be anywhere.
+                const FAR: f32 = 1e9;
+                return Some(Rect {
+                    left: -FAR,
+                    top: -FAR,
+                    right: FAR,
+                    bottom: FAR,
+                });
+            }
             let position = child.position(tree, sc_root_id);
             let location = node.final_layout().location;
             let mut overflow = *node.scrollable_overflow();
@@ -214,7 +240,71 @@ impl BaseDocument {
     /// own lists are still valid and the entries they contributed to the
     /// enclosing stacking context are replayed from `Node::sc_contribution_cache`.
     pub(crate) fn build_paint_tree(&mut self, root_id: NodeId) {
+        self.scratch.escaped.clear();
+        self.scratch.forced.clear();
         self.build_paint_tree_impl(root_id, None);
+    }
+
+    /// The box that paints an out-of-flow one, if that isn't its containing block or a box around
+    /// that: the innermost stacking context that it is in (CSS 2.1 Appendix E).
+    fn escaped_from(&self, child_id: NodeId, containing_block: NodeId) -> Option<NodeId> {
+        let mut current = self.nodes[child_id].layout_parent.get()?;
+        let painter = loop {
+            if current == containing_block {
+                return None;
+            }
+            let node = self.nodes.get(current)?;
+            let parent = node.layout_parent.get()?;
+            let is_hoisted = node
+                .oof_containing_block
+                .get()
+                .is_some_and(|id| id != parent);
+            let is_flex_or_grid_item = !is_hoisted
+                && self
+                    .nodes
+                    .get(parent)?
+                    .display_style()
+                    .is_some_and(|display| {
+                        matches!(
+                            display.inside(),
+                            DisplayInside::Flex | DisplayInside::Grid | DisplayInside::GridLanes
+                        )
+                    });
+            if node.is_stacking_context_root(is_flex_or_grid_item) {
+                break current;
+            }
+            current = parent;
+        };
+        // Boxes in between would clip it with the stacking context, although it isn't in them.
+        // Then it is better if only the order is wrong.
+        let is_between = |id: &NodeId| *id != containing_block;
+        let mut between = self.nodes[painter].containing_block();
+        while let Some(id) = between.filter(is_between) {
+            let node = self.nodes.get(id)?;
+            if node.clips_overflow() {
+                return None;
+            }
+            between = node.containing_block();
+        }
+        between?;
+        let mut between = Some(painter);
+        while let Some(id) = between.filter(is_between) {
+            self.nodes[id].paints_escaped.set(true);
+            between = self.nodes[id].containing_block();
+        }
+        Some(painter)
+    }
+
+    /// Has the paint lists of a node built even if nothing in it was damaged.
+    fn force_paint_tree(&mut self, node_id: NodeId) {
+        let mut current = Some(node_id);
+        while let Some(id) = current {
+            let Some(node) = self.nodes.get(id) else {
+                return;
+            };
+            current = node.layout_parent.get();
+            self.scratch.forced.push(id);
+        }
     }
 
     /// `stacking_context` is the entry list of the nearest ancestor stacking
@@ -243,7 +333,8 @@ impl BaseDocument {
                     .damage()
                     .unwrap_or(ALL_DAMAGE)
                     .contains(RestyleDamage::REBUILD_STACKING_CONTEXT)
-                && !node.is_anonymous();
+                && !node.is_anonymous()
+                && !self.scratch.forced.contains(&node_id);
             if clean {
                 if let Some(stacking_context) = stacking_context {
                     stacking_context.extend(node.sc_contribution_cache.borrow().iter().cloned());
@@ -297,7 +388,7 @@ impl BaseDocument {
             // and listed in tree order, directly after that child (CSS 2.1
             // Appendix E). Boxes whose layout-parent chain does not lead through
             // a layout child of this node come after all of them.
-            let mut hoisted_past_parent: Vec<(usize, NodeId)> = self.nodes[node_id]
+            let mut hoisted: Vec<NodeId> = self.nodes[node_id]
                 .hoisted_children
                 .borrow()
                 .iter()
@@ -307,6 +398,29 @@ impl BaseDocument {
                         .get(id)
                         .is_some_and(|n| n.layout_parent.get() != Some(node_id))
                 })
+                .collect();
+            // Those in another stacking context inside of this node are left to that.
+            hoisted.retain(|&id| {
+                let painter = self.escaped_from(id, node_id);
+                let previous = self.nodes[id].escaped_from.replace(painter);
+                if previous != painter {
+                    for id in [previous, painter].into_iter().flatten() {
+                        self.force_paint_tree(id);
+                    }
+                }
+                if let Some(painter) = painter {
+                    self.scratch.escaped.push((painter, id));
+                }
+                painter.is_none()
+            });
+            let escaped = self.scratch.escaped.iter();
+            hoisted.extend(
+                escaped
+                    .filter(|(painter, _)| *painter == node_id)
+                    .map(|(_, id)| *id),
+            );
+            let mut hoisted_past_parent: Vec<(usize, NodeId)> = hoisted
+                .into_iter()
                 .map(|id| {
                     let anchor = self
                         .layout_child_containing(node_id, id)
@@ -473,6 +587,16 @@ impl Node {
                     || e.sub_doc_data().is_some()
                     || e.text_input_data().is_some()
             })
+    }
+
+    fn clips_overflow(&self) -> bool {
+        use style::values::computed::Overflow;
+
+        self.primary_styles().is_some_and(|style| {
+            let box_style = style.get_box();
+            !matches!(box_style.overflow_x, Overflow::Visible)
+                || !matches!(box_style.overflow_y, Overflow::Visible)
+        })
     }
 
     /// Whether this is a `position: relative` or `sticky` box.
