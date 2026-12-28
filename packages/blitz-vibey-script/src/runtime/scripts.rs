@@ -105,6 +105,11 @@ impl Sources {
         } else {
             Err(FetchError::Forbidden(url.clone()))
         };
+        if url.scheme() == "blob" {
+            let blob = crate::blob::get(url, Some(&self.origin));
+            let code = blob.map(|blob| String::from_utf8_lossy(&blob.bytes).into_owned());
+            return SourceRequest::Done(code.ok_or("there is no such blob".to_string()));
+        }
         let doc = self.doc.borrow();
         match result {
             Err(FetchError::UnsupportedScheme(_))

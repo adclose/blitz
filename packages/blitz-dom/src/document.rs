@@ -933,6 +933,21 @@ impl BaseDocument {
         &self.security_origin
     }
 
+    /// The files that the user has selected in an `<input type=file>`
+    pub fn selected_files(&self, node_id: NodeId) -> Vec<std::path::PathBuf> {
+        #[cfg(feature = "file-input")]
+        {
+            let element = self.get_node(node_id).and_then(|node| node.element_data());
+            let files = element.and_then(|element| element.file_data());
+            files.map(|files| files.to_vec()).unwrap_or_default()
+        }
+        #[cfg(not(feature = "file-input"))]
+        {
+            let _ = node_id;
+            Vec::new()
+        }
+    }
+
     /// The origins of the documents that this one is embedded in, starting with the closest
     pub fn ancestor_origins(&self) -> &[url::Origin] {
         &self.ancestor_origins

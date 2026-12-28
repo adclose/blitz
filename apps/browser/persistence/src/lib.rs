@@ -1,6 +1,6 @@
 //! Persistence layer for the browser app.
 //!
-//! Exposes [`HistoryStore`], an on-disk browsing-history store, and [`CookieFile`]. Only the user
+//! Exposes [`HistoryStore`], an on-disk browsing-history store, [`CookieFile`] and [`StorageDir`]. Only the user
 //! can read the files.
 //!
 //! ## Best-effort durability
@@ -27,8 +27,10 @@
 
 mod cookie_file;
 mod private;
+mod storage_dir;
 
 pub use cookie_file::CookieFile;
+pub use storage_dir::StorageDir;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

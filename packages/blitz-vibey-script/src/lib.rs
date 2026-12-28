@@ -29,6 +29,7 @@
 
 #![allow(clippy::collapsible_if)]
 
+mod blob;
 mod clock;
 mod cookies;
 mod document;
@@ -40,8 +41,10 @@ mod inner_text;
 mod runtime;
 mod script_type;
 mod state;
+mod storage;
 mod timers;
 
 pub use cookies::{CookieProvider, MemoryCookieProvider};
 pub use document::ScriptDocument;
 pub use fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
+pub use storage::{Storage, StorageBackend};

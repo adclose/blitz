@@ -340,7 +340,7 @@ const PROBE: &str = "<script>
 
 const REFUSED: &str = "SecurityError,SecurityError,SecurityError,SecurityError,SecurityError,\
     SecurityError,SecurityError,SecurityError,null,null,true,false,1,true,true,\
-    SecurityError,SecurityError,true,true,ReferenceError,https://a.example/";
+    SecurityError,SecurityError,true,true,STORAGE,https://a.example/";
 
 #[test]
 fn other_origins_have_no_access() {
@@ -357,7 +357,10 @@ fn other_origins_have_no_access() {
         "#,
         &[("https://b.example/f", PROBE)],
     );
-    let expected = format!("{REFUSED},secret,,SecurityError,SecurityError,SecurityError,true");
+    let expected = format!(
+        "{},secret,,SecurityError,SecurityError,SecurityError,true",
+        REFUSED.replace("STORAGE", "[object Storage]")
+    );
     assert_eq!(test.run(), expected);
     assert!(
         test.navigations.try_recv().is_err(),
@@ -406,9 +409,7 @@ fn sandboxed_frames() {
             done(log);
         "#,
     );
-    let expected = REFUSED
-        .replace(",1,true,true,", ",1,true,true,")
-        .to_string();
+    let expected = REFUSED.replace("STORAGE", "SecurityError");
     assert_eq!(out, format!("{expected},null,x,allow-same-origin"));
 }
 

@@ -1035,9 +1035,12 @@ dependencies = [
  "cookie_store",
  "data-url",
  "encoding_rs",
+ "getrandom 0.4.4",
  "keyboard-types",
  "log",
  "markup5ever",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "stylo",
  "tracing",
  "url",
@@ -1352,6 +1355,7 @@ version = "0.0.0"
 dependencies = [
  "directories",
  "redb",
+ "sha2 0.11.3",
  "tracing",
  "url",
 ]

@@ -91,6 +91,7 @@
             #response = null;
             #bytes = new Uint8Array();
             #value;
+            #document_;
             // Which request responses belong to. Others are too late.
             #generation = 0;
 
@@ -115,8 +116,7 @@
             }
             get responseType() { return this.#responseType; }
             set responseType(value) {
-                // Without support for `blob` and `document`, scripts see that they stay unset.
-                if (!["", "arraybuffer", "json", "text"].includes(String(value))) return;
+                if (!["", "arraybuffer", "blob", "document", "json", "text"].includes(String(value))) return;
                 if (this.#state >= LOADING) throw invalidState("The response is already loading");
                 if (!this.#isAsync) {
                     throw new DOMException("Synchronous requests can't have a type", "InvalidAccessError");
@@ -181,7 +181,7 @@
             }
 
             send(body = null) {
-                const isBinary = body instanceof ArrayBuffer || ArrayBuffer.isView(body);
+                const isBinary = isBuffer(body) || blobBytes.has(body);
                 const isForm = body instanceof FormData;
                 if (body !== null && !isBinary && !isForm && !(body instanceof URLSearchParams)) {
                     body = String(body);
@@ -264,6 +264,7 @@
                 this.#response = response;
                 this.#bytes = (response && bytesOf(response)) || new Uint8Array();
                 this.#value = undefined;
+                this.#document_ = undefined;
             }
             #startTimer() {
                 clearTimeout(this.#timer);
@@ -353,6 +354,16 @@
                     parseType(this.getResponseHeader("content-type")).charset;
                 return decode(this.#bytes, charset);
             }
+            #document() {
+                const type = this.#mimeType?.essence ??
+                    parseType(this.getResponseHeader("content-type") ?? "text/xml").essence;
+                const isHtml = type === "text/html";
+                // HTML is only parsed if a script asks for it.
+                if (this.#bytes.length === 0 || (isHtml && this.#responseType === "")) return null;
+                if (!isHtml && !/(^(text|application)\/|\+)xml$/.test(type ?? "")) return null;
+                const result = new DOMParser().parseFromString(this.#text(), isHtml ? type : "text/xml");
+                return result.querySelector("parsererror") && !isHtml ? null : result;
+            }
             get responseText() {
                 if (this.#responseType !== "" && this.#responseType !== "text") {
                     throw invalidState("The type of the response isn't text");
@@ -361,8 +372,12 @@
                 return this.#value ??= this.#text();
             }
             get responseXML() {
-                if (this.#responseType !== "") throw invalidState("The type of the response isn't document");
-                return null;
+                if (!["", "document"].includes(this.#responseType)) {
+                    throw invalidState("The type of the response isn't document");
+                }
+                if (this.#responseType === "document") return this.response;
+                if (this.#state !== DONE || !this.#response) return null;
+                return this.#document_ ??= this.#document();
             }
             get response() {
                 if (this.#responseType === "" || this.#responseType === "text") return this.responseText;
@@ -370,6 +385,11 @@
                 if (this.#value === undefined) {
                     if (this.#responseType === "arraybuffer") {
                         this.#value = this.#bytes.slice().buffer;
+                    } else if (this.#responseType === "blob") {
+                        const type = this.#mimeType?.essence ?? this.getResponseHeader("content-type") ?? "";
+                        this.#value = new Blob([this.#bytes], { type });
+                    } else if (this.#responseType === "document") {
+                        this.#value = this.#document();
                     } else {
                         try {
                             this.#value = JSON.parse(new TextDecoder().decode(this.#bytes));

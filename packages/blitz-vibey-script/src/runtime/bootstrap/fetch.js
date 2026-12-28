@@ -55,7 +55,6 @@
             [Symbol.iterator]() { return this.entries(); }
         }
 
-        // Only with text, as there are no files
         class FormData {
             #entries = [];
             constructor(form) {
@@ -67,7 +66,13 @@
                     const name = control.getAttribute("name");
                     const type = control.getAttribute("type")?.toLowerCase();
                     if (!name || control.matches(":disabled")) continue;
-                    if (["submit", "button", "image", "reset", "file"].includes(type)) continue;
+                    if (["submit", "button", "image", "reset"].includes(type)) continue;
+                    if (type === "file") {
+                        const files = [...filesOf(control)];
+                        if (files.length === 0) files.push(new File([], "", { type: "application/octet-stream" }));
+                        for (const file of files) this.append(name, file);
+                        continue;
+                    }
                     if (["checkbox", "radio"].includes(type)) {
                         if (control.checked) this.append(name, control.getAttribute("value") ?? "on");
                     } else if (control.hasAttribute("multiple") && control.matches("select")) {
@@ -79,13 +84,22 @@
                     }
                 }
             }
-            append(name, value) { this.#entries.push([String(name), String(value)]); }
+            static #value(value, args) {
+                if (!blobBytes.has(value)) {
+                    if (args.length > 2) throw new TypeError("Only files can have a name");
+                    return String(value);
+                }
+                if (value instanceof File && args.length < 3) return value;
+                const name = args.length > 2 ? args[2] : "blob";
+                return new File([value], name, { type: value.type, lastModified: value.lastModified });
+            }
+            append(name, value) { this.#entries.push([String(name), FormData.#value(value, arguments)]); }
             set(name, value) {
                 name = String(name);
                 const index = this.#entries.findIndex(([other]) => other === name);
-                if (index < 0) return this.append(name, value);
+                if (index < 0) return this.append(...arguments);
                 this.#entries = this.#entries.filter(([other], i) => i <= index || other !== name);
-                this.#entries[index] = [name, String(value)];
+                this.#entries[index] = [name, FormData.#value(value, arguments)];
             }
             get(name) { return this.getAll(name)[0] ?? null; }
             getAll(name) {
@@ -102,14 +116,49 @@
         // https://html.spec.whatwg.org/#multipart-form-data
         const encodeForm = (form, boundary) => {
             const lines = (text) => text.replace(/\r\n?|\n/g, "\r\n");
-            let text = "";
+            const escape = (text) =>
+                text.replaceAll("\r", "%0D").replaceAll("\n", "%0A").replaceAll('"', "%22");
+            const parts = [];
             for (const [name, value] of form) {
-                const escaped = lines(name).replaceAll("\r", "%0D").replaceAll("\n", "%0A")
-                    .replaceAll('"', "%22");
-                text += `--${boundary}\r\nContent-Disposition: form-data; name="${escaped}"\r\n\r\n`;
-                text += lines(value) + "\r\n";
+                parts.push(`--${boundary}\r\nContent-Disposition: form-data; name="${escape(lines(name))}"`);
+                if (typeof value === "string") {
+                    parts.push(`\r\n\r\n${lines(value)}\r\n`);
+                } else {
+                    parts.push(`; filename="${escape(value.name)}"\r\n`,
+                        `Content-Type: ${value.type || "application/octet-stream"}\r\n\r\n`, value, "\r\n");
+                }
             }
-            return new TextEncoder().encode(`${text}--${boundary}--\r\n`);
+            return blobBytes.get(new Blob([...parts, `--${boundary}--\r\n`]));
+        };
+
+        const decodeForm = (bytes, boundary) => {
+            // Each character stands for a byte, until it is known what it belongs to.
+            let text = "";
+            for (let i = 0; i < bytes.length; i += 8192) {
+                text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+            }
+            const form = new FormData();
+            const encoded = (text) => Uint8Array.from(text, (char) => char.charCodeAt(0));
+            const decoded = (text) => new TextDecoder().decode(encoded(text));
+            const parts = `\r\n${text}`.split(`\r\n--${boundary}`);
+            if (parts.length < 2 || !parts.at(-1).startsWith("--")) throw new TypeError("The form is incomplete");
+            for (const part of parts.slice(1, -1)) {
+                const end = part.indexOf("\r\n\r\n");
+                const head = decoded(part.slice(0, end));
+                const content = part.slice(end + 4);
+                const name = /content-disposition:[^\r]*[;\s]name="([^"]*)"/i.exec(head)?.[1];
+                if (end < 0 || name === undefined) throw new TypeError("The form is damaged");
+                const unescape = (text) =>
+                    text.replaceAll("%0D", "\r").replaceAll("%0A", "\n").replaceAll("%22", '"');
+                const file = /content-disposition:[^\r]*filename="([^"]*)"/i.exec(head)?.[1];
+                if (file === undefined) {
+                    form.append(unescape(name), decoded(content));
+                    continue;
+                }
+                const type = /content-type:\s*([^\r]*)/i.exec(head)?.[1] ?? "text/plain";
+                form.append(unescape(name), new File([encoded(content)], unescape(file), { type }));
+            }
+            return form;
         };
 
         // The bytes of a body, which nothing else refers to, and its content type
@@ -119,6 +168,7 @@
                 const end = body.byteOffset + body.byteLength;
                 return [new Uint8Array(body.buffer.slice(body.byteOffset, end)), null];
             }
+            if (blobBytes.has(body)) return [blobBytes.get(body).slice(), body.type || null];
             if (body instanceof FormData) {
                 const random = () => Math.random().toString(36).slice(2);
                 const boundary = `----blitz${random()}${random()}`;
@@ -134,8 +184,10 @@
             // `null` or an `Uint8Array`
             #bytes = null;
             #used = false;
+            #headers;
             constructor(key, body, headers) {
                 if (key !== secret) throw new TypeError("Illegal constructor");
+                this.#headers = headers;
                 if (body === null || body === undefined) return;
                 const [bytes, type] = extract(body);
                 this.#bytes = bytes;
@@ -157,6 +209,24 @@
                 return bytes.byteLength === bytes.buffer.byteLength ? bytes.buffer : bytes.slice().buffer;
             }
             async text() { return new TextDecoder().decode(await this.bytes()); }
+            async blob() {
+                const type = this.#headers.get("content-type") ?? "";
+                return new Blob([await this.bytes()], { type });
+            }
+            async formData() {
+                const type = this.#headers.get("content-type") ?? "";
+                const bytes = await this.bytes();
+                if (/^application\/x-www-form-urlencoded/i.test(type)) {
+                    const form = new FormData();
+                    for (const [name, value] of new URLSearchParams(new TextDecoder().decode(bytes))) {
+                        form.append(name, value);
+                    }
+                    return form;
+                }
+                const boundary = /^multipart\/form-data.*;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+                if (!boundary) throw new TypeError("The body isn't a form");
+                return decodeForm(bytes, boundary[1] ?? boundary[2]);
+            }
             async json() { return JSON.parse(await this.text()); }
         }
         const define = (object, values) => {

@@ -41,6 +41,10 @@ data-url = { workspace = true }
 # `reqwest` uses it as well
 encoding_rs = "0.8"
 web-time = { workspace = true }
+# `crypto`
+getrandom = "0.4"
+sha1 = "0.11"
+sha2 = "0.11"
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]

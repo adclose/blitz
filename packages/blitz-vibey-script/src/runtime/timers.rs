@@ -1,7 +1,8 @@
 //! Timer bindings and delivery of due callbacks.
 
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::object::builtins::JsArray;
+use boa_engine::{Context, JsResult, JsString, JsValue};
 use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};
@@ -124,6 +125,37 @@ pub(super) fn now(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
 }
 
 impl ScriptRuntime {
+    /// Tell scripts what other documents have changed in the storage. Returns whether there was
+    /// something.
+    pub fn report_storage_changes(&mut self) -> bool {
+        let (changes, callback) = {
+            let state = self.ctx.state.borrow();
+            (state.storage_inbox.take(), state.storage_callback.clone())
+        };
+        let Some(callback) = callback.filter(|_| !changes.is_empty()) else {
+            return false;
+        };
+        let context = &mut self.context;
+        let text = |text: Option<JsString>| text.map_or(JsValue::null(), JsValue::from);
+        let mut list = Vec::new();
+        for change in changes {
+            let change = [
+                text(change.key),
+                text(change.old),
+                text(change.new),
+                JsString::from(change.url).into(),
+                change.is_local.into(),
+            ];
+            list.push(JsArray::from_iter(change, context).into());
+        }
+        let list = JsArray::from_iter(list, context).into();
+        if let Err(error) = callback.call(&JsValue::undefined(), &[list], context) {
+            report_js_error(&self.ctx, &mut self.context, "storage event", &error);
+        }
+        self.run_jobs("storage event");
+        true
+    }
+
     /// Pass on the messages that have arrived. Returns whether there were any.
     pub fn deliver_messages(&mut self) -> bool {
         // Those that are sent in the meantime have to wait.

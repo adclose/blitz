@@ -314,6 +314,17 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
             .into());
     }
 
+    if url.scheme() == "blob" {
+        let blob = crate::blob::get(&url, Some(&ctx.frame.origin))
+            .filter(|_| method == "GET")
+            .ok_or_else(|| network_error(url.as_str(), "there is no such blob"))?;
+        let mut response = local_response(200, &url, blob.bytes.to_vec());
+        if let Ok(value) = HeaderValue::from_str(&blob.content_type) {
+            response.headers.insert(header::CONTENT_TYPE, value);
+        }
+        return to_js(&response, context);
+    }
+
     let is_http = matches!(url.scheme(), "http" | "https");
     let may_use_fetcher = if is_http {
         matches!(method.as_str(), "GET" | "HEAD") && ctx.frame.origin == url.origin()

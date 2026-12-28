@@ -123,6 +123,9 @@
             data: null, origin: "", lastEventId: "", source: null, ports: [],
         });
         defineEvent("PopStateEvent", event, { state: null });
+        defineEvent("StorageEvent", event, {
+            key: null, oldValue: null, newValue: null, url: "", storageArea: null,
+        });
         defineEvent("HashChangeEvent", event, { oldURL: "", newURL: "" });
         defineEvent("PromiseRejectionEvent", event, { promise: null, reason: undefined });
         defineEvent("ToggleEvent", event, { oldState: "", newState: "" });

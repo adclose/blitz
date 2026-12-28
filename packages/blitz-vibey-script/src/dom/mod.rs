@@ -20,6 +20,7 @@ pub(crate) mod range;
 pub(crate) mod resize_observer;
 pub(crate) mod selection;
 pub(crate) mod shadow;
+pub(crate) mod storage;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
 mod tree;
@@ -571,7 +572,13 @@ pub(crate) fn dom_exception(
 ) -> boa_engine::JsError {
     let constructor = context
         .global_object()
-        .get(boa_engine::js_string!("DOMException"), context)
+        .get(
+            match name {
+                "QuotaExceededError" => boa_engine::js_string!("QuotaExceededError"),
+                _ => boa_engine::js_string!("DOMException"),
+            },
+            context,
+        )
         .ok()
         .and_then(|value| value.as_object())
         .filter(|obj| obj.is_constructor());

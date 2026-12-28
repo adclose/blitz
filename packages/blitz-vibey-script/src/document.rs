@@ -24,6 +24,7 @@ use crate::frames::{Frame, Page};
 use crate::runtime::scripts::{Order, Phase, ScriptElement};
 use crate::runtime::{FRAME_INTERVAL, ScriptRuntime};
 use crate::state::DomCtx;
+use crate::storage::Storage;
 
 /// A [`Document`] which executes the JavaScript contained in the document's
 /// `<script>` tags, exposing DOM APIs backed by `blitz-dom` to the scripts.
@@ -242,6 +243,14 @@ impl ScriptDocument {
         self
     }
 
+    /// Use these for `localStorage` and `sessionStorage`. By default, both only last as long as this
+    /// document, and nothing else shares them.
+    pub fn with_storage(self, local: Storage, session: Storage) -> Self {
+        *self.page.local_storage.borrow_mut() = local;
+        *self.page.session_storage.borrow_mut() = session;
+        self
+    }
+
     /// Execute the document's `<script>` elements, then fire the `DOMContentLoaded` and `load`
     /// events.
     ///
@@ -398,7 +407,7 @@ impl ScriptDocument {
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
         let next = |document: &Self| {
             let state = document.runtime.ctx.state.borrow();
-            match state.messages.is_empty() {
+            match state.messages.is_empty() && state.storage_inbox.is_empty() {
                 true => state.timers.next_deadline(),
                 false => Some(state.clock.now()),
             }
@@ -542,6 +551,10 @@ impl ScriptDocument {
         if self.runtime.deliver_responses() {
             ran = true;
             ran |= self.flush_pending_dom_events();
+        }
+        self.runtime.ctx.subscribe_to_storage();
+        if self.runtime.report_storage_changes() {
+            ran = true;
         }
         if self.runtime.deliver_messages() {
             ran = true;

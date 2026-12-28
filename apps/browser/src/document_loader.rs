@@ -40,6 +40,14 @@ pub struct DocumentLoader {
     pub history: SyncStore<History>,
     pub reload_generation: Signal<u64>,
     current_abort: Mutex<Option<AbortController>>,
+    tab_storage: TabStorage,
+}
+
+/// The `sessionStorage` of the tab
+#[derive(Clone, Default)]
+struct TabStorage {
+    #[cfg(feature = "javascript")]
+    session: blitz_vibey_script::Storage,
 }
 
 pub fn make_doc_config(
@@ -82,6 +90,7 @@ impl DocumentLoader {
             history,
             reload_generation: Signal::new(0),
             current_abort: Mutex::new(None),
+            tab_storage: TabStorage::default(),
         }
     }
 
@@ -148,7 +157,8 @@ impl DocumentLoader {
                 };
 
                 let (document, parsed_title, favicon_url) =
-                    build_page_document(html, config, &net_provider, &signal).await;
+                    build_page_document(html, config, &net_provider, &signal, &self.tab_storage)
+                        .await;
                 let favicon_candidate =
                     favicon_candidate(base_url.as_str(), favicon_url.as_deref());
                 LoadedDocument {
@@ -211,6 +221,7 @@ async fn build_page_document(
     config: DocumentConfig,
     _net_provider: &Arc<StdNetProvider>,
     _signal: &AbortSignal,
+    _tab_storage: &TabStorage,
 ) -> (SubDocumentAttr, String, Option<String>) {
     let document = HtmlDocument::from_markup(html, config).into_inner();
     let title = document
@@ -231,6 +242,7 @@ async fn build_page_document(
     config: DocumentConfig,
     net_provider: &Arc<StdNetProvider>,
     signal: &AbortSignal,
+    tab_storage: &TabStorage,
 ) -> (SubDocumentAttr, String, Option<String>) {
     use blitz_dom::Document as _;
     use blitz_vibey_script::ScriptDocument;
@@ -253,7 +265,8 @@ async fn build_page_document(
     let document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
     #[cfg(feature = "cookies")]
     let document = document.with_cookie_provider(PageCookies(Arc::clone(net_provider.cookies())));
-    let mut document = document;
+    let local_storage = crate::saved_storage::SavedStorage::get().storage();
+    let mut document = document.with_storage(local_storage, tab_storage.session.clone());
     document.execute_scripts();
     for error in document.take_js_errors() {
         tracing::error!("blitz-vibey-script: {error}");

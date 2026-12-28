@@ -20,6 +20,7 @@ use crate::fetch::ScriptFetcher;
 use crate::frames::Frame;
 use crate::runtime::scripts::{ScriptQueue, Sources};
 use crate::runtime::{BlitzModuleLoader, NetworkRequests};
+use crate::storage::{StorageArea, StorageInbox};
 use crate::timers::TimerQueue;
 
 /// Prototype objects for the DOM wrapper classes
@@ -203,6 +204,13 @@ pub(crate) struct RuntimeState {
     /// The URL of the document, which scripts can change to another one of the same origin
     pub url: String,
     pub module_loader: Option<Rc<BlitzModuleLoader>>,
+    /// What the document stores, first for `sessionStorage`, once it has been used
+    pub storage_areas: [Option<StorageArea>; 2],
+    /// The changes that other documents have made to it
+    pub storage_inbox: Arc<StorageInbox>,
+    pub is_subscribed_to_storage: bool,
+    /// Passes on such changes
+    pub storage_callback: Option<JsObject>,
     /// What other documents and message ports have sent
     pub messages: VecDeque<Message>,
     /// Passes on such messages
@@ -280,6 +288,7 @@ impl DomCtx {
             time_origin: clock.now(),
             clock,
             network_requests: NetworkRequests::new(Arc::clone(&waker)),
+            storage_inbox: Arc::new(StorageInbox::new(Arc::clone(&waker))),
             waker,
             base_url: frame.base_url.clone(),
             url: frame.url.clone(),

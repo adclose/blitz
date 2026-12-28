@@ -227,6 +227,10 @@ fn CookieSettings() -> Element {
     let mut is_asking = use_signal(|| false);
 
     let is_saving = cookies.is_saving();
+    #[cfg(feature = "javascript")]
+    let has_site_data = crate::saved_storage::SavedStorage::get().has_data();
+    #[cfg(not(feature = "javascript"))]
+    let has_site_data = false;
     let (total, sites) = count();
     let plural = |count: usize, one: &str| match count {
         1 => format!("1 {one}"),
@@ -252,16 +256,18 @@ fn CookieSettings() -> Element {
                 }
             }
             if is_asking() {
-                p { "This signs you out of all sites." }
+                p { "This signs you out of all sites, and removes what they have stored on this computer." }
                 div { class: "buttons",
                     button {
                         id: "confirm-clear-cookies",
                         class: "danger",
                         onclick: move |_| {
                             cookies.clear();
+                            #[cfg(feature = "javascript")]
+                            crate::saved_storage::SavedStorage::get().clear();
                             is_asking.set(false);
                         },
-                        "Clear all cookies"
+                        "Clear all cookies and site data"
                     }
                     button { onclick: move |_| is_asking.set(false), "Cancel" }
                 }
@@ -269,9 +275,9 @@ fn CookieSettings() -> Element {
                 div { class: "buttons",
                     button {
                         id: "clear-cookies",
-                        disabled: total == 0,
+                        disabled: total == 0 && !has_site_data,
                         onclick: move |_| is_asking.set(true),
-                        "Clear cookies…"
+                        "Clear cookies and site data…"
                     }
                 }
             }

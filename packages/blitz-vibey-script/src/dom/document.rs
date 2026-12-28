@@ -344,20 +344,8 @@ fn cookie_url(ctx: &DomCtx) -> Option<url::Url> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let doc = ctx.doc.borrow();
-    let is_own = |origin: &url::Origin| match origin {
-        url::Origin::Tuple(scheme, host, _) if scheme == url.scheme() => {
-            let (a, b) = (host.to_string(), url.host_str().unwrap_or_default());
-            let is_within = |a: &str, b: &str| {
-                a.strip_suffix(b)
-                    .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
-            };
-            is_within(&a, b) || is_within(b, &a)
-        }
-        _ => false,
-    };
-    let is_first_party = is_own(&ctx.frame.origin) && doc.ancestor_origins().iter().all(is_own);
-    is_first_party.then_some(url)
+    let is_own = super::storage::is_same_site(&ctx.frame.origin, &url.origin());
+    (is_own && ctx.is_first_party()).then_some(url)
 }
 
 fn cookie(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

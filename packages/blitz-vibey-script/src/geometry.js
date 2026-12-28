@@ -1185,11 +1185,22 @@
         const proto = Object.getPrototypeOf(value);
         return proto === Object.prototype || proto === null;
     };
+    const blobs = __blitz_blobs;
+    delete globalThis.__blitz_blobs;
     const replaceGeometry = (value, memo, isPort) => {
         if (value === null || (typeof value !== "object" && typeof value !== "function")) {
             return value;
         }
         if (memo.has(value)) return memo.get(value);
+        if (blobs.bytesOf(value)) {
+            const { type, name, lastModified } = value;
+            const placeholder = {
+                [GEOMETRY_TAG]: "blob",
+                value: [blobs.bytesOf(value), name === undefined ? { type } : { type, name, lastModified }],
+            };
+            memo.set(value, placeholder);
+            return placeholder;
+        }
         if (isPort?.(value)) throw dataCloneError("A port that isn't transferred");
         if (rectLists.has(value)) throw dataCloneError("DOMRectList object");
         const name = geometryClassName(value);
@@ -1221,6 +1232,11 @@
             return value;
         }
         if (isPlainObject(value)) {
+            if (value[GEOMETRY_TAG] === "blob" && Array.isArray(value.value)) {
+                const restored = blobs.create(...value.value);
+                memo.set(value, restored);
+                return restored;
+            }
             if (value[GEOMETRY_TAG] === "port" && ports?.[value.value]) return ports[value.value];
             if (typeof value[GEOMETRY_TAG] === "string" && value[GEOMETRY_TAG] in GEOMETRY_CLASSES) {
                 const restored = deserializeGeometry(value[GEOMETRY_TAG], value.value);

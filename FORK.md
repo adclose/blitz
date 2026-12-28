@@ -61,6 +61,10 @@ anything else, use upstream. The licenses are unchanged.
   use each other, and all others can only exchange messages with `postMessage()`. `sandbox`,
   `X-Frame-Options` and `frame-ancestors` are respected. Frames of one page share a process.
   `document.domain`, `loading=lazy` and scripts in `javascript:` URLs aren't supported.
+- `localStorage` and `sessionStorage`, up to 5 MiB for each origin. The browser saves the former in
+  files that only the user can read, and frames of other sites have storage of their own.
+- `Blob`, `File`, `FileReader`, `blob:` URLs and files in `FormData`, and of `crypto` the random
+  values and `digest()`.
 - `document.write()`, `location` that opens pages, `window.open()` in response to the user, message
   channels between windows, and handlers in attributes like `onclick`.
 - Very deeply nested pages don't overflow the stack. The parser nests at most 512 elements, like

@@ -79,14 +79,14 @@ impl CookieFile {
         let Some(path) = self.path.as_ref().filter(|_| self.is_writable()) else {
             return;
         };
-        if let Err(error) = replace(path, content) {
+        if let Err(error) = replace(path, content.as_bytes()) {
             tracing::warn!("can't save cookies: {error}");
         }
     }
 }
 
 /// Returns `None` if another process has the lock.
-fn lock(path: &Path) -> io::Result<Option<File>> {
+pub(crate) fn lock(path: &Path) -> io::Result<Option<File>> {
     let file = match private::create_file(path) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             File::options().write(true).open(path)?
@@ -100,7 +100,7 @@ fn lock(path: &Path) -> io::Result<Option<File>> {
     }
 }
 
-fn replace(path: &Path, content: &str) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, content: &[u8]) -> io::Result<()> {
     let remove = |path: &Path| match std::fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
@@ -112,7 +112,7 @@ fn replace(path: &Path, content: &str) -> io::Result<()> {
         return remove(path);
     }
     let mut file = private::create_file(&temporary)?;
-    file.write_all(content.as_bytes())?;
+    file.write_all(content)?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(&temporary, path)

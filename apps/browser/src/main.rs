@@ -31,6 +31,8 @@ mod icons;
 mod nav;
 #[cfg(feature = "cookies")]
 mod saved_cookies;
+#[cfg(feature = "javascript")]
+mod saved_storage;
 mod status_bar;
 mod tab;
 mod tab_strip;
@@ -114,6 +116,8 @@ fn main() {
     dioxus_native::launch_cfg(app, contexts, vec![Box::new(config)]);
     #[cfg(feature = "cookies")]
     saved_cookies::save_on_exit();
+    #[cfg(feature = "javascript")]
+    saved_storage::save_on_exit();
 }
 
 fn app() -> Element {

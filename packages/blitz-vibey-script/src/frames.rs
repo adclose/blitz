@@ -24,12 +24,14 @@ use boa_engine::realm::Realm;
 use boa_engine::{Context, JsResult};
 use url::{Origin, Url};
 
+use crate::blob::BlobProvider;
 use crate::clock::ScriptClock;
 use crate::cookies::{CookieProvider, MemoryCookieProvider};
 use crate::document::ScriptDocument;
 use crate::dom::frames::Port;
 use crate::fetch::{DefaultScriptFetcher, ScriptFetcher};
 use crate::state::DomCtx;
+use crate::storage::Storage;
 
 /// Identifies an `<iframe>`, whichever document it shows. The page itself is [`TOP`].
 pub(crate) type WindowId = u32;
@@ -59,6 +61,8 @@ pub(crate) struct Page {
     pub waker: Arc<Mutex<Option<Waker>>>,
     pub fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
     pub cookies: RefCell<Box<dyn CookieProvider>>,
+    pub local_storage: RefCell<Storage>,
+    pub session_storage: RefCell<Storage>,
     /// Empty documents that a script has just made, which count as loaded right away
     blank: RefCell<Vec<Rc<Frame>>>,
     pub ports: RefCell<HashMap<u64, Port>>,
@@ -104,6 +108,8 @@ impl Page {
             waker: Arc::default(),
             fetcher: Rc::new(RefCell::new(Box::new(DefaultScriptFetcher))),
             cookies: RefCell::new(Box::new(MemoryCookieProvider::default())),
+            local_storage: RefCell::default(),
+            session_storage: RefCell::default(),
             blank: RefCell::default(),
             ports: RefCell::default(),
             next_port: Cell::new(1),
@@ -170,6 +176,11 @@ impl Page {
         }
         let provider = inner.html_parser_provider();
         drop(inner);
+        if !frame.is_in_frame() {
+            // Those in frames get it from this one.
+            let mut doc = doc.borrow_mut();
+            doc.net_provider = Arc::new(BlobProvider(Arc::clone(&doc.net_provider)));
+        }
         // Documents stay in the thread that they have been created in.
         #[allow(clippy::arc_with_non_send_sync)]
         let parser = Arc::new(FrameParser {
@@ -394,6 +405,7 @@ impl Frame {
     /// have don't do anything any more.
     fn discard(&self, context: Option<&mut Context>) {
         self.is_closed.set(true);
+        crate::blob::remove_all_of(self.doc_id);
         let realm = self.realm.borrow_mut().take();
         let script = self.script.borrow_mut().take();
         if let Some((realm, ctx)) = realm {

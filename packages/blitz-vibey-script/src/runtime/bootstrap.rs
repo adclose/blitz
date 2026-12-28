@@ -16,6 +16,8 @@ pub(super) const FRAMES_JS: &str = concat!(
     include_str!("bootstrap/messaging.js"),
     "\n",
     include_str!("bootstrap/document_write.js"),
+    "\n",
+    include_str!("bootstrap/storage.js"),
     "})();\n",
 );
 
@@ -28,6 +30,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/url_search_params.js"),
     "\n",
     include_str!("bootstrap/window.js"),
+    "\n",
+    include_str!("bootstrap/blob.js"),
     "\n",
     include_str!("bootstrap/fetch.js"),
     "\n",
@@ -42,6 +46,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/attributes.js"),
     "\n",
     include_str!("bootstrap/events.js"),
+    "\n",
+    include_str!("bootstrap/file_reader.js"),
     "\n",
     include_str!("bootstrap/mutation_observer.js"),
     "\n",
@@ -189,6 +195,8 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         ),
         ("__blitz_shadow", crate::dom::shadow::FUNCTIONS),
         ("__blitz_frames", crate::dom::frames::FUNCTIONS),
+        ("__blitz_storage", crate::dom::storage::FUNCTIONS),
+        ("__blitz_blob", crate::dom::storage::BLOB_FUNCTIONS),
     ] {
         let functions: Vec<JsValue> = functions
             .iter()
@@ -228,6 +236,17 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         |_, args, context| {
             let ctx = crate::dom::dom_ctx(context)?;
             ctx.state.borrow_mut().animation_callback = args.first().and_then(JsValue::as_object);
+            Ok(JsValue::undefined())
+        },
+    );
+
+    register_global_fn(
+        context,
+        "__blitz_set_storage_callback",
+        1,
+        |_, args, context| {
+            let ctx = crate::dom::dom_ctx(context)?;
+            ctx.state.borrow_mut().storage_callback = args.first().and_then(JsValue::as_object);
             Ok(JsValue::undefined())
         },
     );
