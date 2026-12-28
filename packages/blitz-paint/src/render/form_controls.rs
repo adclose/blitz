@@ -1,12 +1,16 @@
 use super::ElementCx;
 use crate::color::{Color, ToColorColor as _};
 use anyrender::{AntiAliasing, PaintScene};
+use blitz_dom::ControlPart;
 use blitz_dom::CopyStyleGetters;
 use blitz_dom::local_name;
 use blitz_dom::node::{Gauge, GaugeQuality};
 use kurbo::{Affine, BezPath, Cap, Circle, Join, Point, Rect, RoundedRect, Shape, Stroke, Vec2};
 use peniko::Fill;
 use style::computed_values::direction::T as Direction;
+use style::selector_parser::PseudoElement;
+use style::values::computed::{BorderSideWidth, BorderStyle};
+use style::values::specified::Appearance;
 
 impl ElementCx<'_, '_> {
     pub(super) fn draw_input(&self, scene: &mut impl PaintScene) {
@@ -144,12 +148,42 @@ impl ElementCx<'_, '_> {
         let fraction = if is_rtl { 1.0 - fraction } else { fraction };
 
         let center_y = content_box.center().y;
-        let radius = self.scale
-            * blitz_dom::range_thumb_radius(
-                content_box.width() / self.scale,
-                content_box.height() / self.scale,
-            );
-        let thumb_x = content_box.x0 + radius + fraction * (content_box.width() - 2.0 * radius);
+        let dom = self.context.dom;
+        let (thumb_width, thumb_height) = dom.range_thumb_size(self.node.id);
+        let radius = thumb_width.min(thumb_height) / 2.0 * self.scale;
+        let half_width = thumb_width / 2.0 * self.scale;
+        let thumb_x =
+            content_box.x0 + half_width + fraction * (content_box.width() - 2.0 * half_width);
+
+        // What the page draws itself
+        let is_plain = self.style.slow_clone_appearance() == Appearance::None;
+        let part = |pseudo| {
+            is_plain
+                .then(|| dom.control_part(self.node.id, &pseudo))
+                .flatten()
+        };
+        let own_track = part(PseudoElement::SliderTrack);
+        let own_thumb = part(PseudoElement::SliderThumb);
+        let own_fill = part(PseudoElement::SliderFill);
+        let mut track_height = None;
+        if let Some(track) = &own_track {
+            let height = track.height.map(|height| height * self.scale);
+            let height = height.unwrap_or(content_box.height());
+            track_height = Some(height);
+            let (x0, x1) = (content_box.x0, content_box.x1);
+            let y0 = center_y - height / 2.0;
+            self.draw_part(scene, track, Rect::new(x0, y0, x1, y0 + height));
+        }
+        if let Some(fill) = &own_fill {
+            let height = fill.height.map(|height| height * self.scale);
+            let height = height.or(track_height).unwrap_or(content_box.height());
+            let (x0, x1) = match is_rtl {
+                true => (thumb_x, content_box.x1),
+                false => (content_box.x0, thumb_x),
+            };
+            let y0 = center_y - height / 2.0;
+            self.draw_part(scene, fill, Rect::new(x0, y0, x1, y0 + height));
+        }
         let half_track = radius * 0.375;
         let track = |x0: f64, x1: f64| {
             Rect::new(x0, center_y - half_track, x1, center_y + half_track)
@@ -172,22 +206,70 @@ impl ElementCx<'_, '_> {
                 AntiAliasing::Enabled,
             );
         };
-        fill(TRACK_BORDER, &|| whole.to_path(0.1));
-        fill(TRACK, &|| {
-            whole
-                .rect()
-                .inset(-self.scale)
-                .to_rounded_rect(half_track - self.scale)
-                .to_path(0.1)
-        });
-        fill(accent, &|| filled.to_path(0.1));
-        fill(accent, &|| {
-            Circle::new((thumb_x, center_y), radius).to_path(0.1)
-        });
+        if own_track.is_none() && !is_plain {
+            fill(TRACK_BORDER, &|| whole.to_path(0.1));
+            fill(TRACK, &|| {
+                whole
+                    .rect()
+                    .inset(-self.scale)
+                    .to_rounded_rect(half_track - self.scale)
+                    .to_path(0.1)
+            });
+            fill(accent, &|| filled.to_path(0.1));
+        }
+        match own_thumb {
+            Some(thumb) => {
+                let half_height = thumb_height / 2.0 * self.scale;
+                let rect = Rect::new(
+                    thumb_x - half_width,
+                    center_y - half_height,
+                    thumb_x + half_width,
+                    center_y + half_height,
+                );
+                self.draw_part(scene, &thumb, rect);
+            }
+            None => fill(accent, &|| {
+                Circle::new((thumb_x, center_y), radius).to_path(0.1)
+            }),
+        }
     }
 }
 
 impl ElementCx<'_, '_> {
+    /// Draws the box of a part of a control, which has rules of its own.
+    fn draw_part(&self, scene: &mut impl PaintScene, part: &ControlPart, rect: Rect) {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let css = |length: f64| (length / self.scale) as f32;
+        let border = part.style.get_border();
+        let side = |style: BorderStyle, width: &BorderSideWidth| match style.none_or_hidden() {
+            true => 0.0,
+            false => width.0.to_f32_px(),
+        };
+        let layout = taffy::Layout {
+            size: taffy::Size {
+                width: css(rect.width()),
+                height: css(rect.height()),
+            },
+            border: taffy::Rect {
+                left: side(border.border_left_style, &border.border_left_width),
+                right: side(border.border_right_style, &border.border_right_width),
+                top: side(border.border_top_style, &border.border_top_width),
+                bottom: side(border.border_bottom_style, &border.border_bottom_width),
+            },
+            ..taffy::Layout::new()
+        };
+        let transform = self.transform * Affine::translate((rect.x0, rect.y0));
+        let mut cx = self.context.element_cx(self.node, layout, transform, None);
+        cx.frame = super::create_css_rect(&part.style, &layout, self.scale);
+        cx.style = part.style.clone();
+        cx.draw_outset_box_shadow(scene);
+        cx.draw_background(scene);
+        cx.draw_inset_box_shadow(scene);
+        cx.draw_border(scene);
+    }
+
     /// Draws a `<progress>` or `<meter>`: the track and how much of it is filled.
     fn draw_gauge(&self, scene: &mut impl PaintScene, gauge: Gauge) {
         const TRACK: Color = Color::from_rgb8(239, 239, 239);
@@ -197,9 +279,15 @@ impl ElementCx<'_, '_> {
         if content_box.width() <= 0.0 || content_box.height() <= 0.0 {
             return;
         }
+        let part = |pseudo| self.context.dom.control_part(self.node.id, &pseudo);
+        let own_track = part(PseudoElement::SliderTrack);
+        if let Some(track) = &own_track {
+            self.draw_part(scene, track, content_box);
+        }
         // Pages that style it have a track of their own. This fills that.
-        let has_own_track = self.style.get_background().background_color
-            != style::values::computed::Color::TRANSPARENT_BLACK;
+        let has_own_track = own_track.is_some()
+            || self.style.get_background().background_color
+                != style::values::computed::Color::TRANSPARENT_BLACK;
         let half_height = content_box.height() * if has_own_track { 0.5 } else { 0.3 };
         let center_y = content_box.center().y;
         let track = Rect::new(
@@ -227,6 +315,12 @@ impl ElementCx<'_, '_> {
             track.x0 + end * track.width(),
             track.y1,
         );
+        let own_value = part(PseudoElement::MozProgressBar);
+        if let Some(value) = own_value.filter(|_| gauge.quality == GaugeQuality::Progress) {
+            let filled = Rect::new(filled.x0, content_box.y0, filled.x1, content_box.y1);
+            self.draw_part(scene, &value, filled);
+            return;
+        }
         let mut fill = |color: Color, rect: Rect, radius: f64| {
             scene.fill(
                 Fill::NonZero,

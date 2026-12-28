@@ -147,6 +147,9 @@ anything else, use upstream. The licenses are unchanged.
   handled by `tungstenite`, over connections that `reqwest` makes.
 
 To run it: `cargo run -rp browser --no-default-features --features strict-rust,javascript`
+- The parts of sliders and `<progress>` can be styled, by the names that Chrome, Safari and Firefox have for them, and
+  `-webkit-line-clamp` works in stylesheets.
+- Gradients with several hard edges, towards corners, with hints, and in other color spaces like `in oklch`.
 
 ## Pull requests merged from upstream contributors
 

@@ -7,6 +7,7 @@ mod dom;
 mod prefs;
 mod presentational_hints;
 pub(crate) mod relative;
+mod standard_names;
 #[cfg(feature = "svg")]
 mod svg_attrs;
 mod traversal;
@@ -16,6 +17,7 @@ pub(crate) use device::{DeviceChanges, make_device, make_media_data};
 pub(crate) use dom::BlitzNode;
 pub(crate) use prefs::init_stylo_prefs;
 pub(crate) use presentational_hints::PresentationalHints;
+pub(crate) use standard_names::with_standard_names;
 pub use traversal::MAX_RENDERED_DEPTH;
 pub(crate) use traversal::{RegisteredPaintersImpl, needs_style_image_flush};
 pub use user_agent::UserAgentStylesheet;

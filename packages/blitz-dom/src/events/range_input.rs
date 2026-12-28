@@ -4,6 +4,12 @@ use blitz_traits::events::{BlitzInputEvent, BlitzKeyEvent, DomEventData};
 use blitz_traits::time::Timestamp;
 use keyboard_types::{Key, NamedKey};
 use style::computed_values::direction::T as Direction;
+use style::properties::ComputedValues;
+use style::selector_parser::PseudoElement;
+use style::servo_arc::Arc as ServoArc;
+use style::values::computed::image::Image;
+use style::values::computed::{Color, Length, Size};
+use style::values::specified::Appearance;
 use stylo_taffy::CopyStyleGetters;
 
 use crate::{BaseDocument, NodeId};
@@ -14,7 +20,60 @@ pub fn range_thumb_radius(width: f64, height: f64) -> f64 {
     (width.min(height) / 2.0).clamp(0.0, 8.0)
 }
 
+/// A part of a form control that a page has rules for
+pub struct ControlPart {
+    pub style: ServoArc<ComputedValues>,
+    /// The size in CSS pixels, as far as it is set. Percentages are of the control.
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+}
+
 impl BaseDocument {
+    /// A part of a form control, if the page has rules for it that change how it looks
+    pub fn control_part(&self, node_id: NodeId, pseudo: &PseudoElement) -> Option<ControlPart> {
+        let style = self.lazy_pseudo_style(node_id, pseudo)?;
+        let control = self.nodes[node_id].final_layout();
+        let position = style.get_position();
+        let resolve = |size: &Size, whole: f32| match size {
+            Size::LengthPercentage(size) => {
+                Some(f64::from(size.0.resolve(Length::new(whole)).px()))
+            }
+            _ => None,
+        };
+        let width = resolve(&position.width, control.content_box_width());
+        let height = resolve(&position.height, control.content_box_height());
+        let background = style.get_background();
+        let border = style.get_border();
+        let has_look = background.background_color != Color::TRANSPARENT_BLACK
+            || background
+                .background_image
+                .0
+                .iter()
+                .any(|it| !matches!(it, Image::None))
+            || !border.border_top_style.none_or_hidden();
+        let is_styled = width.is_some() || height.is_some() || has_look;
+        is_styled.then_some(ControlPart {
+            style,
+            width,
+            height,
+        })
+    }
+
+    /// The width and height of the thumb of an `<input type="range">`, in CSS pixels
+    pub fn range_thumb_size(&self, node_id: NodeId) -> (f64, f64) {
+        let layout = self.nodes[node_id].final_layout();
+        let width = f64::from(layout.content_box_width());
+        let height = f64::from(layout.content_box_height());
+        let default = 2.0 * range_thumb_radius(width, height);
+        // The browser draws the slider otherwise.
+        let style = self.nodes[node_id].primary_styles();
+        let is_plain = style.is_some_and(|style| style.slow_clone_appearance() == Appearance::None);
+        let part = is_plain.then(|| self.control_part(node_id, &PseudoElement::SliderThumb));
+        let part = part.flatten();
+        let (own_width, own_height) = part.map_or((None, None), |it| (it.width, it.height));
+        (own_width.unwrap_or(default), own_height.unwrap_or(default))
+    }
+
     /// Set the value of an `<input type="range">`, or go back to its default value.
     pub fn set_range_input_value(&mut self, node_id: NodeId, value: Option<f64>) {
         let Some(element) = self
@@ -86,8 +145,7 @@ impl BaseDocument {
         let layout = self.nodes[node_id].final_layout();
         let left = f64::from(layout.border.left + layout.padding.left);
         let width = f64::from(layout.content_box_width());
-        let height = f64::from(layout.content_box_height());
-        let radius = range_thumb_radius(width, height);
+        let radius = self.range_thumb_size(node_id).0 / 2.0;
         let track = width - 2.0 * radius;
         if track <= 0.0 {
             return false;
