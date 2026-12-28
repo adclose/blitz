@@ -1,5 +1,6 @@
 use crate::NodeTree;
 use crate::events::{DragMode, EventQueue, ImeComposition, WheelGesture, handle_dom_event};
+use crate::intersection::IntersectionObservers;
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::mutator::ViewportMut;
@@ -353,6 +354,7 @@ pub struct BaseDocument {
     pub(crate) animations: DocumentAnimationSet,
     /// The animations that scripts have created
     pub(crate) script_animations: ScriptAnimations,
+    pub(crate) intersection_observers: IntersectionObservers,
     /// Stylo shared lock
     pub(crate) guard: SharedRwLock,
     /// Stylo invalidation map. We insert into this map prior to mutating nodes.
@@ -637,6 +639,7 @@ impl BaseDocument {
             stylist,
             animations: DocumentAnimationSet::default(),
             script_animations: ScriptAnimations::default(),
+            intersection_observers: IntersectionObservers::default(),
             snapshots,
             nodes_to_id,
             viewport_initialized: viewport.window_size != (0, 0),
@@ -3523,6 +3526,7 @@ impl BaseDocument {
         );
         self.frame_time = now;
         self.script_animations.start_frame();
+        self.intersection_observers.start_frame();
     }
 
     /// The time the document was created, on the embedder's clock
@@ -3566,6 +3570,7 @@ impl BaseDocument {
         self.has_canvas
             | self.has_active_animations
             | self.script_animations.needs_ticks()
+            | self.intersection_observers.has_new_targets()
             | self.subdoc_is_animating
             | custom_widget_is_animating
             | (self.scroll_animation != ScrollAnimationState::None)
@@ -3863,10 +3868,20 @@ impl BaseDocument {
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
         let scroll = self.client_scroll_offset(node);
+        if let Some(rect) = self.transformed_rect(node_id, size) {
+            return Some(BoundingRect {
+                x: rect.x0 - scroll.x,
+                y: rect.y0 - scroll.y,
+                width: rect.width(),
+                height: rect.height(),
+            });
+        }
 
+        // Scrolling moves what is in the node, but not the node itself.
+        let own_scroll = node.scroll_offset();
         Some(BoundingRect {
-            x: snap_to_layout_unit(pos.x as f64 - scroll.x),
-            y: snap_to_layout_unit(pos.y as f64 - scroll.y),
+            x: snap_to_layout_unit(pos.x as f64 + own_scroll.x - scroll.x),
+            y: snap_to_layout_unit(pos.y as f64 + own_scroll.y - scroll.y),
             width: snap_to_layout_unit(size.width as f64),
             height: snap_to_layout_unit(size.height as f64),
         })

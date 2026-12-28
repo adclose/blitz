@@ -6,7 +6,7 @@ use boa_engine::{Context, JsResult, JsValue};
 use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};
-use crate::dom::{dom_ctx, resize_observer};
+use crate::dom::{dom_ctx, intersection_observer, resize_observer};
 
 /// The interval between frames, as far as scripts can tell: the delay of a
 /// `requestAnimationFrame` callback, and how often an animating document wants a frame.
@@ -132,8 +132,10 @@ pub(super) fn now(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
 impl ScriptRuntime {
     /// Whether scripts have to be told something about the last frame
     pub fn has_frame_reports(&self) -> bool {
+        let doc = self.ctx.doc.borrow();
         !self.ctx.state.borrow().resized.is_empty()
-            || self.ctx.doc.borrow().script_animations().has_actions()
+            || doc.script_animations().has_actions()
+            || doc.intersection_observers().has_changes()
     }
 
     /// Tell scripts what the last frame has done to elements that they observe or animate. Returns
@@ -152,6 +154,15 @@ impl ScriptRuntime {
         if !resized.is_empty() {
             let sizes = resize_observer::describe(&self.ctx, resized, &mut self.context);
             calls.push((on_resize, vec![sizes]));
+        }
+        let changes = {
+            let mut doc = self.ctx.doc.borrow_mut();
+            doc.intersection_observers_mut().take_changes()
+        };
+        if !changes.is_empty() {
+            let on_intersection = self.ctx.state.borrow().intersection_callback.clone();
+            let changes = intersection_observer::describe(&self.ctx, changes, &mut self.context);
+            calls.push((on_intersection, vec![changes]));
         }
         for (callback, args) in calls {
             let Some(callback) = callback else { continue };

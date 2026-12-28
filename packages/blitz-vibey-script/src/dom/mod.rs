@@ -12,6 +12,7 @@ pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod event;
 pub(crate) mod hyperlink;
+pub(crate) mod intersection_observer;
 pub(crate) mod mutation_observer;
 pub(crate) mod node;
 pub(crate) mod range;

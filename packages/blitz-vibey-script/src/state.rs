@@ -170,6 +170,8 @@ pub(crate) struct RuntimeState {
     pub animation_callback: Option<JsObject>,
     /// Notifies the resize observers
     pub resize_callback: Option<JsObject>,
+    /// Notifies the intersection observers
+    pub intersection_callback: Option<JsObject>,
     /// The new sizes of elements that scripts observe
     pub resized: Vec<(NodeId, BlitzResizeEvent)>,
     /// The time that `performance.now()` counts from

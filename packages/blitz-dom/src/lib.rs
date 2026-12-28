@@ -81,6 +81,8 @@ mod top_layer;
 pub mod traversal;
 mod tree;
 
+/// Which elements are visible.
+pub mod intersection;
 mod url;
 mod validity;
 pub mod web_animations;

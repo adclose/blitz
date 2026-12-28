@@ -38,6 +38,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/resize_observer.js"),
     "\n",
+    include_str!("bootstrap/intersection_observer.js"),
+    "\n",
     include_str!("bootstrap/animation.js"),
     "\n",
     include_str!("bootstrap/xhr.js"),
@@ -237,6 +239,32 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
         |_, args, context| {
             let ctx = crate::dom::dom_ctx(context)?;
             ctx.state.borrow_mut().resize_callback = args.first().and_then(JsValue::as_object);
+            Ok(JsValue::undefined())
+        },
+    );
+
+    // `IntersectionObserver`
+    use crate::dom::intersection_observer;
+    register_global_fn(
+        context,
+        "__blitz_observe_intersection",
+        6,
+        intersection_observer::observe,
+    );
+    register_global_fn(
+        context,
+        "__blitz_unobserve_intersection",
+        2,
+        intersection_observer::unobserve,
+    );
+    register_global_fn(
+        context,
+        "__blitz_set_intersection_callback",
+        1,
+        |_, args, context| {
+            let ctx = crate::dom::dom_ctx(context)?;
+            let callback = args.first().and_then(JsValue::as_object);
+            ctx.state.borrow_mut().intersection_callback = callback;
             Ok(JsValue::undefined())
         },
     );

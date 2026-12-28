@@ -149,6 +149,7 @@ impl BaseDocument {
         let resolve_all = self.flags.contains(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
         self.flags.remove(DocumentFlags::RESOLVE_ALL_TRANSFORMS);
         self.resolve_transforms(root_node_id, resolve_all);
+        self.check_intersection_observers();
         timer.record_time("transform");
 
         // Build paint children / stacking contexts for damaged subtrees. Runs
