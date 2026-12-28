@@ -2224,11 +2224,13 @@ impl BaseDocument {
                 // Create the ImageData and cache it
                 let mut image = RasterImageData::new(width, height, image_data);
                 image.animation = animation;
+                image.source = res.resolved_url.map(Into::into);
                 let image = ImageData::Raster(image);
                 self.apply_loaded_image(&res.request_url, res.request_id, image);
             }
             #[cfg(feature = "svg")]
-            Resource::Svg(_kind, svg) => {
+            Resource::Svg(_kind, mut svg) => {
+                svg.source = res.resolved_url.map(Into::into);
                 // Create the ImageData and cache it
                 let image = ImageData::Svg(svg);
                 self.apply_loaded_image(&res.request_url, res.request_id, image);

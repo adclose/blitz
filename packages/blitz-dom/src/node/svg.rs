@@ -80,6 +80,8 @@ pub struct SvgImageData {
     pub tree: Arc<usvg::Tree>,
     /// The dimensions declared on the root `<svg>` element.
     pub intrinsic_dimensions: SvgIntrinsicDimensions,
+    /// Where the image is from in the end, if it has been loaded
+    pub source: Option<Arc<str>>,
 }
 
 impl SvgImageData {
@@ -114,6 +116,7 @@ impl SvgImageData {
         Ok(Self {
             tree: Arc::new(tree),
             intrinsic_dimensions: SvgIntrinsicDimensions::from_xmltree(&doc),
+            source: None,
         })
     }
 

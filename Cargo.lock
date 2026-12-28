@@ -780,6 +780,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "blitz-canvas"
+version = "0.3.0-beta.8"
+dependencies = [
+ "anyrender",
+ "anyrender_svg",
+ "anyrender_vello_cpu",
+ "image",
+ "kurbo",
+ "peniko",
+]
+
+[[package]]
 name = "blitz-chrome-devtools-frontend"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1028,6 +1040,7 @@ dependencies = [
 name = "blitz-vibey-script"
 version = "0.3.0-beta.8"
 dependencies = [
+ "blitz-canvas",
  "blitz-dom",
  "blitz-html",
  "blitz-traits",

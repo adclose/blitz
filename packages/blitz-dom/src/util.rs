@@ -326,3 +326,16 @@ macro_rules! matches_tag {
         ::core::matches!(*$tag, $($crate::local_name!($name))|+)
     };
 }
+
+/// <https://html.spec.whatwg.org/#rules-for-parsing-non-negative-integers>
+pub fn parse_dimension(value: &str, default: u32) -> u32 {
+    let value = value.trim_ascii_start();
+    let value = value.strip_prefix('+').unwrap_or(value);
+    let end = value
+        .find(|it: char| !it.is_ascii_digit())
+        .unwrap_or(value.len());
+    let number = value[..end].parse::<u32>().ok();
+    number
+        .filter(|it| *it <= i32::MAX as u32)
+        .unwrap_or(default)
+}

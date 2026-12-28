@@ -1168,6 +1168,10 @@ pub struct RasterImageData {
     pub data: Blob<u8>,
     /// The other frames, for an animated image
     pub(crate) animation: Option<Arc<AnimatedImage>>,
+    /// Whether the colors are multiplied by the alpha already
+    pub is_premultiplied: bool,
+    /// Where the image is from in the end, if it has been loaded
+    pub source: Option<Arc<str>>,
 }
 
 impl PartialEq for RasterImageData {
@@ -1178,12 +1182,18 @@ impl PartialEq for RasterImageData {
 
 impl RasterImageData {
     pub fn new(width: u32, height: u32, data: Arc<Vec<u8>>) -> Self {
+        Self::from_blob(width, height, Blob::new(data))
+    }
+
+    pub fn from_blob(width: u32, height: u32, data: Blob<u8>) -> Self {
         Self {
             width,
             height,
             density: 1.0,
-            data: Blob::new(data),
+            data,
             animation: None,
+            is_premultiplied: false,
+            source: None,
         }
     }
 

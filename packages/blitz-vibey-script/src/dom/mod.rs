@@ -7,6 +7,7 @@
 //! host-defined data on the Boa [`Context`].
 
 pub(crate) mod animation;
+pub(crate) mod canvas;
 pub(crate) mod collections;
 pub(crate) mod custom_elements;
 pub(crate) mod document;

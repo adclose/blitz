@@ -115,6 +115,9 @@ anything else, use upstream. The licenses are unchanged.
 - `fetch()` and `XMLHttpRequest` work over the network, with `FormData` and abort signals. Other origins have to
   allow access with CORS, which `blitz-net` checks. Other sites only get cookies that allow this.
   Permissions from preflight requests aren't remembered.
+- `<canvas>` with a 2D context: paths, text, gradients, patterns, shadows, images, all blending modes and access to
+  pixels, also as `OffscreenCanvas` and `ImageBitmap`. It is drawn by the CPU renderer in the new crate `blitz-canvas`,
+  once for each frame. Images of other origins make it unreadable. There are no filters, and there is no WebGL.
 - Streams: `ReadableStream`, `WritableStream`, `TransformStream` and text decoding in parts. The bodies of responses
   arrive in parts, bodies of requests are sent as a whole.
 - `WebSocket`, `EventSource`, and `BroadcastChannel` between the tabs and frames of an origin. The WebSocket protocol is

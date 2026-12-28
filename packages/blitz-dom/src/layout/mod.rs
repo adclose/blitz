@@ -482,13 +482,14 @@ impl LayoutPassState<'_> {
                     // are already part of the style. They are only read here for the
                     // elements whose attributes determine their *intrinsic* size
                     // (canvas, and custom widgets on canvas tags).
+                    let attr_size = |name, default| {
+                        element_data
+                            .attr(name)
+                            .map(|value| crate::util::parse_dimension(value, default) as f32)
+                    };
                     let attr_size = taffy::Size {
-                        width: element_data
-                            .attr(local_name!("width"))
-                            .and_then(|val| val.parse::<f32>().ok()),
-                        height: element_data
-                            .attr(local_name!("height"))
-                            .and_then(|val| val.parse::<f32>().ok()),
+                        width: attr_size(local_name!("width"), 300),
+                        height: attr_size(local_name!("height"), 150),
                     };
 
                     // Get the element's intrinsic dimensions and default object size

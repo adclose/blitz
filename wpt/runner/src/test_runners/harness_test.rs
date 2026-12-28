@@ -112,6 +112,11 @@ impl ScriptFetcher for WptScriptFetcher {
         let relative_path = path.strip_prefix('/').unwrap_or(path);
         std::fs::read_to_string(self.wpt_dir.join(relative_path)).map_err(FetchError::Io)
     }
+
+    fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
+        let path = self.wpt_dir.join(url.path().trim_start_matches('/'));
+        std::fs::read(path).map_err(FetchError::Io)
+    }
 }
 
 enum HarnessPumpOutcome {

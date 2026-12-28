@@ -3,7 +3,9 @@
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
-use boa_engine::{Context, JsArgs, JsResult, JsString, JsValue, NativeFunction, Source, js_string};
+use boa_engine::{
+    Context, JsArgs, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string,
+};
 
 use super::{bodies, css, events, fetch, media, timers, window};
 use crate::dom::node_wrapper;
@@ -25,12 +27,77 @@ pub(super) const FRAMES_JS: &str = concat!(
 const LAZY_JS: &[&str] = &[
     include_str!("bootstrap/streams.js"),
     include_str!("bootstrap/sockets.js"),
+    include_str!("bootstrap/canvas.js"),
 ];
 
 /// `__blitz_lazy(index)`: the result of one of [`LAZY_JS`]
 fn run_lazy_script(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let index = args.get_or_undefined(0).to_u32(context)? as usize;
     context.eval(Source::from_bytes(LAZY_JS[index]))
+}
+
+/// What `bootstrap/canvas.js` gets
+fn canvas_functions(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    use crate::dom::canvas;
+    let new_function = |name: &str, length: usize, function, context: &mut Context| {
+        // These don't change the document, and are called often.
+        let function: crate::dom::NativeFnPtr = function;
+        let function = NativeFunction::from_copy_closure(move |this, args, context| {
+            if args.len() < length {
+                let message = format!("{length} arguments are required, not {}", args.len());
+                return Err(JsNativeError::typ().with_message(message).into());
+            }
+            function(this, args, context)
+        });
+        FunctionObjectBuilder::new(context.realm(), function)
+            .name(JsString::from(name))
+            .length(length)
+            .build()
+            .into()
+    };
+    let observed = |name: &str, length: usize, function, context: &mut Context| {
+        let function = crate::dom::observed_function(function);
+        FunctionObjectBuilder::new(context.realm(), function)
+            .name(JsString::from(name))
+            .length(length)
+            .build()
+            .into()
+    };
+    let functions: Vec<JsValue> = canvas::FUNCTIONS
+        .iter()
+        .map(|function| observed("", 0, *function, context))
+        .collect();
+    let functions = JsArray::from_iter(functions, context);
+    type Make = dyn Fn(&str, usize, crate::dom::NativeFnPtr, &mut Context) -> JsValue;
+    let methods =
+        |list: &[(&str, usize, crate::dom::NativeFnPtr)], make: &Make, context: &mut Context| {
+            let mut items: Vec<JsValue> = Vec::new();
+            for (name, length, function) in list {
+                items.push(JsString::from(*name).into());
+                items.push((*length).into());
+                items.push(make(name, *length, *function, context));
+            }
+            JsArray::from_iter(items, context)
+        };
+    let own = methods(canvas::METHODS, &new_function, context);
+    let path_methods = methods(canvas::PATH_METHODS, &new_function, context);
+    let helpers = methods(canvas::HELPERS, &observed, context);
+    let mut attributes: Vec<JsValue> = Vec::new();
+    for (name, get, set) in canvas::ATTRIBUTES {
+        attributes.push(JsString::from(*name).into());
+        attributes.push(new_function(&format!("get {name}"), 0, *get, context));
+        attributes.push(new_function(&format!("set {name}"), 1, *set, context));
+    }
+    let attributes = JsArray::from_iter(attributes, context);
+    let all = Attribute::all();
+    let functions = ObjectInitializer::new(context)
+        .property(js_string!("functions"), functions, all)
+        .property(js_string!("methods"), own, all)
+        .property(js_string!("pathMethods"), path_methods, all)
+        .property(js_string!("helpers"), helpers, all)
+        .property(js_string!("attributes"), attributes, all)
+        .build();
+    Ok(functions.into())
 }
 
 pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
@@ -237,6 +304,7 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         let functions = JsArray::from_iter(functions, context);
         register_global(context, name, functions.into());
     }
+    register_global_fn(context, "__blitz_canvas", 0, canvas_functions);
     register_global_fn(
         context,
         "__blitz_elements_from_point",

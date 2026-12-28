@@ -3,7 +3,9 @@
     delete globalThis.__blitz_lazy;
     const loadLazily = (index, provide) => {
         let result;
-        return () => (result ??= evaluateLazily(index)(provide?.() ?? {}));
+        const load = () => (result ??= evaluateLazily(index)(provide?.() ?? {}));
+        load.isLoaded = () => result !== undefined;
+        return load;
     };
     const defineLazily = (names, load) => {
         for (const name of names) {
@@ -36,3 +38,12 @@
     delete globalThis.__blitz_sockets;
     defineLazily(["WebSocket", "EventSource"],
         loadLazily(1, () => ({ blobBytes, internalFetch, natives: socketFunctions })));
+
+    const canvasFunctions = __blitz_canvas;
+    delete globalThis.__blitz_canvas;
+    const canvas = loadLazily(2, () => ({ blobBytes, natives: canvasFunctions() }));
+    defineLazily([
+        "CanvasRenderingContext2D", "OffscreenCanvasRenderingContext2D", "ImageBitmapRenderingContext",
+        "CanvasGradient", "CanvasPattern", "TextMetrics", "Path2D", "ImageData", "ImageBitmap",
+        "OffscreenCanvas", "createImageBitmap",
+    ], canvas);

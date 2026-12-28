@@ -2,6 +2,7 @@
 members = [
     "packages/debug_timer",
     "packages/blitz-traits",
+    "packages/blitz-canvas",
     "packages/blitz-dom",
     "packages/blitz-html",
     "packages/blitz-net",
@@ -43,6 +44,7 @@ rust-version = "1.96.0"
 [workspace.dependencies]
 # Blitz dependencies(in-repo)
 blitz = { version = "=0.3.0-beta.8", path = "./packages/blitz" }
+blitz-canvas = { version = "=0.3.0-beta.8", path = "./packages/blitz-canvas", default-features = false }
 blitz-dom = { version = "=0.3.0-beta.8", path = "./packages/blitz-dom", default-features = false }
 blitz-html = { version = "=0.3.0-beta.8", path = "./packages/blitz-html", default-features = false }
 blitz-net = { version = "=0.3.0-beta.8", path = "./packages/blitz-net", default-features = false }

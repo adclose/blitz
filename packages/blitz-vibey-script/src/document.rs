@@ -318,6 +318,7 @@ impl ScriptDocument {
         self.runtime.set_phase(Phase::Deferred);
         self.runtime.run_loaded_scripts();
         self.poll_frames();
+        self.runtime.ctx.show_canvases();
 
         self.request_redraw();
         self.arm_timer_thread();
@@ -594,6 +595,7 @@ impl ScriptDocument {
             ran = true;
             ran |= self.flush_pending_dom_events();
         }
+        self.runtime.ctx.show_canvases();
         ran
     }
 

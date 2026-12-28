@@ -217,6 +217,8 @@ pub(crate) struct RuntimeState {
     pub storage_inbox: Arc<StorageInbox>,
     /// What other documents have sent to its `BroadcastChannel`s
     pub channel_inbox: Arc<ChannelInbox>,
+    /// What scripts draw to
+    pub canvases: crate::dom::canvas::Surfaces,
     /// The WebSocket connections
     pub sockets: Sockets,
     /// The session history, which that of the browser replaces for the page itself

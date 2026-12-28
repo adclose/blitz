@@ -1,0 +1,18 @@
+[package]
+name = "blitz-canvas"
+description = "The drawing operations of the HTML canvas"
+documentation = "https://docs.rs/blitz-canvas"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+categories.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyrender = { workspace = true }
+anyrender_svg = { workspace = true }
+anyrender_vello_cpu = { workspace = true }
+kurbo = { workspace = true }
+peniko = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg"] }

@@ -242,9 +242,53 @@
         elementReference(["HTMLButtonElement", "HTMLInputElement"], "popoverTargetElement", "popovertarget");
         elementReference(["HTMLButtonElement"], "commandForElement", "commandfor");
 
+        // What is drawn to canvases is handled by a script that is only loaded for them.
+        const canvasElement = () => canvas().element;
+        const { prototype: canvasPrototype } = HTMLCanvasElement;
+        define(canvasPrototype, {
+            getContext(type, options) {
+                if (arguments.length === 0) throw new TypeError("A type of context is required");
+                return canvasElement().getContext(this, type, options);
+            },
+            toDataURL(type, quality) { return canvasElement().toDataURL(this, type, quality); },
+            toBlob(callback, type, quality) { canvasElement().toBlob(this, callback, type, quality); },
+            transferControlToOffscreen() { return canvasElement().transferControlToOffscreen(this); },
+        });
+        const resetCanvas = (element) => { if (canvas.isLoaded()) canvasElement().reset(element); };
+        for (const name of ["width", "height"]) {
+            let holder = canvasPrototype;
+            while (holder && !Object.hasOwn(holder, name)) holder = Object.getPrototypeOf(holder);
+            const { get, set } = Object.getOwnPropertyDescriptor(holder, name);
+            Object.defineProperty(canvasPrototype, name, {
+                configurable: true, enumerable: true, get,
+                set(value) { set.call(this, value); resetCanvas(this); },
+            });
+        }
+        for (const name of ["setAttribute", "removeAttribute"]) {
+            Object.defineProperty(canvasPrototype, name, {
+                configurable: true, writable: true,
+                value: { [name](attribute) {
+                    const result = Element.prototype[name].apply(this, arguments);
+                    if (/^(width|height)$/i.test(attribute)) resetCanvas(this);
+                    return result;
+                } }[name],
+            });
+        }
+
         // Images. The state is whether it is done, and the natural size.
+        const imageSize = (image, name, index) => {
+            if (image.isConnected && image.getClientRects().length > 0) {
+                const size = parseFloat(getComputedStyle(image)[name]);
+                if (!Number.isNaN(size)) return Math.round(size);
+            }
+            return imageState(image)[index];
+        };
         define(HTMLImageElement.prototype, {
             get complete() { return imageState(this)[0]; },
+            get width() { return imageSize(this, "width", 1); },
+            set width(value) { this.setAttribute("width", Number(value) >>> 0); },
+            get height() { return imageSize(this, "height", 2); },
+            set height(value) { this.setAttribute("height", Number(value) >>> 0); },
             get naturalWidth() { return imageState(this)[1]; },
             get naturalHeight() { return imageState(this)[2]; },
             get currentSrc() { return imageState(this)[3]; },
