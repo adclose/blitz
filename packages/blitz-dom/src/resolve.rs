@@ -140,6 +140,19 @@ impl BaseDocument {
 
         // Next we resolve layout with the data resolved by stlist
         self.resolve_layout();
+        for _ in 0..crate::stylo::containers::MAX_PASSES {
+            if !self.update_containers() {
+                break;
+            }
+            self.update_slots();
+            self.resolve_stylist(current_time_for_animations);
+            self.update_generated_text(root_node_id);
+            self.propagate_damage_flags(root_node_id);
+            self.resolve_layout_children();
+            self.resolve_deferred_tasks();
+            self.flush_pending_style_images();
+            self.resolve_layout();
+        }
         self.clamp_viewport_scroll();
         self.clamp_scroll_animation();
         self.queue_scrollend_events();
@@ -456,6 +469,7 @@ impl BaseDocument {
                         &mut layout,
                         self.viewport.scale(),
                         task.node_id,
+                        None,
                     );
 
                     #[cfg(feature = "parallel-construct")]

@@ -7,6 +7,7 @@ use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Sel
 use peniko::Fill;
 use smallvec::SmallVec;
 use std::sync::Arc;
+use style::properties::ComputedValues;
 use style::values::computed::{
     BorderCornerRadius, BorderSideWidth, BorderStyle, CSSPixelLength, Color as StyloColor,
     NonNegativeLengthPercentage,
@@ -16,7 +17,7 @@ use crate::color::{Color, ToColorColor as _};
 use crate::text_decorations::{
     DecorationRunGeometry, DecorationStackEntry, LineDecoration, ResolvedDecoration,
     ResolvedTextShadow, WinAscentCache, draw_line_text_shadows, flush_line_decorations,
-    resolve_decoration_entry,
+    resolve_decoration_entry, text_fill_color,
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
@@ -42,14 +43,18 @@ struct InlineFragment {
 /// makes up a rectangle, which has the height of its font.
 ///
 /// The inline root's own background is painted separately (as a normal block box).
-pub(crate) fn draw_inline_backgrounds<'a>(
-    scene: &mut impl PaintScene,
+///
+/// `draw_background` draws those that have images or are clipped to text.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
+    scene: &mut S,
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
     doc: &BaseDocument,
     transform: Affine,
     scale: f64,
     inline_root_id: NodeId,
     text_layout: &blitz_dom::node::TextLayout,
+    draw_background: impl Fn(&mut S, &InlineBox),
 ) {
     let has_borders = !text_layout.is_bidi;
     let mut fragments: Vec<InlineFragment> = Vec::new();
@@ -172,9 +177,34 @@ pub(crate) fn draw_inline_backgrounds<'a>(
                 inline_root_id,
                 fragment,
                 content,
+                &draw_background,
             );
         }
     }
+}
+
+/// The part of an inline element in one line
+pub(crate) struct InlineBox {
+    pub(crate) node_id: NodeId,
+    /// The border box in device pixels
+    pub(crate) outer: Rect,
+    pub(crate) border: kurbo::Insets,
+    pub(crate) radii: crate::kurbo_css::NonUniformRoundedRectRadii,
+    pub(crate) opacity: f32,
+}
+
+/// Whether a background is more than a color
+fn has_special_background(style: &style::properties::ComputedValues) -> bool {
+    use style::computed_values::background_clip::single_value::T as BackgroundClip;
+    use style::values::generics::image::GenericImage;
+
+    let background = style.get_background();
+    let images = &background.background_image.0;
+    let clips = &background.background_clip.0;
+    images
+        .iter()
+        .any(|image| !matches!(image, GenericImage::None))
+        || clips.contains(&BackgroundClip::Text)
 }
 
 /// Blocks draw their own, also if the text is in an anonymous box inside of them.
@@ -183,6 +213,7 @@ fn has_inline_decoration(node: &blitz_dom::Node, has_borders: bool) -> bool {
         && node.primary_styles().is_some_and(|style| {
             let border = style.get_border();
             style.get_background().background_color != StyloColor::TRANSPARENT_BLACK
+                || has_special_background(&style)
                 || has_borders
                     && [
                         (border.border_top_style, &border.border_top_width),
@@ -196,14 +227,16 @@ fn has_inline_decoration(node: &blitz_dom::Node, has_borders: bool) -> bool {
 }
 
 /// `content` goes from the left to the right border, but only has the height of the text.
-fn draw_inline_fragment(
-    scene: &mut impl PaintScene,
+#[allow(clippy::too_many_arguments)]
+fn draw_inline_fragment<S: PaintScene>(
+    scene: &mut S,
     doc: &BaseDocument,
     transform: Affine,
     scale: f64,
     inline_root_id: NodeId,
     fragment: &InlineFragment,
     content: Rect,
+    draw_background: &impl Fn(&mut S, &InlineBox),
 ) {
     use style::computed_values::visibility::T as Visibility;
 
@@ -284,7 +317,23 @@ fn draw_inline_fragment(
     let shape = RoundedRect::from_rect(outer, radii);
 
     let background = resolve(&styles.get_background().background_color);
-    if background.components[3] > 0.0 {
+    if has_special_background(&styles) {
+        let border = kurbo::Insets::new(left, top, right, bottom);
+        let radii = crate::kurbo_css::NonUniformRoundedRectRadii {
+            top_left: kurbo::Vec2::new(radii.top_left, radii.top_left),
+            top_right: kurbo::Vec2::new(radii.top_right, radii.top_right),
+            bottom_right: kurbo::Vec2::new(radii.bottom_right, radii.bottom_right),
+            bottom_left: kurbo::Vec2::new(radii.bottom_left, radii.bottom_left),
+        };
+        let inline_box = InlineBox {
+            node_id: fragment.node_id,
+            outer,
+            border,
+            radii,
+            opacity,
+        };
+        draw_background(scene, &inline_box);
+    } else if background.components[3] > 0.0 {
         let aa = AntiAliasing::Enabled;
         scene.fill(Fill::NonZero, transform, background, None, &shape, aa);
     }
@@ -379,6 +428,8 @@ pub(crate) struct TextPaintOptions<'a> {
     pub brush_override: Option<Color>,
     pub hint: bool,
     pub ellipsis: Option<EllipsisOptions>,
+    /// The style of the first line, if it has another one
+    pub first_line: Option<&'a ComputedValues>,
 }
 
 /// Which lines of a text end with an ellipsis
@@ -408,6 +459,7 @@ pub(crate) fn stroke_text<'a>(
         ellipsis,
         shifts,
         text,
+        first_line,
     } = options;
     let DrawTextContext {
         stack,
@@ -514,7 +566,14 @@ pub(crate) fn stroke_text<'a>(
                 .last()
                 .map(|e| (e.fill_color, e.text_shadows.clone(), e.shift))
                 .unwrap_or((Color::BLACK, None, kurbo::Vec2::ZERO));
-            let fill_color = brush_override.unwrap_or(fill_color);
+            let first_line_color = first_line.filter(|_| line_index == 0).and_then(|style| {
+                // What has a color of its own doesn't inherit that of the line.
+                let inherits = stack
+                    .first()
+                    .is_some_and(|root| root.fill_color == fill_color);
+                inherits.then(|| text_fill_color(style))
+            });
+            let fill_color = brush_override.or(first_line_color).unwrap_or(fill_color);
             let shadows = shadows.filter(|_| brush_override.is_none());
             line_has_shadows |= shadows.is_some();
             run_records.push(RunRecord {

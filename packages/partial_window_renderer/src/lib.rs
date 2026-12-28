@@ -5,6 +5,7 @@
 //! window with softbuffer. As this doesn't depend on what caused a frame, it works for
 //! animations, hovered links and blinking carets alike.
 
+mod colors;
 mod damage;
 
 use anyrender::{
@@ -30,6 +31,7 @@ struct PartialPainter<R> {
     renderer: R,
     /// The RGBA pixels of the part of the window that is being drawn
     pixels: Vec<u8>,
+    color_filters: colors::ColorFilters,
     previous: Option<Frame>,
     /// What the last frames changed, from the newest to the oldest
     history: VecDeque<Damage>,
@@ -40,6 +42,7 @@ impl<R: ImageRenderer> PartialPainter<R> {
         Self {
             renderer: R::new(0, 0),
             pixels: Vec::new(),
+            color_filters: Default::default(),
             previous: None,
             history: VecDeque::new(),
         }
@@ -55,12 +58,13 @@ impl<R: ImageRenderer> PartialPainter<R> {
     /// if that is 0. Returns what differs from the previous frame.
     fn draw(
         &mut self,
-        scene: Scene,
+        mut scene: Scene,
         width: u32,
         height: u32,
         age: u8,
         buffer: &mut [u32],
     ) -> Damage {
+        self.color_filters.apply(&mut scene.commands);
         let frame = Frame::new(scene, width, height);
         let damage = match &self.previous {
             Some(previous) => frame.damage_since(previous),

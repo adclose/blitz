@@ -49,6 +49,8 @@ pub struct TextLayout {
     /// Whether some text goes from right to left. The sides of inline elements aren't placed
     /// correctly between such text, so that they are left out.
     pub is_bidi: bool,
+    /// The style of the first line, if it has another one
+    pub first_line: Option<style::servo_arc::Arc<style::properties::ComputedValues>>,
 }
 
 impl TextLayout {

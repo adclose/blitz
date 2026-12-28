@@ -151,6 +151,12 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
     /// space collapsed as the current span's style says.
     #[inline]
     pub fn push_text(&mut self, node: u64, source: &str) {
+        self.push_text_from(node, 0, source);
+    }
+
+    /// Like [`Self::push_text`] for a text node of which the first `skipped` bytes, that
+    /// `source` doesn't have, are displayed elsewhere.
+    pub fn push_text_from(&mut self, node: u64, skipped: usize, source: &str) {
         let style = self.current_style();
         let span = self.scratch.spans.last().unwrap();
         let white_space = span.white_space;
@@ -170,6 +176,7 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
             &mut self.runs,
             style,
             node,
+            skipped,
             source,
             text,
             changes,
@@ -184,6 +191,12 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
         let style = self.current_style();
         self.collapser
             .push_generated(&mut self.runs, style, node, text, white_space);
+    }
+
+    /// Ends the line where it's known to wrap.
+    pub fn push_soft_break(&mut self) {
+        let style = self.current_style();
+        self.collapser.push_soft_break(&mut self.runs, style);
     }
 
     /// Pushes a forced line break (e.g. `<br>`) for `node`.

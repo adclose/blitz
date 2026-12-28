@@ -154,6 +154,14 @@ impl ResolvedTextShadow {
 }
 
 /// Resolve the cached style values for a single node into a [`DecorationStackEntry`].
+/// The color of the glyphs
+pub(crate) fn text_fill_color(style: &style::properties::ComputedValues) -> Color {
+    let text = style.get_inherited_text();
+    text._webkit_text_fill_color
+        .resolve_to_absolute(&text.color)
+        .as_srgb_color()
+}
+
 pub(crate) fn resolve_decoration_entry(
     doc: &BaseDocument,
     node_id: NodeId,
@@ -174,10 +182,7 @@ pub(crate) fn resolve_decoration_entry(
     let itext = styles.get_inherited_text();
     let text = styles.get_text();
     let text_color = itext.color.as_color_color();
-    let fill_color = itext
-        ._webkit_text_fill_color
-        .resolve_to_absolute(&itext.color)
-        .as_srgb_color();
+    let fill_color = text_fill_color(&styles);
 
     // `text-shadow` inherits, so the run's innermost node carries the effective list.
     // Lengths are in CSS pixels; glyph runs are laid out in device pixels, so scale here.

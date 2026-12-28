@@ -282,7 +282,10 @@ impl Node {
         let Some(el) = self.element_data_mut() else {
             return;
         };
-        if matches!(el.special_data, SpecialElementData::Image(_)) {
+        if matches!(
+            el.special_data,
+            SpecialElementData::Image(_) | SpecialElementData::BrokenImage
+        ) {
             el.special_data = SpecialElementData::None;
             self.clear_layout_cache();
             self.insert_damage(ALL_DAMAGE);
@@ -457,6 +460,13 @@ impl Node {
     }
 
     #[inline]
+    /// The box for the `::first-letter` in this text node
+    pub(crate) fn first_letter_box(&self) -> Option<NodeId> {
+        let letter = self.text_data()?.first_letter.as_ref()?;
+        let owner = self.tree().get(letter.owner)?.element_data()?;
+        (owner.first_letter == Some((self.id, letter.node))).then_some(letter.node)
+    }
+
     pub fn before(&self) -> Option<NodeId> {
         self.element_data().and_then(|data| data.before)
     }
@@ -760,14 +770,55 @@ impl Node {
         })
     }
 
+    /// The overflow on each axis. That of `<body>` applies to the viewport instead, unless
+    /// `<html>` has one. See <https://drafts.csswg.org/css-overflow-3/#overflow-propagation>.
+    pub fn used_overflow(&self) -> crate::Point<Overflow> {
+        let visible = crate::Point {
+            x: Overflow::Visible,
+            y: Overflow::Visible,
+        };
+        if self.has_viewport_overflow() {
+            return visible;
+        }
+        self.primary_styles().map_or(visible, |style| crate::Point {
+            x: style.clone_overflow_x(),
+            y: style.clone_overflow_y(),
+        })
+    }
+
+    /// Whether this is the `<body>` whose overflow is that of the viewport
+    pub(crate) fn has_viewport_overflow(&self) -> bool {
+        let is_html = |node: &Node, name| {
+            node.element_data().is_some_and(|element| {
+                element.name.local == name && element.name.ns == markup5ever::ns!(html)
+            })
+        };
+        if !is_html(self, local_name!("body")) {
+            return false;
+        }
+        let root = self.parent.and_then(|parent| self.tree().get(parent));
+        let Some(root) = root.filter(|root| is_html(root, local_name!("html"))) else {
+            return false;
+        };
+        let is_contained = |node: &Node| {
+            let style = node.primary_styles();
+            style.is_some_and(|style| {
+                !style.clone_contain().is_empty()
+                    || style.get_box().container_type.is_size_container_type()
+            })
+        };
+        root.primary_styles().is_some_and(|style| {
+            style.clone_overflow_x() == Overflow::Visible
+                && style.clone_overflow_y() == Overflow::Visible
+        }) && !is_contained(root)
+            && !is_contained(self)
+    }
+
     /// Whether the user can scroll the node, if there is something to scroll
     pub fn is_user_scrollable(&self) -> bool {
-        use style::values::computed::Overflow;
-        self.primary_styles().is_some_and(|style| {
-            let style = style.get_box();
-            let is_scrollable = |overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
-            is_scrollable(style.overflow_x) || is_scrollable(style.overflow_y)
-        })
+        let overflow = self.used_overflow();
+        let is_scrollable = |overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+        is_scrollable(overflow.x) || is_scrollable(overflow.y)
     }
 
     pub fn set_restyle_hint(&mut self, hint: RestyleHint) {
@@ -1184,11 +1235,27 @@ impl NodeData {
 pub struct TextNodeData {
     /// The textual content of the text node
     pub content: String,
+    /// The box with its `::first-letter`
+    pub(crate) first_letter: Option<Box<FirstLetter>>,
+}
+
+/// The first letter of a text node, if it has a style of its own
+#[derive(Clone, Debug)]
+pub(crate) struct FirstLetter {
+    /// The box for it, which has a text node of its own
+    pub(crate) node: NodeId,
+    /// The element with the style
+    pub(crate) owner: NodeId,
+    /// Where the rest of the text starts
+    pub(crate) end: usize,
 }
 
 impl TextNodeData {
     pub fn new(content: String) -> Self {
-        Self { content }
+        Self {
+            content,
+            first_letter: None,
+        }
     }
 }
 
@@ -1462,6 +1529,9 @@ impl Node {
             && styles.get_box().display.inside() == DisplayInside::TableCell
         {
             flags |= stylo_taffy::StyleFlags::IS_TABLE_CELL;
+        }
+        if self.has_viewport_overflow() {
+            flags |= stylo_taffy::StyleFlags::HAS_VIEWPORT_OVERFLOW;
         }
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(&el.name.local) {
@@ -1929,14 +1999,15 @@ impl Node {
         }
 
         // Line boxes are clipped to the padding box on axes where overflow is not visible.
-        let clips_point = self.primary_styles().is_some_and(|style| {
+        let clips_point = {
             let x = x - self.scroll_offset().x as f32;
             let y = y - self.scroll_offset().y as f32;
-            (style.clone_overflow_x() != Overflow::Visible
+            let overflow = self.used_overflow();
+            (overflow.x != Overflow::Visible
                 && (x < layout.border.left || x > size.width - layout.border.right))
-                || (style.clone_overflow_y() != Overflow::Visible
+                || (overflow.y != Overflow::Visible
                     && (y < layout.border.top || y > size.height - layout.border.bottom))
-        });
+        };
 
         // Inline children
         if self.flags.is_inline_root() {
@@ -2428,10 +2499,8 @@ impl Node {
     /// Whether the node is a scroll container: its `overflow` is not `visible` or `clip` on
     /// at least one axis.
     pub fn is_scroll_container(&self) -> bool {
-        self.primary_styles().is_some_and(|styles| {
-            let box_style = styles.get_box();
-            box_style.overflow_x.is_scrollable() || box_style.overflow_y.is_scrollable()
-        })
+        let overflow = self.used_overflow();
+        overflow.x.is_scrollable() || overflow.y.is_scrollable()
     }
 
     /// Whether the node's `overscroll-behavior` stops scroll chaining on each axis.

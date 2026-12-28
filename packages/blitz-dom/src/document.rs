@@ -51,7 +51,7 @@ use std::collections::{BTreeMap, Bound, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Waker};
@@ -529,6 +529,11 @@ pub struct BaseDocument {
     pub(crate) image_playbacks: Vec<crate::animated_image::Playback>,
     pub(crate) image_cache: crate::image_cache::ImageCache,
     pub(crate) generated_text: crate::layout::counters::GeneratedText,
+    pub(crate) uses_containers: crate::stylo::containers::UsesContainers,
+    /// Whether some stylesheet could have `::first-letter`
+    pub(crate) uses_first_letter: AtomicBool,
+    /// Whether some stylesheet could have `::first-line`
+    pub(crate) uses_first_line: AtomicBool,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
@@ -746,6 +751,9 @@ impl BaseDocument {
             image_playbacks: Vec::new(),
             image_cache: Default::default(),
             generated_text: Default::default(),
+            uses_containers: Default::default(),
+            uses_first_letter: Default::default(),
+            uses_first_line: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -1868,6 +1876,7 @@ impl BaseDocument {
             stack.extend(node.children.iter().rev().copied());
             stack.extend(node.after());
             stack.extend(node.before());
+            stack.extend(node.first_letter_box());
             dropped.get_or_insert(node);
         }
         dropped
@@ -2087,6 +2096,13 @@ impl BaseDocument {
         let css = &*crate::stylo::with_standard_names(css);
         if origin != Origin::UserAgent {
             self.generated_text.check_stylesheet(css);
+            self.uses_containers.check_stylesheet(css);
+            if css.contains("first-line") {
+                self.uses_first_line.store(true, Ordering::Relaxed);
+            }
+            if css.contains("first-letter") {
+                self.uses_first_letter.store(true, Ordering::Relaxed);
+            }
         }
         let data = Stylesheet::from_str(
             css,
@@ -2442,6 +2458,11 @@ impl BaseDocument {
                 let is_html_img = element.is_html_img();
                 node.clear_image_data();
                 if is_html_img {
+                    if let Some(element) = node.element_data_mut() {
+                        element.special_data = SpecialElementData::BrokenImage;
+                    }
+                    node.clear_layout_cache();
+                    node.insert_damage(ALL_DAMAGE);
                     self.queue_ua_event(node_id, DomEventData::Error, timestamp);
                 }
             }

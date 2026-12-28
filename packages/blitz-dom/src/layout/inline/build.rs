@@ -40,6 +40,111 @@ fn tab_size(style: &style::properties::ComputedValues) -> usize {
     size.round().clamp(0.0, 100.0) as usize
 }
 
+/// Where the first line ends, for the style that only applies to that
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum FirstLineEnd {
+    /// Everything is on it.
+    Content,
+    /// It ends after so many bytes of a text node, and maybe with a line break there.
+    Text(u64, usize, bool),
+    /// It ends with a `<br>` or an inline box.
+    Element(u64),
+}
+
+/// The style for the text on the first line
+struct FirstLine {
+    /// `None` after it
+    end: Option<FirstLineEnd>,
+    /// That of the element that the other text inherits from
+    root: parley::TextStyle<'static, 'static, TextBrush>,
+    root_transform: CaseTransform,
+    style: parley::TextStyle<'static, 'static, TextBrush>,
+    transform: CaseTransform,
+}
+
+impl FirstLine {
+    /// The properties for text with `style`. What it doesn't share with the root is its own.
+    fn properties(
+        &self,
+        style: parley::TextStyle<'static, 'static, TextBrush>,
+    ) -> Vec<parley::StyleProperty<'static, TextBrush>> {
+        use parley::StyleProperty::*;
+
+        let mut properties = Vec::new();
+        macro_rules! inherit {
+            ($($field:ident => $property:ident),* $(,)?) => {$(
+                if style.$field == self.root.$field && style.$field != self.style.$field {
+                    properties.push($property(self.style.$field.clone()));
+                }
+            )*};
+        }
+        inherit!(
+            font_family => FontFamily,
+            font_size => FontSize,
+            font_width => FontWidth,
+            font_style => FontStyle,
+            font_weight => FontWeight,
+            font_variations => FontVariations,
+            font_features => FontFeatures,
+            line_height => LineHeight,
+            word_spacing => WordSpacing,
+            letter_spacing => LetterSpacing,
+        );
+        properties
+    }
+
+    fn push_text(&mut self, builder: &mut Builder, node: &crate::Node, text: &str, skipped: usize) {
+        let id = node.id.as_u64();
+        let Some(end) = self.end else {
+            return builder.push_text_from(id, skipped, text);
+        };
+        let mut is_forced = false;
+        let len = match end {
+            FirstLineEnd::Text(last, end, has_break) if last == id => {
+                self.end = None;
+                is_forced = has_break;
+                end.saturating_sub(skipped).min(text.len())
+            }
+            _ => text.len(),
+        };
+        let (first, rest) = text.split_at_checked(len).unwrap_or((text, ""));
+        let parent = node.flat_parent_node();
+        let style = parent.and_then(|parent| parent.primary_styles());
+        let (style, transform) = match &style {
+            Some(style) => (
+                stylo_to_parley::style(node.id, style),
+                stylo_to_parley::case_transform(style),
+            ),
+            None => (self.root.clone(), self.root_transform.clone()),
+        };
+        let own_transform = transform != self.root_transform;
+        let transform = if own_transform {
+            transform
+        } else {
+            self.transform.clone()
+        };
+        builder.push_modified_span(self.properties(style), transform);
+        builder.push_text_from(id, skipped, first);
+        builder.pop_span();
+        if self.end.is_none() {
+            if !is_forced {
+                builder.push_soft_break();
+            }
+            builder.push_text_from(id, skipped + first.len(), rest);
+        }
+    }
+
+    /// Notes that an element has been pushed.
+    fn end_at(&mut self, id: NodeId) -> bool {
+        let is_end = self.end == Some(FirstLineEnd::Element(id.as_u64()));
+        if is_end {
+            self.end = None;
+        }
+        is_end
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_inline_layout_into(
     nodes: &crate::NodeTree,
     layout_ctx: &mut LayoutContext<TextBrush>,
@@ -48,6 +153,7 @@ pub(crate) fn build_inline_layout_into(
     text_layout: &mut TextLayout,
     scale: f32,
     inline_context_root_node_id: NodeId,
+    first_line_end: Option<FirstLineEnd>,
 ) {
     // Get the inline context's root node's text styles
     let root_node = &nodes[inline_context_root_node_id];
@@ -65,6 +171,19 @@ pub(crate) fn build_inline_layout_into(
             ..Default::default()
         });
 
+    // The text of an image that couldn't be loaded leaves space for an icon of 16 pixels.
+    let alternative = root_node
+        .element_data()
+        .and_then(|element| element.broken_image_text())
+        .map(|text| {
+            let font_size = root_node_style
+                .as_ref()
+                .map_or(16.0, |s| s.slow_clone_font_size().used_size().px());
+            // Spaces are about a quarter as wide as the font size.
+            let spaces = (16.0 / (font_size * 0.25).max(1.0)).ceil() as usize;
+            format!("{}{text}", "\u{a0}".repeat(spaces))
+        });
+
     // A drop-down shows the label of its selected option instead of its content
     let select_label = root_node
         .element_data()
@@ -72,7 +191,8 @@ pub(crate) fn build_inline_layout_into(
             crate::node::SpecialElementData::Select(data) => Some(data.label.as_str()),
             crate::node::SpecialElementData::Option(label) => Some(label.as_str()),
             _ => None,
-        });
+        })
+        .or(alternative.as_deref());
     let select_labels = root_node
         .element_data()
         .and_then(|el| match &el.special_data {
@@ -156,7 +276,17 @@ pub(crate) fn build_inline_layout_into(
     let boxes = &mut text_layout.boxes;
     boxes.clear();
 
-    build_inline_children(&mut builder, boxes, nodes, root_node);
+    let mut first_line = match (&text_layout.first_line, first_line_end, &root_node_style) {
+        (Some(style), Some(end), Some(root)) => Some(FirstLine {
+            end: Some(end),
+            root: stylo_to_parley::style(inline_context_root_node_id, root),
+            root_transform: stylo_to_parley::case_transform(root),
+            style: stylo_to_parley::style(inline_context_root_node_id, style),
+            transform: stylo_to_parley::case_transform(style),
+        }),
+        _ => None,
+    };
+    build_inline_children(&mut builder, boxes, nodes, root_node, &mut first_line);
     text_layout.shifts.clear();
     boxes.retain(|inline_box| {
         let is_relative = inline_box.kind == InlineLayoutBoxKind::Relative;
@@ -213,15 +343,16 @@ pub(crate) fn build_inline_layout_into(
         boxes: &mut Vec<InlineLayoutBox>,
         nodes: &crate::NodeTree,
         node: &crate::Node,
+        first_line: &mut Option<FirstLine>,
     ) {
         if let Some(before_id) = node.before() {
-            build_inline_layout_recursive(builder, boxes, nodes, before_id);
+            build_inline_layout_recursive(builder, boxes, nodes, before_id, first_line);
         }
         for &child_id in node.flat_children() {
-            build_inline_layout_recursive(builder, boxes, nodes, child_id);
+            build_inline_layout_recursive(builder, boxes, nodes, child_id, first_line);
         }
         if let Some(after_id) = node.after() {
-            build_inline_layout_recursive(builder, boxes, nodes, after_id);
+            build_inline_layout_recursive(builder, boxes, nodes, after_id, first_line);
         }
     }
 
@@ -230,6 +361,7 @@ pub(crate) fn build_inline_layout_into(
         boxes: &mut Vec<InlineLayoutBox>,
         nodes: &crate::NodeTree,
         node_id: NodeId,
+        first_line: &mut Option<FirstLine>,
     ) {
         let node = &nodes[node_id];
         if node.is_layer_root() {
@@ -274,7 +406,7 @@ pub(crate) fn build_inline_layout_into(
                         });
                         builder
                             .push_modified_span(properties.into_iter().flatten(), text_transform);
-                        build_inline_children(builder, boxes, nodes, node);
+                        build_inline_children(builder, boxes, nodes, node, first_line);
                         builder.pop_span();
                     }
                     (DisplayOutside::Inline, DisplayInside::Flow)
@@ -292,6 +424,9 @@ pub(crate) fn build_inline_layout_into(
                         if *tag_name == local_name!("br") {
                             // TODO: update span id for br spans
                             builder.push_line_break(node_id.as_u64());
+                            if let Some(first_line) = first_line {
+                                first_line.end_at(node_id);
+                            }
                         } else if node.before().is_some()
                             || !node.flat_children().is_empty()
                             || node.after().is_some()
@@ -304,7 +439,7 @@ pub(crate) fn build_inline_layout_into(
                                 });
                             builder.push_span(style, text_transform);
                             push_edge(builder, boxes, node, InlineEdge::Start);
-                            build_inline_children(builder, boxes, nodes, node);
+                            build_inline_children(builder, boxes, nodes, node, first_line);
                             push_edge(builder, boxes, node, InlineEdge::End);
                             builder.pop_span();
                         } else if let Some(style) = style.filter(|style| has_edges(style)) {
@@ -353,10 +488,31 @@ pub(crate) fn build_inline_layout_into(
                             text_index,
                             kind,
                         });
+                        if kind == InlineLayoutBoxKind::Inline
+                            && first_line
+                                .as_mut()
+                                .is_some_and(|first_line| first_line.end_at(node_id))
+                        {
+                            builder.push_soft_break();
+                        }
                     }
                 };
             }
-            NodeData::Text(data) => builder.push_text(node_id.as_u64(), &data.content),
+            NodeData::Text(data) => {
+                let letter = node.first_letter_box();
+                let end = match (&data.first_letter, letter) {
+                    (Some(letter), Some(_)) => letter.end,
+                    _ => 0,
+                };
+                if let Some(letter) = letter {
+                    build_inline_layout_recursive(builder, boxes, nodes, letter, first_line);
+                }
+                let rest = data.content.get(end..).unwrap_or_default();
+                match first_line {
+                    Some(first_line) => first_line.push_text(builder, node, rest, end),
+                    None => builder.push_text_from(node_id.as_u64(), end, rest),
+                }
+            }
             NodeData::Comment { .. } => {
                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             }

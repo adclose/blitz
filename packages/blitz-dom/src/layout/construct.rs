@@ -38,7 +38,7 @@ use super::{
     table::build_table_context,
 };
 
-const DUMMY_NAME: QualName = qual_name!("div", html);
+pub(super) const DUMMY_NAME: QualName = qual_name!("div", html);
 
 #[derive(Clone)]
 pub(crate) struct ConstructionTask {
@@ -512,7 +512,10 @@ fn collect_layout_children_with_wrap(
             .element_data()
             .map(|el| &el.special_data),
         Some(SpecialElementData::Select(_) | SpecialElementData::Option(_))
-    ) {
+    ) || doc.nodes[container_node_id]
+        .element_data()
+        .is_some_and(|element| element.broken_image_text().is_some())
+    {
         doc.deferred_construction_nodes.push(ConstructionTask {
             node_id: container_node_id,
             data: ConstructionTaskData::InlineLayout(Box::new(TextLayout::new())),
@@ -1207,6 +1210,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
     layout_children: &mut ThinVec<NodeId>,
 ) {
     flush_inline_pseudos_recursive(doc, inline_context_root_node_id);
+    doc.update_first_letter(inline_context_root_node_id);
 
     let mut former_containers = Vec::new();
     iter_children_and_pseudos!(doc.nodes[inline_context_root_node_id], |child_id| {
@@ -1327,6 +1331,15 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             }
             NodeData::Comment { .. } | NodeData::Text(_) => {
                 node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
+                if let Some(letter) = node.first_letter_box() {
+                    find_inline_layout_embedded_boxes_recursive(
+                        nodes,
+                        parent_id,
+                        letter,
+                        layout_children,
+                        former_containers,
+                    );
+                }
             }
             NodeData::Document(_) | NodeData::ShadowRoot(_) => unreachable!(),
         }

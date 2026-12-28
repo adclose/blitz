@@ -36,6 +36,8 @@ bitflags! {
         const IS_BUTTON_INPUT = 1 << 4;
         /// Whether the node is a cell of a table, rather than a lone box with that display type
         const IS_TABLE_CELL = 1 << 5;
+        /// Whether the `overflow` of the node applies to the viewport instead
+        const HAS_VIEWPORT_OVERFLOW = 1 << 6;
     }
 }
 
@@ -198,8 +200,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn is_block(&self) -> bool {
-        // Button inputs always establish an independent formatting context.
+        // Button inputs and size containers always establish an independent formatting context.
+        let container_type = self.style.get_box().container_type;
         !self.flags.contains(StyleFlags::IS_BUTTON_INPUT)
+            && !container_type.is_size_container_type()
             && convert::is_block(self.effective_display())
     }
 
@@ -225,6 +229,12 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn overflow(&self) -> taffy::Point<taffy::Overflow> {
+        if self.flags.contains(StyleFlags::HAS_VIEWPORT_OVERFLOW) {
+            return taffy::Point {
+                x: taffy::Overflow::Visible,
+                y: taffy::Overflow::Visible,
+            };
+        }
         let box_styles = self.style.get_box();
         let overflow = taffy::Point {
             x: convert::overflow(box_styles.overflow_x),

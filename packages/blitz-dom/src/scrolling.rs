@@ -21,15 +21,8 @@ fn node_scroll_range(node: &Node, include_hidden: bool) -> (Point<f64>, Point<f6
         Overflow::Hidden => include_hidden,
         _ => false,
     };
-    let (can_x_scroll, can_y_scroll) = node
-        .primary_styles()
-        .map(|styles| {
-            (
-                scrollable(styles.clone_overflow_x()),
-                scrollable(styles.clone_overflow_y()),
-            )
-        })
-        .unwrap_or((false, false));
+    let overflow = node.used_overflow();
+    let (can_x_scroll, can_y_scroll) = (scrollable(overflow.x), scrollable(overflow.y));
     let (min, max) = node.scroll_range();
     (
         Point {
@@ -213,7 +206,7 @@ impl BaseDocument {
     }
 
     pub(crate) fn clamp_viewport_scroll(&mut self) {
-        let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, false);
+        let (current, min, max) = self.scroll_state(ScrollTarget::Viewport, true);
         let clamped = Point {
             x: current.x.clamp(min.x, max.x),
             y: current.y.clamp(min.y, max.y),
@@ -652,6 +645,26 @@ impl BaseDocument {
     /// Duration of an animated scroll.
     const SMOOTH_SCROLL_DURATION: Duration = Duration::from_millis(300);
 
+    /// The overflow of the viewport, which is that of `<html>` or else `<body>`
+    fn viewport_overflow(&self) -> Point<Overflow> {
+        let root = self.try_root_element();
+        let mut children = root
+            .iter()
+            .flat_map(|root| root.children.iter().map(|&id| &self.nodes[id]));
+        let source = children.find(|node| node.has_viewport_overflow()).or(root);
+        let style = source.and_then(|node| node.primary_styles());
+        style.map_or(
+            Point {
+                x: Overflow::Visible,
+                y: Overflow::Visible,
+            },
+            |style| Point {
+                x: style.clone_overflow_x(),
+                y: style.clone_overflow_y(),
+            },
+        )
+    }
+
     /// Returns the current, minimum and maximum scroll offsets for the given
     /// scroll target. `include_hidden` controls whether
     /// `overflow: hidden` axes count as scrollable (they do for programmatic scrolls,
@@ -680,11 +693,24 @@ impl BaseDocument {
                 let scale = self.viewport.scale() as f64;
                 let window_width = self.viewport.window_size.0 as f64 / scale;
                 let window_height = self.viewport.window_size.1 as f64 / scale;
-                let max = Point {
+                let mut max = Point {
                     x: (content_width - window_width).max(0.0),
                     y: (content_height - window_height).max(0.0),
                 };
-                (self.viewport_scroll(), Point::ZERO, max)
+                let mut min = Point::ZERO;
+                if !include_hidden {
+                    // The user can't scroll there, also if a script has done so.
+                    let scroll = self.viewport_scroll();
+                    let overflow = self.viewport_overflow();
+                    let is_locked = |axis| matches!(axis, Overflow::Hidden | Overflow::Clip);
+                    if is_locked(overflow.x) {
+                        (min.x, max.x) = (scroll.x, scroll.x);
+                    }
+                    if is_locked(overflow.y) {
+                        (min.y, max.y) = (scroll.y, scroll.y);
+                    }
+                }
+                (self.viewport_scroll(), min, max)
             }
             ScrollTarget::Node(node_id) => {
                 let Some(node) = self.nodes.get(node_id) else {
@@ -879,7 +905,7 @@ impl BaseDocument {
             rect_y += loc.y;
 
             if Some(parent_id) != root_id {
-                let (cur, min, max) = self.scroll_state(ScrollTarget::Node(parent_id), false);
+                let (cur, min, max) = self.scroll_state(ScrollTarget::Node(parent_id), true);
                 if max.x > min.x || max.y > min.y {
                     let parent = &self.nodes[parent_id];
                     let border = parent.final_layout().border;
@@ -927,7 +953,7 @@ impl BaseDocument {
         }
 
         if self.viewport.window_size.0 > 0 && self.viewport.window_size.1 > 0 {
-            let (cur, min, max) = self.scroll_state(ScrollTarget::Viewport, false);
+            let (cur, min, max) = self.scroll_state(ScrollTarget::Viewport, true);
             if max.x > min.x || max.y > min.y {
                 let scale = self.viewport.scale() as f64;
                 let vp_w = self.viewport.window_size.0 as f64 / scale;

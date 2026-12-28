@@ -802,10 +802,19 @@ impl<'a> TElement for BlitzNode<'a> {
 
     fn query_container_size(
         &self,
-        _display: &style::values::specified::Display,
+        display: &style::values::specified::Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>> {
-        // FIXME: Implement container queries. For now this effectively disables them without panicking.
-        Default::default()
+        if display.is_contents() {
+            return Default::default();
+        }
+        // It is that of the last layout. After each one, `update_containers` finds out if there
+        // are others by now.
+        let size = self
+            .element_data()
+            .and_then(|element| element.container_size);
+        size.map_or_else(Default::default, |size| {
+            euclid::default::Size2D::new(Some(size.width), Some(size.height))
+        })
     }
 
     fn each_custom_state<F>(&self, _callback: F)

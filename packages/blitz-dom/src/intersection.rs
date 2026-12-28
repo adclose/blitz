@@ -278,10 +278,8 @@ impl BaseDocument {
         if node.is_non_atomic_inline() {
             return false;
         }
-        node.primary_styles().is_some_and(|style| {
-            let style = style.get_box();
-            style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
-        })
+        let overflow = node.used_overflow();
+        overflow.x != Overflow::Visible || overflow.y != Overflow::Visible
     }
 
     fn border_rect(&self, node: &Node) -> Rect {

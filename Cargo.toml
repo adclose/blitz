@@ -30,7 +30,7 @@ members = [
     "examples/wgpu_texture",
     "examples/wasm_hello",
 ]
-exclude = ["sites"]
+exclude = ["sites", "vendor"]
 resolver = "2"
 
 [workspace.package]
@@ -319,6 +319,10 @@ vello_cpu = "0.5"
 vello_gpu = "0.5"
 wgpu = { workspace = true }
 wgpu_context = { workspace = true }
+
+# Stylo with `@container` and its units also outside of Firefox. See `vendor/README.md`.
+[patch.crates-io]
+stylo = { path = "vendor/stylo" }
 
 # [patch.crates-io]
 # anyrender = { path = "../anyrender/crates/anyrender" }

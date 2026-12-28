@@ -10,7 +10,7 @@ use markup5ever::local_name;
 use style::global_style_data::STYLE_THREAD_POOL;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::ComputedValues;
-use style::selector_parser::RestyleDamage;
+use style::selector_parser::{PseudoElement, RestyleDamage};
 use style::{
     Atom,
     context::{
@@ -291,6 +291,14 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
                 &self.nodes_needing_style_image_flush,
                 &self.newly_hidden_nodes,
             );
+            let first_line = el.0.element_data().and_then(|element| {
+                let text = element.inline_layout_data.as_ref()?;
+                text.first_line.as_ref()
+            });
+            let new_first_line = data.styles.pseudos.get(&PseudoElement::FirstLine);
+            if first_line.map(|style| style.raw_ptr()) != new_first_line.map(|it| it.raw_ptr()) {
+                data.damage.insert(crate::layout::damage::ALL_DAMAGE);
+            }
             if let Some(style) = data.styles.get_primary() {
                 el.record_out_of_flow(style);
             }
@@ -336,6 +344,32 @@ impl<'dom> DomTraversal<BlitzNode<'dom>> for RecalcStyle<'_> {
     }
 }
 
+/// Like [`sync_pseudo_element_styles`] for the `::first-letter`. Its box is made anew if the style
+/// is another one.
+#[allow(unsafe_code)]
+fn sync_first_letter_style(el: &Node, data: &style::data::ElementData) {
+    let letter = el.element_data().and_then(|element| element.first_letter);
+    let Some(letter) = letter.and_then(|(_, letter)| el.tree().get(letter)) else {
+        return;
+    };
+    let Some(stylo_data) = letter.try_stylo_element_data() else {
+        return;
+    };
+    // SAFETY: as in `sync_pseudo_element_styles`
+    let Some(mut letter_data) = (unsafe { stylo_data.unsafe_stylo_only_mut() }) else {
+        return;
+    };
+    let new = data.styles.pseudos.get(&PseudoElement::FirstLetter);
+    let is_same = match (&letter_data.styles.primary, new) {
+        (Some(old), Some(new)) => std::ptr::eq(&**old, &**new),
+        _ => false,
+    };
+    if !is_same {
+        letter_data.damage.insert(crate::layout::damage::ALL_DAMAGE);
+        letter.mark_damaged();
+    }
+}
+
 /// Flush updated pseudo-element (`::before`/`::after`) styles from the owning
 /// element's freshly-computed stylo data to the pseudo-element's anonymous node.
 ///
@@ -364,6 +398,7 @@ fn sync_pseudo_element_styles(
     nodes_needing_style_image_flush: &Mutex<Vec<NodeId>>,
     newly_hidden_nodes: &Mutex<Vec<NodeId>>,
 ) {
+    sync_first_letter_style(el, data);
     let before_node_id = el.before();
     let after_node_id = el.after();
     if before_node_id.is_none() && after_node_id.is_none() {

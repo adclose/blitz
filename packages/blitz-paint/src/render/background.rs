@@ -212,8 +212,20 @@ impl ElementCx<'_, '_> {
             None,
             None,
         );
-        self.context
-            .draw_text_mask(scene, self.node.id, self.transform, true);
+        match &self.text_around {
+            Some((root, transform)) => {
+                let element = root.element_data();
+                let layout = element.and_then(|element| element.inline_layout_data.as_deref());
+                if let Some(layout) = layout {
+                    let width = f64::INFINITY;
+                    self.context
+                        .draw_mask_of_lines(scene, root, layout, *transform, width);
+                }
+            }
+            None => self
+                .context
+                .draw_text_mask(scene, self.node.id, self.transform, true),
+        }
         scene.pop_layer();
         scene.pop_layer();
     }

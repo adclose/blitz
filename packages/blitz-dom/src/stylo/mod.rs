@@ -2,6 +2,7 @@
 //!
 
 mod animations;
+pub(crate) mod containers;
 mod device;
 mod dom;
 mod prefs;

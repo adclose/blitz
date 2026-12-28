@@ -347,20 +347,50 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         };
         let element = node.element_data();
         let clips_both_axes = element.and_then(|e| e.raster_image_data()).is_some()
+            || element.and_then(|e| e.broken_image_text()).is_some()
             || element.and_then(|e| e.sub_doc_data()).is_some()
             || element.and_then(|e| e.text_input_data()).is_some()
             || contain_paint;
         if clips_both_axes {
             return BlitzPoint { x: true, y: true };
         }
+        let overflow = node.used_overflow();
         // Any axis whose overflow is not `visible` clips, which covers scroll containers
         // (hidden, scroll, auto) as well as `clip`. Scroll containers always clip both axes,
         // because those values force a `visible` partner axis to compute to `auto`. So only
         // `overflow: clip` can leave one axis clipped and the other visible.
         BlitzPoint {
-            x: !matches!(box_style.overflow_x, Overflow::Visible),
-            y: !matches!(box_style.overflow_y, Overflow::Visible),
+            x: overflow.x != Overflow::Visible,
+            y: overflow.y != Overflow::Visible,
         }
+    }
+
+    /// Draws the text of an inline root in black.
+    fn draw_mask_of_lines(
+        &self,
+        scene: &mut impl PaintScene,
+        node: &Node,
+        layout: &blitz_dom::node::TextLayout,
+        transform: Affine,
+        width: f64,
+    ) {
+        crate::text::stroke_text(
+            scene,
+            layout.layout.lines(),
+            self.dom,
+            transform,
+            TextPaintOptions {
+                scale: self.scale,
+                brush_override: Some(Color::BLACK),
+                hint: self.visual_zoom == 1.0,
+                ellipsis: ellipsis_options(node, width, layout),
+                shifts: &layout.shifts,
+                text: &layout.text,
+                first_line: None,
+            },
+            node.id,
+            &mut self.draw_text_context.borrow_mut(),
+        );
     }
 
     fn draw_text_mask(
@@ -412,22 +442,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     + layout_box.border.left
                     + layout_box.border.right;
                 let width = f64::from(layout_box.size.width - edges) * self.scale;
-                crate::text::stroke_text(
-                    scene,
-                    layout.layout.lines(),
-                    self.dom,
-                    text_transform,
-                    TextPaintOptions {
-                        scale: self.scale,
-                        brush_override: Some(Color::BLACK),
-                        hint: self.visual_zoom == 1.0,
-                        ellipsis: ellipsis_options(node, width, layout),
-                        shifts: &layout.shifts,
-                        text: &layout.text,
-                    },
-                    node.id,
-                    &mut self.draw_text_context.borrow_mut(),
-                );
+                self.draw_mask_of_lines(scene, node, layout, text_transform, width);
             }
         }
         if let Some(children) = &*node.layout_children.borrow() {
@@ -922,6 +937,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             text_input: element.text_input_data(),
             list_item: element.list_item_data.as_deref(),
             devtools: self.dom.devtools(),
+            text_around: None,
             custom_widget_scene,
         }
     }
@@ -1036,6 +1052,8 @@ struct ElementCx<'dom, 'a> {
     text_input: Option<&'dom TextInputData>,
     list_item: Option<&'dom ListItemLayout>,
     devtools: &'dom DevtoolSettings,
+    /// For an inline element, the block with its text, and where the text is
+    text_around: Option<(&'dom Node, Affine)>,
     #[cfg_attr(not(feature = "custom-widget"), expect(unused))]
     custom_widget_scene: Option<&'a Scene>,
 }
@@ -1202,6 +1220,7 @@ impl ElementCx<'_, '_> {
                 self.scale,
                 self.node.id,
                 text_layout,
+                |scene, inline_box| self.draw_inline_box_background(scene, inline_box, transform),
             );
 
             // Render text selection highlight (if any) using cached selection ranges
@@ -1244,11 +1263,49 @@ impl ElementCx<'_, '_> {
                     ellipsis,
                     shifts: &text_layout.shifts,
                     text: &text_layout.text,
+                    first_line: text_layout.first_line.as_deref(),
                 },
                 self.node.id,
                 &mut draw_text_context,
             );
         }
+    }
+
+    /// Draws the background of an inline element in one line, like that of any other box.
+    /// `transform` is that of the text around it.
+    fn draw_inline_box_background(
+        &self,
+        scene: &mut impl PaintScene,
+        inline_box: &crate::text::InlineBox,
+        transform: Affine,
+    ) {
+        let Some(node) = self.context.dom.get_node(inline_box.node_id) else {
+            return;
+        };
+        let outer = inline_box.outer;
+        let own_transform = transform * Affine::translate(outer.origin().to_vec2());
+        let mut cx = self
+            .context
+            .element_cx(node, Layout::new(), own_transform, None);
+        let border_box = Rect::from_origin_size((0.0, 0.0), outer.size());
+        cx.frame = CssBox::new(
+            border_box,
+            inline_box.border,
+            Insets::ZERO,
+            inline_box.radii,
+        );
+        cx.text_around = Some((self.node, transform));
+        self.context.layer_manager.maybe_with_layer(
+            scene,
+            inline_box.opacity < 1.0,
+            BlendMode::default(),
+            inline_box.opacity,
+            own_transform,
+            &border_box,
+            None,
+            None,
+            |scene| cx.draw_background(scene),
+        );
     }
 
     fn draw_text_input_text(&self, scene: &mut impl PaintScene, pos: Point) {
@@ -1339,6 +1396,7 @@ impl ElementCx<'_, '_> {
                     ellipsis: None,
                     shifts: &[],
                     text: "",
+                    first_line: None,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1402,6 +1460,7 @@ impl ElementCx<'_, '_> {
                     ellipsis: None,
                     shifts: &[],
                     text: "",
+                    first_line: None,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1622,7 +1681,60 @@ impl ElementCx<'_, '_> {
         );
     }
 
+    /// A small picture with hills, for an image that couldn't be loaded
+    fn draw_broken_image_icon(&self, scene: &mut impl PaintScene) {
+        const FRAME: Color = Color::from_rgb8(160, 160, 160);
+        const SKY: Color = Color::from_rgb8(200, 224, 250);
+        const HILL: Color = Color::from_rgb8(74, 160, 84);
+        let area = self.frame.content_box();
+        let mut origin = area.origin();
+        let has_text = self
+            .element
+            .broken_image_text()
+            .is_some_and(|text| !text.is_empty());
+        // An icon alone shows how large the image would be.
+        if !has_text && area.width().min(area.height()) >= 20.0 * self.scale {
+            let frame = area.inset(-0.5 * self.scale);
+            let stroke = kurbo::Stroke::new(self.scale);
+            scene.stroke(
+                &stroke,
+                self.transform,
+                FRAME,
+                None,
+                &frame,
+                AntiAliasing::Enabled,
+            );
+            origin += kurbo::Vec2::new(2.0, 2.0) * self.scale;
+        }
+        let transform =
+            self.transform * Affine::translate(origin.to_vec2()) * Affine::scale(self.scale);
+        let mut fill = |color: Color, shape: &kurbo::BezPath| {
+            let aliasing = AntiAliasing::Enabled;
+            scene.fill(Fill::NonZero, transform, color, None, shape, aliasing);
+        };
+        fill(FRAME, &Rect::new(1.0, 1.0, 15.0, 15.0).to_path(0.1));
+        fill(Color::WHITE, &Rect::new(2.0, 2.0, 14.0, 14.0).to_path(0.1));
+        fill(SKY, &Rect::new(3.0, 3.0, 13.0, 13.0).to_path(0.1));
+        let mut hills = kurbo::BezPath::new();
+        hills.move_to((3.0, 13.0));
+        for point in [
+            (3.0, 11.0),
+            (6.0, 7.5),
+            (8.5, 10.5),
+            (10.5, 8.5),
+            (13.0, 11.0),
+        ] {
+            hills.line_to(point);
+        }
+        hills.line_to((13.0, 13.0));
+        hills.close_path();
+        fill(HILL, &hills);
+    }
+
     fn draw_image(&self, scene: &mut impl PaintScene) {
+        if self.element.broken_image_text().is_some() {
+            self.draw_broken_image_icon(scene);
+        }
         if let Some(image) = self.element.raster_image_data() {
             let content_box = self.frame.content_box();
             if content_box.width() <= 0.0 || content_box.height() <= 0.0 {

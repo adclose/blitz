@@ -105,7 +105,11 @@ impl TextOffsetMap {
         if source > last.source() {
             return None;
         }
-        let index = units.partition_point(|unit| unit.source() <= source) - 1;
+        let index = units.partition_point(|unit| unit.source() <= source);
+        // The first letter of a text node can be in a box of its own.
+        let Some(index) = index.checked_sub(1) else {
+            return Some(units[0].layout());
+        };
         let Some(unit) = rest.get(index) else {
             return Some(last.layout());
         };
@@ -218,15 +222,28 @@ impl std::fmt::Debug for TextOffsetMap {
 #[derive(Default)]
 pub(super) struct TextOffsetMapBuilder {
     map: TextOffsetMap,
+    /// How much of the current node's source is left out before its text
+    skipped: usize,
 }
 
 impl TextOffsetMapBuilder {
     pub(super) fn begin_node(&mut self, node: u64) {
+        self.skipped = 0;
+        // More of the same node
+        if self.map.nodes.last().is_some_and(|&(last, _)| last == node) {
+            return;
+        }
         self.map.nodes.push((node, self.map.units.len() as u32));
+    }
+
+    /// The first `len` bytes of the current node's source are elsewhere.
+    pub(super) fn skip(&mut self, len: usize) {
+        self.skipped = len;
     }
 
     /// Starts a unit of `kind` at `source` in the current node and `layout`, returning its index.
     pub(super) fn push(&mut self, kind: UnitKind, source: usize, layout: usize) -> usize {
+        let source = source + self.skipped;
         let units = &mut self.map.units;
         let node_start = self
             .map
@@ -248,9 +265,11 @@ impl TextOffsetMapBuilder {
 
     /// Ends the current node, whose source is `source_len` long, at `layout`.
     pub(super) fn end_node(&mut self, source_len: usize, layout: usize) {
-        self.map
-            .units
-            .push(Unit::new(UnitKind::Identity, source_len, layout));
+        self.map.units.push(Unit::new(
+            UnitKind::Identity,
+            source_len + self.skipped,
+            layout,
+        ));
     }
 
     /// Moves the units from `first` onwards `delta` bytes later in the layout text.

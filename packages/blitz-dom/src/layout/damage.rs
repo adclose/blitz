@@ -87,6 +87,9 @@ impl BaseDocument {
         for child in children.ids.iter() {
             damage_from_children |= self.propagate_damage_flags(*child);
         }
+        if let Some(letter_id) = self.nodes[node_id].first_letter_box() {
+            damage_from_children |= self.propagate_damage_flags(letter_id);
+        }
         if let Some(before_id) = self.nodes[node_id].before() {
             damage_from_children |= self.propagate_damage_flags(before_id);
         }
@@ -326,6 +329,7 @@ impl BaseDocument {
         let anonymous_blocks = std::mem::take(&mut node.anonymous_blocks);
         let children = node.take_flat_children();
         let (before, after) = (node.before(), node.after());
+        let letter = node.first_letter_box();
 
         for anon_id in anonymous_blocks.iter() {
             self.clear_damage_and_dirty_flags(*anon_id);
@@ -334,6 +338,9 @@ impl BaseDocument {
             for child in children.ids.iter() {
                 self.clear_damage_and_dirty_flags(*child);
             }
+        }
+        if let Some(letter_id) = letter {
+            self.clear_damage_and_dirty_flags(letter_id);
         }
         if let Some(before_id) = before {
             self.clear_damage_and_dirty_flags(before_id);
@@ -401,6 +408,7 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             || old_box.float != new_box.float
             || old_box.position != new_box.position
             || old_box.contain != new_box.contain
+            || old_box.container_type != new_box.container_type
             || old.clone_visibility() != new.clone_visibility()
         {
             return true;

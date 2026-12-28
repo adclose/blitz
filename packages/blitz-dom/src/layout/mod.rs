@@ -29,10 +29,13 @@ use taffy::{
     compute_grid_layout, compute_leaf_layout, compute_oof_layout, prelude::*,
 };
 
+mod broken_image;
 pub(crate) mod construct;
+mod containment;
 mod counter_style;
 pub(crate) mod counters;
 pub(crate) mod damage;
+mod first_letter;
 pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod multicol;
@@ -197,6 +200,7 @@ impl BaseDocument {
                 .copied()
                 .chain(node.before())
                 .chain(node.after())
+                .chain(node.first_letter_box())
             {
                 self.clear_subtree_box_lists(child);
             }
@@ -249,9 +253,10 @@ impl LayoutPassState<'_> {
     pub(crate) fn compute_child_layout_in_current_wm(
         &mut self,
         node_id: NodeId,
-        inputs: taffy::tree::LayoutInput,
+        mut inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        self.apply_size_containment(dom_node_id(node_id), &mut inputs);
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         if inputs.run_mode == RunMode::PerformLayout {
             let parent_area = self.anchor_area;
@@ -297,6 +302,12 @@ impl LayoutPassState<'_> {
             Some(SpecialElementData::Select(_))
         ) {
             return self.compute_select_layout(dom_node_id(node_id), inputs);
+        }
+        let element = self.nodes[dom_node_id(node_id)].element_data();
+        if element.is_some_and(|element| {
+            element.broken_image_text().is_some() && element.inline_layout_data.is_some()
+        }) {
+            return self.compute_broken_image_layout(dom_node_id(node_id), inputs);
         }
         let node = &self.nodes[dom_node_id(node_id)];
         let is_text_field = node
@@ -596,6 +607,7 @@ impl LayoutPassState<'_> {
                         },
                         SpecialElementData::Canvas(_)
                         | SpecialElementData::SubDocument(_)
+                        | SpecialElementData::BrokenImage
                         | SpecialElementData::None => {
                             tag_intrinsic_sizes(&element_data.name.local, attr_size)
                         }

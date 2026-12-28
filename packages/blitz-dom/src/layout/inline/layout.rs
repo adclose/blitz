@@ -23,10 +23,12 @@ use taffy::{BlockItemStyle as _, Clear, ContentSlot, Float, FloatInsets};
 
 use stylo_taffy::StyleFlags;
 
+use super::{FirstLineEnd, build_inline_layout_into};
 use crate::layout::LayoutPassState;
 use crate::layout::resolve_calc_value;
 use crate::node::{InlineEdge, InlineEdgeLengths, InlineLayoutBoxKind};
-use crate::text::parley::stylo_to_parley;
+use crate::text::parley::{TextBrush, TextLayout, stylo_to_parley};
+use parley_web::Affinity;
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
 /// Taffy's convention is that the parent subtracts a child's margins from the available space
@@ -483,6 +485,89 @@ impl LayoutPassState<'_> {
         }
     }
 
+    /// Applies the style for `::first-line` to the text that fits into `width` device pixels
+    /// with it.
+    fn style_first_line(
+        &mut self,
+        node_id: NodeId,
+        text: &mut TextLayout,
+        #[cfg_attr(not(feature = "floats"), allow(unused_mut))] mut width: f32,
+        inputs: LayoutInput,
+        set_indent: impl Fn(&mut parley::Layout<TextBrush>),
+    ) {
+        let style = self.doc.first_line_style(node_id);
+        if style.is_none() && text.first_line.is_none() {
+            return;
+        }
+        text.first_line = style;
+        let boxes: Vec<_> = text
+            .layout
+            .inline_boxes()
+            .map(|inline_box| (inline_box.width, inline_box.height, inline_box.baseline))
+            .collect();
+        let scale = text.layout.scale();
+        let build = |tree: &mut Self, text: &mut TextLayout, end| {
+            let doc = &mut *tree.doc;
+            build_inline_layout_into(
+                &doc.nodes,
+                &mut doc.layout_ctx,
+                &mut doc.font_ctx.lock().unwrap(),
+                &mut doc.inline_scratch,
+                text,
+                scale,
+                node_id,
+                end,
+            );
+            for (index, &metrics) in boxes.iter().enumerate() {
+                text.layout.edit_inline_box(index, |inline_box| {
+                    (inline_box.width, inline_box.height, inline_box.baseline) = metrics;
+                });
+            }
+            set_indent(&mut text.layout);
+        };
+        if text.first_line.is_none() {
+            build(self, text, None);
+            return;
+        }
+
+        build(self, text, Some(FirstLineEnd::Content));
+        #[cfg(not(feature = "floats"))]
+        let _ = inputs;
+        // Floats before the text make the line narrower.
+        #[cfg(feature = "floats")]
+        {
+            let floats: Vec<_> = text.layout.floated_boxes().cloned().collect();
+            for float in floats.iter().filter(|float| float.index == 0) {
+                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(float.id)]);
+                let margin = style
+                    .margin()
+                    .resolve_or_zero(inputs.parent_size, resolve_calc_value);
+                let mut float_inputs = float_box_inputs(style.size().width, margin, inputs);
+                drop(style);
+                float_inputs.run_mode = RunMode::ComputeSize;
+                let id = taffy::NodeId::from(float.id);
+                let size = self.compute_child_layout(id, float_inputs).size;
+                width -= (size.width + margin.left + margin.right) * scale;
+            }
+        }
+        text.layout
+            .break_all_lines(Some(width + FIT_TOLERANCE * scale));
+        if text.layout.len() < 2 {
+            return;
+        }
+        let end = text.layout.get(0).unwrap().text_range().end;
+        let has_break = text.text[..end].ends_with('\n');
+        let end = text.offset_map.source_position(end, Affinity::Upstream);
+        if let Some((node, end)) = end {
+            let is_text = self.nodes[NodeId::from_u64(node)].is_text_node();
+            let end = match is_text {
+                true => FirstLineEnd::Text(node, end, has_break),
+                false => FirstLineEnd::Element(node),
+            };
+            build(self, text, Some(end));
+        }
+    }
+
     /// Whether the width of an atomic inline depends on that of its container
     fn has_relative_width(&self, box_id: u64) -> bool {
         let style = self.child_layout_style(&self.nodes[NodeId::from_u64(box_id)]);
@@ -936,6 +1021,20 @@ impl LayoutPassState<'_> {
         inline_layout
             .layout
             .set_text_indent(resolved_text_indent * scale, indent_options);
+
+        #[cfg(feature = "floats")]
+        let first_line_width = block_ctx
+            .find_content_slot(0.0, 0.0, Clear::None, None)
+            .width;
+        #[cfg(not(feature = "floats"))]
+        let first_line_width = width;
+        self.style_first_line(
+            node_id,
+            &mut inline_layout,
+            first_line_width.min(width) * scale,
+            child_inputs,
+            |layout| layout.set_text_indent(resolved_text_indent * scale, indent_options),
+        );
 
         // Content sized to fit exactly (e.g. shrink-to-fit) can end up a few ulps wider than
         // `width`: the width goes through round trips in CSS px, and the line breaker sums

@@ -572,15 +572,14 @@ impl Node {
     /// boxes, and boxes that clip their contents. Stacking-context roots are
     /// handled by the caller.
     fn is_paint_layer_root(&self) -> bool {
-        use style::values::computed::{Contain, Overflow};
+        use style::values::computed::Contain;
 
         let Some(style) = self.primary_styles() else {
             return true;
         };
         let box_style = style.get_box();
         style.clone_position() != Position::Static
-            || !matches!(box_style.overflow_x, Overflow::Visible)
-            || !matches!(box_style.overflow_y, Overflow::Visible)
+            || self.clips_overflow()
             || box_style.slow_clone_contain().contains(Contain::PAINT)
             || self.element_data().is_some_and(|e| {
                 e.raster_image_data().is_some()
@@ -592,11 +591,8 @@ impl Node {
     fn clips_overflow(&self) -> bool {
         use style::values::computed::Overflow;
 
-        self.primary_styles().is_some_and(|style| {
-            let box_style = style.get_box();
-            !matches!(box_style.overflow_x, Overflow::Visible)
-                || !matches!(box_style.overflow_y, Overflow::Visible)
-        })
+        let overflow = self.used_overflow();
+        overflow.x != Overflow::Visible || overflow.y != Overflow::Visible
     }
 
     /// Whether this is a `position: relative` or `sticky` box.

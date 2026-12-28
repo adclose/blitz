@@ -141,12 +141,14 @@ impl Collapser {
         runs: &mut StyleRunBuilder<'_, impl Brush>,
         style: SpanStyle,
         node: u64,
+        skipped: usize,
         source: &str,
         text: &str,
         changes: &[TextChange],
         white_space: WhiteSpace,
     ) {
         self.map.begin_node(node);
+        self.map.skip(skipped);
         if !text.is_empty() {
             self.next_change = 0;
             self.collapse(runs, style, text, changes, white_space);
@@ -166,7 +168,21 @@ impl Collapser {
             source: Range::from(0..0),
             text: Range::from(0..text.len()),
         };
-        self.push_text(runs, style, node, "", text, &[generated], white_space);
+        self.push_text(runs, style, node, 0, "", text, &[generated], white_space);
+    }
+
+    /// Ends the line without an element for that.
+    pub(crate) fn push_soft_break(
+        &mut self,
+        runs: &mut StyleRunBuilder<'_, impl Brush>,
+        style: SpanStyle,
+    ) {
+        self.pending = None;
+        self.drops_space = false;
+        let start = self.text.len();
+        self.text.push('\n');
+        runs.push_style_run(style.style, start..self.text.len());
+        self.ends_with_break = true;
     }
 
     pub(crate) fn push_line_break(

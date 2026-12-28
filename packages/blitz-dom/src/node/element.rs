@@ -100,6 +100,12 @@ pub struct ElementData {
     /// collapse
     pub collapsed_border: Option<Box<taffy::Rect<f32>>>,
 
+    /// The text node with this element's `::first-letter`, and the box for that
+    pub(crate) first_letter: Option<(NodeId, NodeId)>,
+
+    /// The size of the content box that container queries are answered with
+    pub(crate) container_size: Option<taffy::Size<app_units::Au>>,
+
     /// The baselines of an inline-level box for the sizes that it was measured with. The layout
     /// cache only has the sizes.
     pub(crate) measured_baselines: ThinVec<(taffy::Size<f32>, taffy::Baselines)>,
@@ -347,6 +353,8 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             collapsed_border: self.collapsed_border.clone(),
+            first_letter: None,
+            container_size: None,
             measured_baselines: ThinVec::new(),
             template_contents: self.template_contents,
             shadow_root: None,
@@ -423,6 +431,8 @@ pub enum SpecialElementData {
     Select(SelectData),
     /// The label of an `<option>` in a list with rows
     Option(String),
+    /// An `<img>` that couldn't be loaded, which shows its `alt` text
+    BrokenImage,
     /// Selected files
     #[cfg(feature = "file-input")]
     FileInput(FileData),
@@ -458,6 +468,7 @@ impl Clone for SpecialElementData {
             Self::CheckboxInput(data) => Self::CheckboxInput(*data),
             Self::RangeInput(value) => Self::RangeInput(*value),
             // This is set up again once the clone gets into a document.
+            Self::BrokenImage => Self::BrokenImage,
             Self::Select(_) | Self::Option(_) => Self::None,
             #[cfg(feature = "file-input")]
             Self::FileInput(data) => Self::FileInput(data.clone()),
@@ -525,6 +536,8 @@ impl ElementData {
             inline_layout_data: None,
             list_item_data: None,
             collapsed_border: None,
+            first_letter: None,
+            container_size: None,
             measured_baselines: ThinVec::new(),
             special_data: SpecialElementData::None,
             template_contents: None,
@@ -832,6 +845,14 @@ impl ElementData {
             ImageData::Svg(data) => Some(data),
             _ => None,
         }
+    }
+
+    /// The text to show for an image that couldn't be loaded. `None` if it isn't one, or if it
+    /// is decorative.
+    pub fn broken_image_text(&self) -> Option<&str> {
+        let is_broken = matches!(self.special_data, SpecialElementData::BrokenImage);
+        let alt = self.attr(local_name!("alt"));
+        (is_broken && alt != Some("")).then(|| alt.unwrap_or_default().trim())
     }
 
     pub fn text_input_data(&self) -> Option<&TextInputData> {
@@ -1292,6 +1313,7 @@ impl std::fmt::Debug for SpecialElementData {
             SpecialElementData::CheckboxInput(_) => f.write_str("NodeSpecificData::CheckboxInput"),
             SpecialElementData::RangeInput(_) => f.write_str("NodeSpecificData::RangeInput"),
             SpecialElementData::Select(_) => f.write_str("NodeSpecificData::Select"),
+            SpecialElementData::BrokenImage => f.write_str("NodeSpecificData::BrokenImage"),
             SpecialElementData::Option(_) => f.write_str("NodeSpecificData::Option"),
             #[cfg(feature = "file-input")]
             SpecialElementData::FileInput(_) => f.write_str("NodeSpecificData::FileInput"),

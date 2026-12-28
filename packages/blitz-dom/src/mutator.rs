@@ -923,6 +923,7 @@ impl DocumentMutator<'_> {
                     | local_name!("start")
                     | local_name!("reversed")
                     | local_name!("src")
+                    | local_name!("alt")
                     | local_name!("srcdoc")
                     | local_name!("span")
             );
@@ -1659,7 +1660,9 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::TextInput(_) => {}
                 SpecialElementData::CheckboxInput(_) => {}
                 SpecialElementData::RangeInput(_) => {}
-                SpecialElementData::Select(_) | SpecialElementData::Option(_) => {}
+                SpecialElementData::Select(_)
+                | SpecialElementData::Option(_)
+                | SpecialElementData::BrokenImage => {}
                 #[cfg(feature = "file-input")]
                 SpecialElementData::FileInput(_) => {}
                 SpecialElementData::None => {}
@@ -1851,7 +1854,15 @@ impl<'doc> DocumentMutator<'doc> {
         }
         let Some(source) = source else {
             if is_html_img {
-                self.doc.nodes[target_id].clear_image_data();
+                let node = &mut self.doc.nodes[target_id];
+                node.clear_image_data();
+                let element = node.element_data_mut().unwrap();
+                let alt = element.attr(local_name!("alt")).unwrap_or_default();
+                if has_src || !alt.trim().is_empty() {
+                    element.special_data = SpecialElementData::BrokenImage;
+                    node.clear_layout_cache();
+                    node.insert_damage(ALL_DAMAGE);
+                }
                 if has_src {
                     let timestamp = self.doc.frame_time();
                     self.doc.queue_ua_event(
