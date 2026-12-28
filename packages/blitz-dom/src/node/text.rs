@@ -195,6 +195,14 @@ impl TextInputData {
         centering_offset(&self.editor, content_box_height)
     }
 
+    /// Where the baseline of the only line is in a content box of this height, in CSS pixels
+    pub(crate) fn baseline(&self, content_box_height: f32) -> Option<f32> {
+        let line = self.editor.try_layout()?.lines().next()?;
+        let baseline = line.metrics().baseline / self.editor.scale();
+        (!self.is_multiline)
+            .then_some(self.vertical_centering_offset(content_box_height) + baseline)
+    }
+
     /// Like [`Self::vertical_centering_offset`], but for what is painted now
     pub(crate) fn visible_centering_offset(&self, content_box_height: f32) -> f32 {
         match self.visible_placeholder() {

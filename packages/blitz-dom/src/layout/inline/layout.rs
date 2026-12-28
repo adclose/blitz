@@ -1,4 +1,5 @@
 use blitz_traits::node_id::NodeId;
+use markup5ever::local_name;
 use parley::{AlignmentOptions, BreakReason, IndentOptions};
 use smallvec::SmallVec;
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
@@ -425,6 +426,17 @@ impl LayoutPassState<'_> {
         } else {
             None
         };
+        // Checkboxes and radio buttons stand on the baseline without their margin.
+        let element = self.nodes[NodeId::from_u64(box_id)].element_data();
+        let is_toggle = element.is_some_and(|element| {
+            element.name.local == local_name!("input")
+                && matches!(
+                    element.attr(local_name!("type")),
+                    Some("checkbox" | "radio")
+                )
+        });
+        let baseline =
+            baseline.or_else(|| is_toggle.then_some((margin.top + output.size.height) * scale));
         // Vertical margins adjust the space the box reserves in the line. A box with a
         // baseline splits that space into ascent (`margin.top + baseline`) and descent
         // (`margin.bottom + height - baseline`), either of which may be negative. A box

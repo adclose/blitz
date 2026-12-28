@@ -88,3 +88,14 @@ fn text_is_clamped_to_some_lines() {
     );
     assert_eq!(messages, ["2,3,1"]);
 }
+
+/// The line isn't higher than the field in it, which it would be if the text was below.
+#[test]
+fn text_is_level_with_that_in_fields() {
+    let messages = run(
+        "<style>input { padding: 6px; height: 40px; box-sizing: border-box } div { line-height: 20px }</style>
+        <div><span id=one>x</span><input value=abc> text</div><div><input type=checkbox style='height: 14px; padding: 0'> text</div>",
+        "log([...document.querySelectorAll('div')].map((it) => it.getBoundingClientRect().height));",
+    );
+    assert_eq!(messages, ["40,20"]);
+}

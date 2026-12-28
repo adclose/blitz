@@ -455,7 +455,7 @@ impl LayoutPassState<'_> {
                                 .map(|count| count * font_size.unwrap_or(16.0) * CHARACTER)
                                 .unwrap_or(300.0);
                             let min_width = if format.is_some() { width } else { 0.0 };
-                            return compute_leaf_layout(
+                            let mut output = compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
@@ -470,6 +470,19 @@ impl LayoutPassState<'_> {
                                     height: resolved_line_height.unwrap_or(16.0),
                                 },
                             );
+                            // Text next to it is on the same line as that in it.
+                            let style = node.layout_style();
+                            let resolve = |rect: taffy::Rect<taffy::LengthPercentage>| {
+                                rect.resolve_or_zero(inputs.parent_size.width, resolve_calc_value)
+                            };
+                            let edges = resolve(style.padding()) + resolve(style.border());
+                            let height = output.size.height - edges.vertical_axis_sum();
+                            let baseline = node
+                                .element_data()
+                                .and_then(|element| element.text_input_data())
+                                .and_then(|input| input.baseline(height.max(0.0)));
+                            output.baselines.first = baseline.map(|it| edges.top + it);
+                            return output;
                         }
                         _ => {}
                     }

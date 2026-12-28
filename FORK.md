@@ -128,6 +128,7 @@ anything else, use upstream. The licenses are unchanged.
 - Inline elements have margins, borders and padding at their sides. Percentages count as zero there, and
   lines with right-to-left text have none.
 - `text-overflow: ellipsis` and `line-clamp`, also as `-webkit-line-clamp`, for text from left to right.
+- Text next to text fields and checkboxes is level with them.
 - `aspect-ratio` of flex and grid containers whose width depends on their parent.
 - The legend of a `<fieldset>` is on its border, and `appearance: none` lets pages draw checkboxes and radio buttons.
 - XPath: `document.evaluate()` and its relatives.
