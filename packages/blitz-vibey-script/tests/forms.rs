@@ -420,3 +420,36 @@ fn clicking_a_submit_button_checks_the_controls() {
         ]
     );
 }
+
+#[test]
+fn legends_are_on_the_border() {
+    let html = "<!DOCTYPE html><style>body { margin: 0 } fieldset { margin: 0; border: 2px solid; padding: 10px; width: 200px }
+        legend { height: 20px; padding: 0 } p { margin: 0; height: 10px }</style>
+        <fieldset id=a><legend>Name</legend><p></p></fieldset>
+        <fieldset id=b><legend style='float: left'>Name</legend><p></p></fieldset>
+        <script>
+        const box = (selector) => {
+            const { x, y, width } = document.querySelector(selector).getBoundingClientRect();
+            return [x, y, width < 100];
+        };
+        __blitz_send_message(String([box('#a legend'), box('#a p')]));
+        const top = document.querySelector('#b').getBoundingClientRect().y;
+        __blitz_send_message(String(box('#b legend')[1] - top));
+        </script>";
+    let config = DocumentConfig {
+        viewport: Some(blitz_traits::shell::Viewport::new(
+            800,
+            600,
+            1.0,
+            blitz_traits::shell::ColorScheme::Light,
+        )),
+        ..Default::default()
+    };
+    let doc = ScriptDocument::from_html(html, config);
+    let mut doc = doc.with_virtual_time().without_timer_thread();
+    doc.execute_scripts();
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    let messages = doc.take_messages();
+    // At the top edge, with the content below it
+    assert_eq!(messages, ["12,0,true,12,32,false", "12"]);
+}

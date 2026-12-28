@@ -347,3 +347,8 @@ body,
 .suggestion-row .suggestion-url   { flex: 1 1 auto; color: #888; overflow: hidden; text-overflow: ellipsis; }
 .suggestion-row.selected,
 .suggestion-row:hover { background: #E8E8E8; }
+
+/* The page shows what has the focus within it. */
+web-view {
+    outline: none;
+}

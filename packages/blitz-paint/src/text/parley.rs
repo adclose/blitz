@@ -1,10 +1,16 @@
 use anyrender::{AntiAliasing, GlyphPixelSnap, PaintScene};
 use blitz_dom::CopyStyleGetters;
-use blitz_dom::{BaseDocument, NodeId, node::TextBrush};
-use kurbo::{Affine, Rect};
+use blitz_dom::node::{InlineEdge, InlineEdgeLengths, TextBrush};
+use blitz_dom::{BaseDocument, NodeId};
+use kurbo::{Affine, Rect, RoundedRect, RoundedRectRadii, Shape};
 use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Selection};
 use peniko::Fill;
+use smallvec::SmallVec;
 use std::sync::Arc;
+use style::values::computed::{
+    BorderCornerRadius, BorderSideWidth, BorderStyle, CSSPixelLength, Color as StyloColor,
+    NonNegativeLengthPercentage,
+};
 
 use crate::color::{Color, ToColorColor as _};
 use crate::text_decorations::{
@@ -14,64 +20,311 @@ use crate::text_decorations::{
 };
 use crate::{FONT_EMBOLDEN_ENABLED, SELECTION_COLOR};
 
-/// Draw the backgrounds of inline elements (e.g. `<span style="background: ...">`).
+/// The part of an inline element that is in one line
+struct InlineFragment {
+    node_id: NodeId,
+    /// How many inline elements are around it
+    depth: usize,
+    x0: f64,
+    x1: f64,
+    /// The top and bottom of its text
+    y: Option<(f64, f64)>,
+    has_start: bool,
+    has_end: bool,
+    /// Whether the borders of the element are drawn
+    has_borders: bool,
+}
+
+/// Draw the backgrounds and borders of inline elements (e.g. `<span style="background: ...">`).
 ///
-/// Each glyph run carries the node id of the innermost inline element it belongs to
-/// (via its brush). We look up that node's `background-color` and, if non-transparent,
-/// fill a rectangle covering the run's advance and its font's ascent/descent so that the
-/// background sits behind the text.
+/// Each glyph run carries the node id of the innermost inline element it belongs to (via its
+/// brush), and the starts and ends of elements are boxes. What belongs to an element in a line
+/// makes up a rectangle, which has the height of its font.
 ///
-/// The inline root's own background is painted separately (as a normal block box), so
-/// runs belonging to the root are skipped to avoid drawing it twice.
+/// The inline root's own background is painted separately (as a normal block box).
 pub(crate) fn draw_inline_backgrounds<'a>(
     scene: &mut impl PaintScene,
     lines: impl Iterator<Item = Line<'a, TextBrush>>,
     doc: &BaseDocument,
     transform: Affine,
+    scale: f64,
     inline_root_id: NodeId,
+    has_borders: bool,
 ) {
+    let mut fragments: Vec<InlineFragment> = Vec::new();
     for line in lines {
+        fragments.clear();
+        let mut edges: SmallVec<[(NodeId, InlineEdge); 4]> = SmallVec::new();
+        // Adds something to the elements that it is in.
+        let mut add = |innermost: NodeId, x0: f64, x1: f64, y: Option<(f64, f64)>| {
+            let mut chain: SmallVec<[NodeId; 4]> = SmallVec::new();
+            let mut next = Some(innermost);
+            while let Some(id) = next.filter(|id| *id != inline_root_id) {
+                chain.push(id);
+                next = doc.get_node(id).and_then(|node| node.flat_parent());
+            }
+            for (index, node_id) in chain.iter().copied().enumerate() {
+                if !doc
+                    .get_node(node_id)
+                    .is_some_and(|it| has_inline_decoration(it, has_borders))
+                {
+                    continue;
+                }
+                let fragment = match fragments.iter_mut().find(|it| it.node_id == node_id) {
+                    Some(fragment) => fragment,
+                    None => {
+                        fragments.push(InlineFragment {
+                            node_id,
+                            depth: chain.len() - index,
+                            x0,
+                            x1,
+                            y: None,
+                            has_start: false,
+                            has_end: false,
+                            has_borders,
+                        });
+                        fragments.last_mut().unwrap()
+                    }
+                };
+                fragment.x0 = fragment.x0.min(x0);
+                fragment.x1 = fragment.x1.max(x1);
+                // Its own text counts, and that of others only if it has none.
+                if index == 0 || fragment.y.is_none() {
+                    fragment.y = y.or(fragment.y);
+                }
+            }
+        };
         for item in line.items() {
-            let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
-                continue;
-            };
-
-            let node_id = glyph_run.style().brush.id;
-            if node_id == inline_root_id {
-                continue;
+            match item {
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let metrics = run.run().font_metrics();
+                    let baseline = f64::from(run.baseline());
+                    let y = (
+                        baseline - f64::from(metrics.ascent),
+                        baseline + f64::from(metrics.descent),
+                    );
+                    let x = f64::from(run.offset());
+                    add(
+                        run.style().brush.id,
+                        x,
+                        x + f64::from(run.advance()),
+                        Some(y),
+                    );
+                }
+                PositionedLayoutItem::InlineBox(inline_box) => {
+                    let (x0, x1) = (
+                        f64::from(inline_box.x),
+                        f64::from(inline_box.x + inline_box.width),
+                    );
+                    match InlineEdge::of_box(inline_box.id) {
+                        Some((node_id, edge)) => {
+                            let node = doc.get_node(node_id);
+                            let style = node.and_then(|node| node.primary_styles());
+                            let lengths = style.map(|style| InlineEdgeLengths::new(&style, edge));
+                            let margin = f64::from(lengths.unwrap_or_default().margin.max(0.0));
+                            let margin = (margin * scale).min(x1 - x0);
+                            let is_start = edge == InlineEdge::Start;
+                            if is_start {
+                                add(node_id, x0 + margin, x1, None);
+                            } else {
+                                add(node_id, x0, x1 - margin, None);
+                            }
+                            if let Some(parent) = node.and_then(|node| node.flat_parent()) {
+                                add(parent, x0, x1, None);
+                            }
+                            edges.push((node_id, edge));
+                        }
+                        None => {
+                            let node = doc.get_node(NodeId::from_u64(inline_box.id));
+                            if let Some(parent) = node.and_then(|node| node.flat_parent()) {
+                                add(parent, x0, x1, None);
+                            }
+                        }
+                    }
+                }
             }
-
-            let Some(styles) = doc.get_node(node_id).and_then(|node| node.primary_styles()) else {
-                continue;
-            };
-
-            let current_color = styles.clone_color();
-            let bg_color = styles
-                .get_background()
-                .background_color
-                .resolve_to_absolute(&current_color)
-                .as_srgb_color()
-                .multiply_alpha(inline_opacity(doc, node_id, inline_root_id));
-            if bg_color.components[3] == 0.0 {
-                continue;
+        }
+        for (node_id, edge) in edges {
+            if let Some(fragment) = fragments.iter_mut().find(|it| it.node_id == node_id) {
+                fragment.has_start |= edge == InlineEdge::Start;
+                fragment.has_end |= edge == InlineEdge::End;
             }
-
-            let metrics = glyph_run.run().font_metrics();
-            let x = glyph_run.offset() as f64;
-            let w = glyph_run.advance() as f64;
-            let baseline = glyph_run.baseline() as f64;
-            let y0 = baseline - metrics.ascent as f64;
-            let y1 = baseline + metrics.descent as f64;
-            let rect = Rect::new(x, y0, x + w, y1);
-
-            scene.fill(
-                Fill::NonZero,
+        }
+        fragments.sort_by_key(|fragment| fragment.depth);
+        let line_metrics = line.metrics();
+        let line_y = (
+            f64::from(line_metrics.block_min_coord),
+            f64::from(line_metrics.block_max_coord),
+        );
+        for fragment in &fragments {
+            let (y0, y1) = fragment.y.unwrap_or(line_y);
+            let content = Rect::new(fragment.x0, y0, fragment.x1, y1);
+            draw_inline_fragment(
+                scene,
+                doc,
                 transform,
-                bg_color,
-                None,
-                &rect,
-                AntiAliasing::Enabled,
+                scale,
+                inline_root_id,
+                fragment,
+                content,
             );
+        }
+    }
+}
+
+/// Blocks draw their own, also if the text is in an anonymous box inside of them.
+fn has_inline_decoration(node: &blitz_dom::Node, has_borders: bool) -> bool {
+    node.is_non_atomic_inline()
+        && node.primary_styles().is_some_and(|style| {
+            let border = style.get_border();
+            style.get_background().background_color != StyloColor::TRANSPARENT_BLACK
+                || has_borders
+                    && [
+                        (border.border_top_style, &border.border_top_width),
+                        (border.border_right_style, &border.border_right_width),
+                        (border.border_bottom_style, &border.border_bottom_width),
+                        (border.border_left_style, &border.border_left_width),
+                    ]
+                    .iter()
+                    .any(|(style, width)| !style.none_or_hidden() && width.0.to_f32_px() > 0.0)
+        })
+}
+
+/// `content` goes from the left to the right border, but only has the height of the text.
+fn draw_inline_fragment(
+    scene: &mut impl PaintScene,
+    doc: &BaseDocument,
+    transform: Affine,
+    scale: f64,
+    inline_root_id: NodeId,
+    fragment: &InlineFragment,
+    content: Rect,
+) {
+    use style::computed_values::visibility::T as Visibility;
+
+    let styles = doc.get_node(fragment.node_id);
+    let Some(styles) = styles.and_then(|node| node.primary_styles()) else {
+        return;
+    };
+    if styles.clone_visibility() != Visibility::Visible {
+        return;
+    }
+    let current_color = styles.clone_color();
+    let opacity = inline_opacity(doc, fragment.node_id, inline_root_id);
+    let resolve = |color: &StyloColor| {
+        let color = color.resolve_to_absolute(&current_color).as_srgb_color();
+        color.multiply_alpha(opacity)
+    };
+
+    let border = styles.get_border();
+    let zero = CSSPixelLength::new(0.0);
+    let padding = |length: &NonNegativeLengthPercentage| f64::from(length.0.resolve(zero).px());
+    // Only the first fragment of an element has a border at its start, and the last at its end.
+    let is_ltr = styles.writing_mode.is_bidi_ltr();
+    let (has_left, has_right) = if is_ltr {
+        (fragment.has_start, fragment.has_end)
+    } else {
+        (fragment.has_end, fragment.has_start)
+    };
+    let width = |style: BorderStyle, au: &BorderSideWidth, is_shown: bool| {
+        let is_shown = is_shown && fragment.has_borders && !style.none_or_hidden();
+        if is_shown {
+            f64::from(au.0.to_f32_px()) * scale
+        } else {
+            0.0
+        }
+    };
+    let top = width(border.border_top_style, &border.border_top_width, true);
+    let bottom = width(
+        border.border_bottom_style,
+        &border.border_bottom_width,
+        true,
+    );
+    let left = width(
+        border.border_left_style,
+        &border.border_left_width,
+        has_left,
+    );
+    let right = width(
+        border.border_right_style,
+        &border.border_right_width,
+        has_right,
+    );
+    let outer = Rect::new(
+        content.x0,
+        content.y0 - padding(&styles.get_padding().padding_top) * scale - top,
+        content.x1,
+        content.y1 + padding(&styles.get_padding().padding_bottom) * scale + bottom,
+    );
+    if outer.width() <= 0.0 || outer.height() <= 0.0 {
+        return;
+    }
+
+    let resolve_width = CSSPixelLength::new((outer.width() / scale) as f32);
+    let max_radius = outer.width().min(outer.height()) / 2.0;
+    let radius = |radius: &BorderCornerRadius, is_shown: bool| {
+        if is_shown {
+            let radius = f64::from(radius.0.width.0.resolve(resolve_width).px());
+            (radius * scale).min(max_radius)
+        } else {
+            0.0
+        }
+    };
+    let radii = RoundedRectRadii::new(
+        radius(&border.border_top_left_radius, has_left),
+        radius(&border.border_top_right_radius, has_right),
+        radius(&border.border_bottom_right_radius, has_right),
+        radius(&border.border_bottom_left_radius, has_left),
+    );
+    let shape = RoundedRect::from_rect(outer, radii);
+
+    let background = resolve(&styles.get_background().background_color);
+    if background.components[3] > 0.0 {
+        let aa = AntiAliasing::Enabled;
+        scene.fill(Fill::NonZero, transform, background, None, &shape, aa);
+    }
+
+    let sides = [
+        (top, &border.border_top_color),
+        (right, &border.border_right_color),
+        (bottom, &border.border_bottom_color),
+        (left, &border.border_left_color),
+    ]
+    .map(|(width, color)| (width > 0.0, resolve(color)));
+    let inner = Rect::new(
+        outer.x0 + left,
+        outer.y0 + top,
+        outer.x1 - right,
+        outer.y1 - bottom,
+    );
+    if sides.iter().all(|side| *side == sides[0]) {
+        if !sides[0].0 {
+            return;
+        }
+        // All around in one color
+        let shrink = |radius: f64, by: f64| (radius - by).max(0.0);
+        let inner_radii = RoundedRectRadii::new(
+            shrink(radii.top_left, top.max(left)),
+            shrink(radii.top_right, top.max(right)),
+            shrink(radii.bottom_right, bottom.max(right)),
+            shrink(radii.bottom_left, bottom.max(left)),
+        );
+        let mut path = shape.to_path(0.1);
+        path.extend(RoundedRect::from_rect(inner, inner_radii).to_path(0.1));
+        let aa = AntiAliasing::Enabled;
+        scene.fill(Fill::EvenOdd, transform, sides[0].1, None, &path, aa);
+        return;
+    }
+    let areas = [
+        Rect::new(outer.x0, outer.y0, outer.x1, inner.y0),
+        Rect::new(inner.x1, inner.y0, outer.x1, inner.y1),
+        Rect::new(outer.x0, inner.y1, outer.x1, outer.y1),
+        Rect::new(outer.x0, inner.y0, inner.x0, inner.y1),
+    ];
+    for ((is_drawn, color), area) in sides.into_iter().zip(areas) {
+        if is_drawn && color.components[3] > 0.0 {
+            let aa = AntiAliasing::Enabled;
+            scene.fill(Fill::NonZero, transform, color, None, &area, aa);
         }
     }
 }
@@ -114,6 +367,18 @@ pub(crate) struct TextPaintOptions {
     pub scale: f64,
     pub brush_override: Option<Color>,
     pub hint: bool,
+    pub ellipsis: Option<EllipsisOptions>,
+}
+
+/// Which lines of a text end with an ellipsis
+#[derive(Clone, Copy)]
+pub(crate) struct EllipsisOptions {
+    /// The room for each line, in device pixels
+    pub width: f64,
+    /// Whether that is about all lines that don't fit
+    pub is_on_overflow: bool,
+    /// The last line that is shown, although there are more
+    pub last_line: Option<usize>,
 }
 
 pub(crate) fn stroke_text<'a>(
@@ -129,6 +394,7 @@ pub(crate) fn stroke_text<'a>(
         scale,
         brush_override,
         hint,
+        ellipsis,
     } = options;
     let DrawTextContext {
         stack,
@@ -149,7 +415,11 @@ pub(crate) fn stroke_text<'a>(
     // ancestor chain on every run, we cache each node's resolved values here and,
     // for each run, only resolve styles for the nodes newly descended into (popping
     // as we ascend). `path_scratch` is a reusable buffer for the run's node path.
-    for line in lines {
+    for (line_index, line) in lines.enumerate() {
+        let is_last_shown = ellipsis.is_some_and(|it| it.last_line == Some(line_index));
+        if line_index > 0 && ellipsis.is_some_and(|it| it.last_line == Some(line_index - 1)) {
+            break;
+        }
         // Decorations accumulated for this line, keyed by decorating box, so each box is
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
@@ -312,8 +582,19 @@ pub(crate) fn stroke_text<'a>(
         }
 
         // Pass 3: the glyphs themselves.
-        for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
-            draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
+        let max_x = ellipsis.and_then(|ellipsis| {
+            let metrics = line.metrics();
+            let end = f64::from(metrics.offset + metrics.advance);
+            // Some leeway for rounding
+            let is_too_long = ellipsis.is_on_overflow && end > ellipsis.width + 0.5;
+            (is_too_long || is_last_shown).then_some(ellipsis.width)
+        });
+        if let Some(max_x) = max_x {
+            draw_with_ellipsis(scene, &line, run_records, transform, hint, max_x);
+        } else {
+            for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+                draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
+            }
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -352,10 +633,110 @@ pub(crate) fn glyph_runs<'a, 'b>(
     })
 }
 
+/// Draws what fits of a line, followed by an ellipsis.
+fn draw_with_ellipsis(
+    scene: &mut impl PaintScene,
+    line: &Line<'_, TextBrush>,
+    records: &[RunRecord],
+    transform: Affine,
+    hint: bool,
+    max_x: f64,
+) {
+    let mut last = None;
+    for (glyph_run, record) in glyph_runs(line).zip(records) {
+        let color = record.fill_color;
+        let ellipsis = ellipsis_glyphs(&glyph_run);
+        let width: f32 = ellipsis.iter().map(|(_, advance)| advance).sum();
+        let limit = max_x as f32 - width;
+        let mut end = glyph_run.offset();
+        let mut shown = Vec::new();
+        let mut is_whole = true;
+        for glyph in glyph_run.positioned_glyphs() {
+            // The first character of a line stays in any case.
+            let is_first = last.is_none() && shown.is_empty();
+            if glyph.x + glyph.advance > limit && !is_first {
+                is_whole = false;
+                break;
+            }
+            end = glyph.x + glyph.advance;
+            shown.push(anyrender::Glyph {
+                id: glyph.id as _,
+                x: glyph.x,
+                y: glyph.y,
+            });
+        }
+        if is_whole {
+            draw_glyph_run(scene, &glyph_run, color, transform, hint);
+            last = Some((glyph_run, color, end));
+            continue;
+        }
+        draw_glyphs(scene, &glyph_run, shown.into_iter(), color, transform, hint);
+        last = Some((glyph_run, color, end));
+        break;
+    }
+    let Some((glyph_run, color, mut x)) = last else {
+        return;
+    };
+    let y = glyph_run.baseline();
+    let mut glyphs: SmallVec<[anyrender::Glyph; 3]> = SmallVec::new();
+    for (id, advance) in ellipsis_glyphs(&glyph_run) {
+        glyphs.push(anyrender::Glyph { id, x, y });
+        x += advance;
+    }
+    draw_glyphs(
+        scene,
+        &glyph_run,
+        glyphs.into_iter(),
+        color,
+        transform,
+        hint,
+    );
+}
+
+/// The glyphs of an ellipsis, or of three dots, in the font of a run, and their advances
+fn ellipsis_glyphs(glyph_run: &GlyphRun<'_, TextBrush>) -> SmallVec<[(u32, f32); 3]> {
+    use skrifa::MetadataProvider as _;
+    use skrifa::instance::{LocationRef, Size};
+
+    let run = glyph_run.run();
+    let font = run.font();
+    let Ok(font) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
+        return SmallVec::new();
+    };
+    let charmap = font.charmap();
+    let metrics = font.glyph_metrics(Size::new(run.font_size()), LocationRef::default());
+    let (glyph, count) = match charmap.map('\u{2026}') {
+        Some(glyph) => (glyph, 1),
+        None => match charmap.map('.') {
+            Some(glyph) => (glyph, 3),
+            None => return SmallVec::new(),
+        },
+    };
+    let advance = metrics.advance_width(glyph).unwrap_or_default();
+    std::iter::repeat_n((glyph.to_u32(), advance), count).collect()
+}
+
 /// Draw a glyph run's glyphs in a single colour.
 pub(crate) fn draw_glyph_run(
     scene: &mut impl PaintScene,
     glyph_run: &GlyphRun<'_, TextBrush>,
+    color: Color,
+    transform: Affine,
+    hint: bool,
+) {
+    let glyphs = glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
+        id: glyph.id as _,
+        x: glyph.x,
+        y: glyph.y,
+    });
+    draw_glyphs(scene, glyph_run, glyphs, color, transform, hint);
+}
+
+/// Draw glyphs in the font of a run.
+fn draw_glyphs(
+    scene: &mut impl PaintScene,
+    glyph_run: &GlyphRun<'_, TextBrush>,
+    glyphs: impl Iterator<Item = anyrender::Glyph> + Clone,
     color: Color,
     transform: Affine,
     hint: bool,
@@ -398,11 +779,7 @@ pub(crate) fn draw_glyph_run(
         1.0,
         transform,
         glyph_xform,
-        glyph_run.positioned_glyphs().map(|glyph| anyrender::Glyph {
-            id: glyph.id as _,
-            x: glyph.x,
-            y: glyph.y,
-        }),
+        glyphs,
         AntiAliasing::Enabled,
     );
 }

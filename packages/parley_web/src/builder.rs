@@ -190,6 +190,15 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
         index
     }
 
+    /// Pushes a box without a height for the start or end of the current span, with its `index`
+    /// set to the byte offset of its U+FFFC in the layout text, and returns that offset. White
+    /// space around it collapses as if it weren't there.
+    pub fn push_inline_edge(&mut self, inline_box: InlineBox) -> usize {
+        let style = self.current_style();
+        self.collapser
+            .push_inline_edge(&mut self.runs, style, inline_box)
+    }
+
     /// Pushes a floated box for `node`, with its `index` set to its byte offset in the layout
     /// text, and returns that offset. It takes up no text and doesn't end a collapsible run.
     pub fn push_floated_box(&mut self, node: u64, floated_box: FloatedBox) -> usize {

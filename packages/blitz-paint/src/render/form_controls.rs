@@ -50,6 +50,12 @@ impl ElementCx<'_, '_> {
         if self.element.name.local != local_name!("input") {
             return;
         }
+        // Pages that draw these themselves turn this off.
+        let is_plain =
+            self.style.slow_clone_appearance() == style::values::specified::Appearance::None;
+        if is_plain && self.element.checkbox_input_checked().is_some() {
+            return;
+        }
         if let Some(fraction) = self.element.range_input_fraction() {
             self.draw_range_input(scene, fraction);
             return;

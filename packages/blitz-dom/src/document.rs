@@ -2070,6 +2070,16 @@ impl BaseDocument {
         origin: Origin,
         allow_imports: AllowImportRules,
     ) -> DocumentStyleSheet {
+        // Stylo only has the standard property outside of Firefox. The old one needs a kind of box
+        // that isn't supported either, so only what usually goes together counts.
+        let translated;
+        let has_clamped_box = css.contains("-webkit-line-clamp") && css.contains("-webkit-box");
+        let css = if has_clamped_box {
+            translated = css.replace("-webkit-line-clamp", "line-clamp");
+            &translated
+        } else {
+            css
+        };
         let data = Stylesheet::from_str(
             css,
             self.url.url_extra_data(),

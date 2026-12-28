@@ -18,6 +18,7 @@ mod svg_geometry;
 mod svg_style;
 mod text;
 
+pub use crate::layout::inline::edges::{InlineEdge, InlineEdgeLengths};
 pub use crate::text::parley::{INLINE_BOX_CHAR, TextBrush, TextLayout, TextOffsetMap};
 pub(crate) use crate::text::parley::{InlineLayoutBox, InlineLayoutBoxKind};
 pub use attributes::{Attribute, Attributes};

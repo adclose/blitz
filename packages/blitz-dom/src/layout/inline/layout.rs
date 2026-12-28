@@ -24,7 +24,7 @@ use stylo_taffy::StyleFlags;
 
 use crate::layout::LayoutPassState;
 use crate::layout::resolve_calc_value;
-use crate::node::InlineLayoutBoxKind;
+use crate::node::{InlineEdge, InlineEdgeLengths, InlineLayoutBoxKind};
 use crate::text::parley::stylo_to_parley;
 
 /// Subtract a child's margins from the definite axes of the available space it is laid out in.
@@ -671,6 +671,14 @@ impl LayoutPassState<'_> {
         let mut has_unresolved_boxes = false;
         for index in 0..inline_box_count {
             inline_layout.layout.edit_inline_box(index, |ibox| {
+                if let Some((element, edge)) = InlineEdge::of_box(ibox.id) {
+                    let style = self.nodes[element].primary_styles();
+                    let lengths = style.map(|style| InlineEdgeLengths::new(&style, edge));
+                    let is_shown = !inline_layout.is_bidi;
+                    let width = lengths.filter(|_| is_shown).unwrap_or_default().width();
+                    ibox.width = width * scale;
+                    return;
+                }
                 // The others only get one kind of inputs, so that the results of their layout can
                 // be reused. Otherwise the time would double with each level of nesting.
                 let box_inputs = if is_shrunk_to_fit && self.has_relative_width(ibox.id) {
@@ -868,7 +876,7 @@ impl LayoutPassState<'_> {
             resolved_inputs.parent_size.width = Some(width);
             for index in 0..inline_box_count {
                 inline_layout.layout.edit_inline_box(index, |ibox| {
-                    if !self.has_relative_width(ibox.id) {
+                    if InlineEdge::of_box(ibox.id).is_some() || !self.has_relative_width(ibox.id) {
                         return;
                     }
                     let metrics = self.measure_inline_box(
@@ -1165,6 +1173,14 @@ impl LayoutPassState<'_> {
             }
         }
 
+        // The lines after those that are shown take up no space.
+        if let Some(max_lines) = self.nodes[node_id].max_lines()
+            && line_count > max_lines
+            && let Some(last_line) = inline_layout.layout.get(max_lines - 1)
+        {
+            height = height.min(last_line.metrics().block_max_coord);
+        }
+
         let height = height / scale;
         #[cfg(feature = "floats")]
         let height = if is_bfc_root {
@@ -1228,6 +1244,9 @@ impl LayoutPassState<'_> {
             for line in lines.into_iter().flatten() {
                 for item in line.items() {
                     if let parley::layout::PositionedLayoutItem::InlineBox(ibox) = item {
+                        if InlineEdge::of_box(ibox.id).is_some() {
+                            continue;
+                        }
                         let child_inputs =
                             if has_unresolved_boxes && self.has_relative_width(ibox.id) {
                                 resolved_inputs
@@ -1321,6 +1340,9 @@ impl LayoutPassState<'_> {
             let mut preceding_inline_index = None;
             for (order, inline_box) in inline_layout.boxes.iter().enumerate() {
                 span_cb_flags |= self.inline_span_cb_flags(node_id, inline_box.node_id);
+                if inline_box.kind == InlineLayoutBoxKind::Edge {
+                    continue;
+                }
                 if inline_box.kind == InlineLayoutBoxKind::Inline {
                     preceding_inline_index = Some(inline_box.text_index);
                     continue;

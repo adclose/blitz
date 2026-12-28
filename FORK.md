@@ -125,6 +125,11 @@ anything else, use upstream. The licenses are unchanged.
 - Text in elements with `contenteditable` can be edited, with a caret, `beforeinput` and `input` events and the most common
   commands of `document.execCommand()`. The selection is that of the specification. Input methods don't work there yet.
 - `document.fonts` and `FontFace`.
+- Inline elements have margins, borders and padding at their sides. Percentages count as zero there, and
+  lines with right-to-left text have none.
+- `text-overflow: ellipsis` and `line-clamp`, also as `-webkit-line-clamp`, for text from left to right.
+- `aspect-ratio` of flex and grid containers whose width depends on their parent.
+- The legend of a `<fieldset>` is on its border, and `appearance: none` lets pages draw checkboxes and radio buttons.
 - XPath: `document.evaluate()` and its relatives.
 - `indexedDB`, which only lasts as long as the page at the moment.
 - `Intl` with the data of all languages: numbers, currencies, percentages, units, dates, time zones, relative times and

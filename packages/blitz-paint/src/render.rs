@@ -463,6 +463,11 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     + layout.block_offset as f64;
                 let text_transform =
                     transform * Affine::translate((x * self.scale, y * self.scale));
+                let edges = layout_box.padding.left
+                    + layout_box.padding.right
+                    + layout_box.border.left
+                    + layout_box.border.right;
+                let width = f64::from(layout_box.size.width - edges) * self.scale;
                 crate::text::stroke_text(
                     scene,
                     layout.layout.lines(),
@@ -472,6 +477,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         scale: self.scale,
                         brush_override: Some(Color::BLACK),
                         hint: self.visual_zoom == 1.0,
+                        ellipsis: ellipsis_options(node, width, layout),
                     },
                     node.id,
                     &mut self.draw_text_context.borrow_mut(),
@@ -640,7 +646,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             let clip_box = if is_text_input {
                 cx.frame.text_input_clip_shape()
             } else {
-                overflow_clip_shape(&cx.frame, clipped_axes)
+                overflow_clip_shape(&cx.overflow_frame(), clipped_axes)
             };
             clip_rect.intersect(screen_transform.transform_rect_bbox(clip_box.bounding_box()))
         } else {
@@ -752,6 +758,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                     filter,
                     backdrop_filter,
                     |scene| {
+                        // The border of a fieldset goes through the middle of its legend, and has
+                        // a gap there.
+                        let whole_frame = cx.frame.clone();
+                        let gap = cx.lower_frame_to_legend();
                         if paints_own_box {
                             cx.draw_background(scene);
                             cx.draw_inset_box_shadow(scene);
@@ -759,15 +769,22 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         cx.draw_table_row_backgrounds(scene);
                         cx.draw_table_borders(scene);
                         if paints_own_box {
+                            if let Some(gap) = &gap {
+                                scene.push_clip_layer(Fill::EvenOdd, cx.transform, gap);
+                            }
                             cx.draw_border(scene);
+                            if gap.is_some() {
+                                scene.pop_layer();
+                            }
                         }
+                        cx.frame = whole_frame;
                         cx.stroke_devtools(scene);
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
                         let clip = if is_text_input {
                             &cx.frame.text_input_clip_shape()
                         } else {
-                            &overflow_clip_shape(&cx.frame, clipped_axes)
+                            &overflow_clip_shape(&cx.overflow_frame(), clipped_axes)
                         };
 
                         // Clip layer if box requires clipping. Opacity set to 1.0
@@ -900,6 +917,54 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             custom_widget_scene,
         }
     }
+}
+
+impl ElementCx<'_, '_> {
+    /// The frame that content is clipped to. The legend of a fieldset is over its upper border.
+    fn overflow_frame(&self) -> CssBox {
+        let mut frame = self.frame.clone();
+        if self.node.rendered_legend().is_some() {
+            frame.border_width.y0 = 0.0;
+        }
+        frame
+    }
+
+    /// For a fieldset with a legend, move the top of the frame to where the border is. Returns
+    /// everything around the legend.
+    fn lower_frame_to_legend(&mut self) -> Option<kurbo::BezPath> {
+        let layout = self.node.rendered_legend()?.final_layout();
+        let scale = |length: f32| f64::from(length) * self.scale;
+        let height = scale(layout.size.height + layout.margin.top + layout.margin.bottom);
+        let lowered = (height - self.frame.border_width.y0) / 2.0;
+        let legend = Rect::from_origin_size(
+            (scale(layout.location.x), scale(layout.location.y)),
+            (scale(layout.size.width), scale(layout.size.height)),
+        );
+        // More than the border, as it can be antialiased
+        let mut path = self.frame.border_box.inflate(1.0, 1.0).to_path(0.1);
+        path.extend(legend.to_path(0.1));
+        self.frame.border_box.y0 += lowered.max(0.0);
+        Some(path)
+    }
+}
+
+/// Where the lines of a block end with an ellipsis, if some do
+fn ellipsis_options(
+    node: &Node,
+    width: f64,
+    text_layout: &blitz_dom::node::TextLayout,
+) -> Option<crate::text::EllipsisOptions> {
+    let line_count = text_layout.layout.len();
+    let last_line = node
+        .max_lines()
+        .filter(|max_lines| line_count > *max_lines)
+        .map(|max_lines| max_lines - 1);
+    let is_on_overflow = node.has_text_ellipsis();
+    (is_on_overflow || last_line.is_some()).then_some(crate::text::EllipsisOptions {
+        width,
+        is_on_overflow,
+        last_line,
+    })
 }
 
 fn to_image_quality(image_rendering: ImageRendering) -> peniko::ImageQuality {
@@ -1116,7 +1181,9 @@ impl ElementCx<'_, '_> {
                 text_layout.layout.lines(),
                 self.context.dom,
                 transform,
+                self.scale,
                 self.node.id,
+                !text_layout.is_bidi,
             );
 
             // Render text selection highlight (if any) using cached selection ranges
@@ -1142,6 +1209,9 @@ impl ElementCx<'_, '_> {
                 crate::text::draw_caret(scene, &text_layout.layout, transform, offset, color);
             }
 
+            let ellipsis =
+                ellipsis_options(self.node, self.frame.content_box().width(), text_layout);
+
             // Render text
             let mut draw_text_context = self.context.draw_text_context.borrow_mut();
             crate::text::stroke_text(
@@ -1153,6 +1223,7 @@ impl ElementCx<'_, '_> {
                     scale: self.scale,
                     brush_override: None,
                     hint: self.visual_zoom == 1.0,
+                    ellipsis,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1245,6 +1316,7 @@ impl ElementCx<'_, '_> {
                     scale: self.scale,
                     brush_override,
                     hint: self.visual_zoom == 1.0,
+                    ellipsis: None,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1305,6 +1377,7 @@ impl ElementCx<'_, '_> {
                     scale: self.scale,
                     brush_override: None,
                     hint: self.visual_zoom == 1.0,
+                    ellipsis: None,
                 },
                 self.node.id,
                 &mut draw_text_context,

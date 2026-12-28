@@ -85,6 +85,10 @@ input {
     display: inline-block;
 }
 
+input:is([type=checkbox i], [type=radio i], [type=range i], [type=color i]) {
+    appearance: auto;
+}
+
 select:not([multiple]):not([size]),
 select:not([multiple])[size="1"],
 select:not([multiple])[size="0"] {
@@ -301,6 +305,23 @@ legend {
     display: block;
     padding-inline-start: 2px;
     padding-inline-end: 2px;
+}
+
+/* A legend is as wide as its content. */
+fieldset > legend {
+    justify-self: start;
+}
+
+fieldset > legend[align="left" i] {
+    justify-self: left;
+}
+
+fieldset > legend[align="center" i] {
+    justify-self: center;
+}
+
+fieldset > legend[align="right" i] {
+    justify-self: right;
 }
 
 option {

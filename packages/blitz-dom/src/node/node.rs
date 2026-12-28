@@ -496,6 +496,65 @@ impl Node {
         }
     }
 
+    /// The element whose properties for whole blocks apply to the lines in this one. The box
+    /// around text next to blocks has none of its own.
+    fn line_container(&self) -> Option<&Node> {
+        if self.is_anonymous() {
+            self.tree().get(self.parent?)
+        } else {
+            Some(self)
+        }
+    }
+
+    /// How many lines of text are shown (`line-clamp`)
+    pub fn max_lines(&self) -> Option<usize> {
+        let style = self.line_container()?.primary_styles()?;
+        let lines = style.get_box().line_clamp.max_lines.lines.as_ref()?.0;
+        usize::try_from(lines).ok().filter(|lines| *lines > 0)
+    }
+
+    /// Whether lines that are too long end with an ellipsis (`text-overflow`)
+    pub fn has_text_ellipsis(&self) -> bool {
+        use style::values::specified::text::TextOverflowSide;
+
+        let style = self.line_container().and_then(|node| node.primary_styles());
+        style.is_some_and(|style| {
+            style.clone_overflow_x() != Overflow::Visible
+                && style.clone_direction() == style::computed_values::direction::T::Ltr
+                && style.get_text().text_overflow.second == TextOverflowSide::Ellipsis
+        })
+    }
+
+    /// The `<legend>` of a `<fieldset>`, if it is shown on the border.
+    /// <https://html.spec.whatwg.org/multipage/rendering.html#rendered-legend>
+    pub fn rendered_legend(&self) -> Option<&Node> {
+        let is_html = |node: &Node, name| {
+            node.element_data().is_some_and(|element| {
+                element.name.ns == markup5ever::ns!(html) && element.name.local == name
+            })
+        };
+        if !is_html(self, local_name!("fieldset")) {
+            return None;
+        }
+        // Those in a slot count as if they were here.
+        let children = self.flat_children().iter().flat_map(|id| {
+            let child = self.tree().get(*id);
+            let slotted = child.filter(|child| is_html(child, local_name!("slot")));
+            let slotted = slotted.map_or(&[][..], |slot| slot.flat_children());
+            let slotted = slotted.iter().filter_map(|id| self.tree().get(*id));
+            child.into_iter().chain(slotted)
+        });
+        children
+            .filter(|child| is_html(child, local_name!("legend")))
+            .find(|child| {
+                child.primary_styles().is_some_and(|style| {
+                    !style.clone_display().is_none()
+                        && !style.clone_float().is_floating()
+                        && !style.clone_position().is_absolutely_positioned()
+                })
+            })
+    }
+
     /// Whether this node is a list item with a `list-style-position: outside` marker.
     pub fn has_outside_list_marker(&self) -> bool {
         self.element_data().is_some_and(|el| {
@@ -2022,6 +2081,7 @@ impl Node {
     ///
     /// Returns `None` for nodes that have their own layout box.
     pub fn inline_fragment_boxes(&self) -> Option<impl Iterator<Item = taffy::Rect<f32>> + '_> {
+        use crate::layout::inline::edges::{InlineEdge, InlineEdgeLengths};
         use parley::PositionedLayoutItem;
 
         if !self.is_non_atomic_inline() {
@@ -2091,6 +2151,31 @@ impl Node {
                         // typographic metrics would otherwise produce rects
                         // that clip the rendered glyphs. This matches the
                         // geometry used for text selection highlights.
+                        let y0 = line_metrics.block_min_coord;
+                        let y1 = line_metrics.block_max_coord;
+                        union(&mut line_rect, x0, y0, x1, y1);
+                    }
+                    PositionedLayoutItem::InlineBox(inline_box)
+                        if let Some((element, edge)) = InlineEdge::of_box(inline_box.id) =>
+                    {
+                        if !is_in_target(element) {
+                            continue;
+                        }
+                        // The margins of the target aren't in its box, unlike those of others.
+                        let margin = if element == self.id {
+                            let style = self.primary_styles();
+                            let lengths = style.map(|style| InlineEdgeLengths::new(&style, edge));
+                            lengths.unwrap_or_default().margin.max(0.0) * scale
+                        } else {
+                            0.0
+                        };
+                        let margin = margin.min(inline_box.width);
+                        let (x0, x1) = (inline_box.x, inline_box.x + inline_box.width);
+                        let (x0, x1) = if edge == InlineEdge::Start {
+                            (x0 + margin, x1)
+                        } else {
+                            (x0, x1 - margin)
+                        };
                         let y0 = line_metrics.block_min_coord;
                         let y1 = line_metrics.block_max_coord;
                         union(&mut line_rect, x0, y0, x1, y1);

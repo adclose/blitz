@@ -700,7 +700,11 @@ impl LayoutPassState<'_> {
                         } else {
                             // A flow-root does not participate in its parent's block context
                             let block_ctx = block_ctx.filter(|_| display == Display::Block);
-                            compute_block_layout(self, node_id, inputs, block_ctx)
+                            let output = compute_block_layout(self, node_id, inputs, block_ctx);
+                            if inputs.run_mode == RunMode::PerformLayout {
+                                self.raise_legend(dom_node_id(node_id), inputs.parent_size.width);
+                            }
+                            output
                         }
                     }
                     Display::Flex => {
@@ -708,9 +712,13 @@ impl LayoutPassState<'_> {
                         {
                             self.current_align_axis_is_inline = node.is_column_flex_container();
                         }
-                        compute_flexbox_layout(self, node_id, inputs)
+                        self.with_preferred_height(node_id, inputs, |tree, inputs| {
+                            compute_flexbox_layout(tree, node_id, inputs)
+                        })
                     }
-                    Display::Grid => compute_grid_layout(self, node_id, inputs),
+                    Display::Grid => self.with_preferred_height(node_id, inputs, |tree, inputs| {
+                        compute_grid_layout(tree, node_id, inputs)
+                    }),
                     Display::GridLanes => compute_grid_lanes_layout(self, node_id, inputs),
                     Display::None => taffy::LayoutOutput::HIDDEN,
                 }
@@ -719,6 +727,79 @@ impl LayoutPassState<'_> {
 
             _ => taffy::LayoutOutput::HIDDEN,
         }
+    }
+}
+
+impl LayoutPassState<'_> {
+    /// Lays out a flex or grid container. If its parent determines the width, `aspect-ratio`
+    /// gives it a height, unless the content needs more.
+    fn with_preferred_height(
+        &mut self,
+        node_id: NodeId,
+        mut inputs: taffy::LayoutInput,
+        compute: impl Fn(&mut Self, taffy::LayoutInput) -> taffy::LayoutOutput,
+    ) -> taffy::LayoutOutput {
+        use taffy::MaybeResolve as _;
+
+        let output = compute(self, inputs);
+        let (Some(width), None) = (
+            inputs.known_dimensions.width,
+            inputs.known_dimensions.height,
+        ) else {
+            return output;
+        };
+        let style = self.nodes[dom_node_id(node_id)].layout_style();
+        let Some(ratio) = style
+            .aspect_ratio()
+            .filter(|_| style.size().height.is_auto())
+        else {
+            return output;
+        };
+        let parent_size = inputs.parent_size;
+        let resolve = |rect: taffy::Rect<taffy::LengthPercentage>| {
+            rect.resolve_or_zero(parent_size.width, resolve_calc_value)
+        };
+        let insets = resolve(style.padding()) + resolve(style.border());
+        let height = match style.box_sizing() {
+            taffy::BoxSizing::BorderBox => width / ratio,
+            taffy::BoxSizing::ContentBox => {
+                let content_width = (width - insets.horizontal_axis_sum()).max(0.0);
+                content_width / ratio + insets.vertical_axis_sum()
+            }
+        };
+        let resolve = |length: taffy::LengthPercentageAuto| {
+            length.maybe_resolve(parent_size.height, resolve_calc_value)
+        };
+        let height = height.maybe_clamp(
+            resolve(style.min_size().height),
+            resolve(style.max_size().height),
+        );
+        drop(style);
+        if height <= output.size.height {
+            return output;
+        }
+        inputs.known_dimensions.height = Some(height);
+        compute(self, inputs)
+    }
+
+    /// The legend of a `<fieldset>` is at its top edge, where the border goes through its middle.
+    /// What comes after it stays below.
+    fn raise_legend(&mut self, node_id: blitz_traits::node_id::NodeId, parent_width: Option<f32>) {
+        let Some(legend) = self.nodes[node_id]
+            .rendered_legend()
+            .map(|legend| legend.id)
+        else {
+            return;
+        };
+        let style = self.nodes[node_id].layout_style();
+        let border = style
+            .border()
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        let padding = style
+            .padding()
+            .resolve_or_zero(parent_width, resolve_calc_value);
+        drop(style);
+        self.nodes[legend].unrounded_layout_mut().location.y -= border.top + padding.top;
     }
 }
 

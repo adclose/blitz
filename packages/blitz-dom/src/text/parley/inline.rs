@@ -6,6 +6,8 @@ use super::TextBrush;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InlineLayoutBoxKind {
     Inline,
+    /// The start or end of an element whose content is in the same lines
+    Edge,
     Floated,
     Absolute,
 }
@@ -38,6 +40,9 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
+    /// Whether some text goes from right to left. The sides of inline elements aren't placed
+    /// correctly between such text, so that they are left out.
+    pub is_bidi: bool,
 }
 
 impl TextLayout {
@@ -57,10 +62,13 @@ impl TextLayout {
         self.text
             .get(byte_index..)
             .is_some_and(|rest| rest.starts_with(INLINE_BOX_CHAR))
-            && self
-                .boxes
-                .iter()
-                .any(|b| b.text_index == byte_index && b.kind == InlineLayoutBoxKind::Inline)
+            && self.boxes.iter().any(|b| {
+                b.text_index == byte_index
+                    && matches!(
+                        b.kind,
+                        InlineLayoutBoxKind::Inline | InlineLayoutBoxKind::Edge
+                    )
+            })
     }
 
     /// The byte index in `text` of the U+FFFC character that stands in for `node_id`, if it is

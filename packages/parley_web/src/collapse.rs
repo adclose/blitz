@@ -108,6 +108,9 @@ pub(crate) struct Collapser {
     /// The collapsed text committed so far (pending white space isn't).
     text: String,
     ends_with_break: bool,
+    /// Whether there is an edge of a span at the end of the text, after a space or at the start of
+    /// a line, so that no other space follows.
+    drops_space: bool,
     pending: Option<PendingWhiteSpace>,
     /// The first of the current text node's changes not yet committed.
     next_change: usize,
@@ -174,6 +177,7 @@ impl Collapser {
     ) {
         self.map.begin_node(node);
         self.pending = None;
+        self.drops_space = false;
         let start = self.text.len();
         self.map.push(UnitKind::Identity, 0, start);
         self.text.push('\n');
@@ -191,6 +195,7 @@ impl Collapser {
     ) -> usize {
         self.map.begin_node(node);
         self.flush(runs);
+        self.drops_space = false;
         let index = self.text.len();
         self.map.push(UnitKind::Variable, 0, index);
         self.text.push(INLINE_BOX_CHAR);
@@ -201,6 +206,29 @@ impl Collapser {
         });
         self.ends_with_break = false;
         self.map.end_node(1, self.text.len());
+        index
+    }
+
+    pub(crate) fn push_inline_edge(
+        &mut self,
+        runs: &mut StyleRunBuilder<'_, impl Brush>,
+        style: SpanStyle,
+        inline_box: InlineBox,
+    ) -> usize {
+        let is_after_space = self.pending.is_some()
+            || self.text.is_empty()
+            || self.ends_with_break
+            || self.drops_space;
+        self.flush(runs);
+        let index = self.text.len();
+        self.text.push(INLINE_BOX_CHAR);
+        runs.push_style_run(style.style, index..self.text.len());
+        runs.push_inline_box(InlineBox {
+            index,
+            ..inline_box
+        });
+        self.ends_with_break = false;
+        self.drops_space = is_after_space;
         index
     }
 
@@ -345,7 +373,7 @@ impl Collapser {
         let Some(pending) = self.pending.take() else {
             return;
         };
-        if self.text.is_empty() || self.ends_with_break {
+        if self.text.is_empty() || self.ends_with_break || self.drops_space {
             return;
         }
         let start = self.text.len();
@@ -371,6 +399,7 @@ impl Collapser {
         range: Range<usize>,
         exact: UnitKind,
     ) {
+        self.drops_space = false;
         let (base, start) = (self.text.len(), range.start);
         let layout = |at: usize| base + at - start;
         // Changes before `range` were in collapsed white space.

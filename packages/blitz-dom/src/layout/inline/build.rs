@@ -10,6 +10,7 @@ use style::{
 };
 use stylo_taffy::CopyStyleGetters;
 
+use super::edges::{InlineEdge, InlineEdgeLengths, has_edges, has_rtl_text, no_break_at_edges};
 use crate::{
     NodeData,
     layout::list::BULLET_FONT_FAMILY,
@@ -140,11 +141,46 @@ pub(crate) fn build_inline_layout_into(
     boxes.clear();
 
     build_inline_children(&mut builder, boxes, nodes, root_node);
+    let has = |kind| boxes.iter().any(|inline_box| inline_box.kind == kind);
+    if has(InlineLayoutBoxKind::Edge) && !has(InlineLayoutBoxKind::Inline) {
+        builder.set_line_break_override(Some(&no_break_at_edges));
+    }
 
     let (text, offset_map) = builder.build_into(&mut text_layout.layout);
+    let is_rtl = root_node
+        .primary_styles()
+        .is_some_and(|style| !style.writing_mode.is_bidi_ltr());
+    text_layout.is_bidi = has(InlineLayoutBoxKind::Edge) && (is_rtl || has_rtl_text(&text));
     text_layout.text = text;
     text_layout.offset_map = offset_map;
     return;
+
+    /// Takes up the space for one side of an inline element.
+    fn push_edge(
+        builder: &mut Builder,
+        boxes: &mut Vec<InlineLayoutBox>,
+        node: &crate::Node,
+        edge: InlineEdge,
+    ) {
+        let style = node.primary_styles();
+        if !style.is_some_and(|style| InlineEdgeLengths::new(&style, edge).width() > 0.0) {
+            return;
+        }
+        // The width is set by the layout.
+        let inline_box = InlineBox {
+            id: edge.id(node.id),
+            index: 0,
+            width: 0.0,
+            height: 0.0,
+            baseline: None,
+            vertical_align: Default::default(),
+        };
+        boxes.push(InlineLayoutBox {
+            node_id: node.id,
+            text_index: builder.push_inline_edge(inline_box),
+            kind: InlineLayoutBoxKind::Edge,
+        });
+    }
 
     fn build_inline_children(
         builder: &mut Builder,
@@ -232,7 +268,15 @@ pub(crate) fn build_inline_layout_into(
                                     ..Default::default()
                                 });
                             builder.push_span(style, text_transform);
+                            push_edge(builder, boxes, node, InlineEdge::Start);
                             build_inline_children(builder, boxes, nodes, node);
+                            push_edge(builder, boxes, node, InlineEdge::End);
+                            builder.pop_span();
+                        } else if let Some(style) = style.filter(|style| has_edges(style)) {
+                            let style = stylo_to_parley::style(node.id, style);
+                            builder.push_span(style, text_transform);
+                            push_edge(builder, boxes, node, InlineEdge::Start);
+                            push_edge(builder, boxes, node, InlineEdge::End);
                             builder.pop_span();
                         }
                     }
