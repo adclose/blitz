@@ -4,10 +4,13 @@
 //!   descriptors, which a backend registers a web font by, in [`parlance`]'s font value types.
 
 mod fonts;
+mod substitutes;
 
 pub use parlance;
 
 pub use fonts::{FaceDescriptors, FontFaceOverrides};
+pub(crate) use substitutes::substitutes;
+pub use substitutes::use_browser_default_fonts;
 
 pub(crate) mod parley;
 #[cfg(feature = "svg")]

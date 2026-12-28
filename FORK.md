@@ -150,6 +150,15 @@ To run it: `cargo run -rp browser --no-default-features --features strict-rust,j
 - The parts of sliders and `<progress>` can be styled, by the names that Chrome, Safari and Firefox have for them, and
   `-webkit-line-clamp` works in stylesheets.
 - Gradients with several hard edges, towards corners, with hints, and in other color spaces like `in oklch`.
+- Collapsing table borders: the borders of cells, rows, groups, columns and the table compete as the standard says.
+  Tables have captions, and cells fill their rows. Content of a table that isn't in a cell gets an anonymous one, and
+  cells without a table get a table. Cells in a row aren't aligned by their baselines yet.
+- `position: relative` moves inline elements, such as `<sub>` and `<sup>` with most CSS resets.
+- `counter()`, `counters()` and quotation marks in generated text, all numeric and alphabetic list styles, tab stops,
+  hyphens at `&shy;`, and the filters `blur()` and `drop-shadow()` in the browser. `@counter-style`, `::first-letter` and `::first-line` are missing.
+- Buttons, text fields and other controls have the fonts, sizes and looks that they have in Chrome.
+- On Linux, fonts with the same metrics replace Arial, Times New Roman, Courier New and some others. The browser uses
+  the first two for `sans-serif` and `serif`, as Chrome does.
 
 ## Pull requests merged from upstream contributors
 

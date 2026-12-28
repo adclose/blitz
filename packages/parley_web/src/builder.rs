@@ -6,8 +6,8 @@ use parley::{
     StyleProperty, StyleRunBuilder, TextStyle,
 };
 
-use crate::collapse::{Collapser, SpanStyle, WhiteSpace};
-use crate::{CaseTransform, TextOffsetMap, TextTransformer};
+use crate::collapse::{Collapser, SpanStyle, WhiteSpace, is_collapsible, is_segment_break};
+use crate::{CaseTransform, TextChange, TextOffsetMap, TextTransformer};
 
 /// Buffers an [`InlineBuilder`] reuses between inline formatting contexts. Keep one around and
 /// pass it to each [`InlineBuilder::new`] to avoid reallocating them for every context.
@@ -30,6 +30,8 @@ pub struct InlineBuilder<'a, B: Brush> {
     runs: StyleRunBuilder<'a, B>,
     scratch: &'a mut InlineBuilderScratch,
     collapser: Collapser,
+    /// The distance between tab stops, in characters
+    tab_size: usize,
 }
 
 #[derive(Debug)]
@@ -68,7 +70,13 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
             runs,
             scratch,
             collapser: Collapser::with_text(text),
+            tab_size: 8,
         }
+    }
+
+    /// Sets the distance between tab stops, in characters.
+    pub fn set_tab_size(&mut self, tab_size: usize) {
+        self.tab_size = tab_size;
     }
 
     /// Opens a span nested in the current span, styled `style` and transformed with
@@ -152,6 +160,12 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
             self.collapser.text(),
             self.collapser.has_pending_whitespace(),
         );
+        let expanded = (text.contains('\t') && !is_collapsible(white_space.collapse, '\t'))
+            .then(|| expand_tabs(self.collapser.text(), text, changes, self.tab_size));
+        let (text, changes) = match &expanded {
+            Some((text, changes)) => (text.as_str(), changes.as_slice()),
+            None => (text, changes),
+        };
         self.collapser.push_text(
             &mut self.runs,
             style,
@@ -261,4 +275,70 @@ impl<'a, B: Brush> InlineBuilder<'a, B> {
         self.runs.build_into(layout, &text);
         (text, map)
     }
+}
+
+/// Replaces tabs by as many spaces as there are up to the next tab stop. That is exact for fonts
+/// whose characters all have the same width.
+fn expand_tabs(
+    before: &str,
+    text: &str,
+    changes: &[TextChange],
+    tab_size: usize,
+) -> (String, Vec<TextChange>) {
+    let last_line = before.rsplit(is_segment_break).next().unwrap_or_default();
+    let mut column = last_line.chars().count();
+    let mut result = String::with_capacity(text.len() + 32);
+    let mut all_changes = Vec::with_capacity(changes.len() + 4);
+    let mut changes = changes.iter().peekable();
+    // The position in the source, which is the same text outside of changes
+    let mut source = 0;
+    let mut position = 0;
+    while position < text.len() {
+        if let Some(change) = changes.next_if(|change| change.text.start <= position) {
+            let part = &text[change.text.start..change.text.end];
+            let start = result.len();
+            result.push_str(part);
+            all_changes.push(TextChange {
+                source: change.source,
+                text: (start..result.len()).into(),
+            });
+            column += part.chars().count();
+            source = change.source.end;
+            position = change.text.end;
+            continue;
+        }
+        let Some(character) = text[position..].chars().next() else {
+            break;
+        };
+        let length = character.len_utf8();
+        if character == '\t' {
+            let width = match tab_size {
+                0 => 0,
+                size => size - column % size,
+            };
+            let start = result.len();
+            result.extend(std::iter::repeat_n(' ', width));
+            all_changes.push(TextChange {
+                source: (source..source + length).into(),
+                text: (start..result.len()).into(),
+            });
+            column += width;
+        } else {
+            result.push(character);
+            column = if is_segment_break(character) {
+                0
+            } else {
+                column + 1
+            };
+        }
+        source += length;
+        position += length;
+    }
+    for change in changes {
+        all_changes.push(TextChange {
+            source: change.source,
+            text: (result.len()..result.len()).into(),
+        });
+    }
+    (result, all_changes)
 }

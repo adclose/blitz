@@ -96,6 +96,14 @@ pub struct ElementData {
     /// does not exclude inline_layout_data
     pub list_item_data: Option<Box<ListItemLayout>>,
 
+    /// The widths of the borders of a table or of one of its cells, by physical side, if they
+    /// collapse
+    pub collapsed_border: Option<Box<taffy::Rect<f32>>>,
+
+    /// The baselines of an inline-level box for the sizes that it was measured with. The layout
+    /// cache only has the sizes.
+    pub(crate) measured_baselines: ThinVec<(taffy::Size<f32>, taffy::Baselines)>,
+
     /// The element's template contents (\<template\> elements only)
     pub template_contents: Option<NodeId>,
     /// The root of the element's shadow tree
@@ -311,6 +319,7 @@ impl std::fmt::Debug for ElementData {
             .field("mask_images", &self.mask_images)
             .field("inline_layout_data", &self.inline_layout_data)
             .field("list_item_data", &self.list_item_data)
+            .field("collapsed_border", &self.collapsed_border)
             .field("template_contents", &self.template_contents)
             .field("element_state", &self.element_state)
             .field("display_constructed_as", &self.display_constructed_as)
@@ -337,6 +346,8 @@ impl Clone for ElementData {
             mask_images: self.mask_images.clone(),
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
+            collapsed_border: self.collapsed_border.clone(),
+            measured_baselines: ThinVec::new(),
             template_contents: self.template_contents,
             shadow_root: None,
 
@@ -513,6 +524,8 @@ impl ElementData {
             presentational_hints: OnceLock::new(),
             inline_layout_data: None,
             list_item_data: None,
+            collapsed_border: None,
+            measured_baselines: ThinVec::new(),
             special_data: SpecialElementData::None,
             template_contents: None,
             shadow_root: None,
@@ -1129,7 +1142,7 @@ impl ElementData {
         self.name.local == local_name!("button") || self.is_button_input()
     }
 
-    pub(crate) fn is_button_input(&self) -> bool {
+    pub fn is_button_input(&self) -> bool {
         self.name.local == local_name!("input")
             && (matches!(self.attr(local_name!("type")), Some("button" | "submit"))
                 || self.is_reset_button())

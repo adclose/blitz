@@ -528,6 +528,7 @@ pub struct BaseDocument {
     /// The animated images that nodes may show
     pub(crate) image_playbacks: Vec<crate::animated_image::Playback>,
     pub(crate) image_cache: crate::image_cache::ImageCache,
+    pub(crate) generated_text: crate::layout::counters::GeneratedText,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
@@ -744,6 +745,7 @@ impl BaseDocument {
             deferred_construction_nodes: Vec::new(),
             image_playbacks: Vec::new(),
             image_cache: Default::default(),
+            generated_text: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -1677,6 +1679,10 @@ impl BaseDocument {
     pub fn create_node(&mut self, node_data: NodeData) -> NodeId {
         let tree_ptr = self.nodes.as_mut() as *mut NodeTree;
         let guard = self.guard.clone();
+        // Its quotation marks are generated.
+        if node_data.is_element_with_tag_name(&local_name!("q")) {
+            self.generated_text.require();
+        }
 
         let id = self
             .nodes
@@ -2079,6 +2085,9 @@ impl BaseDocument {
         allow_imports: AllowImportRules,
     ) -> DocumentStyleSheet {
         let css = &*crate::stylo::with_standard_names(css);
+        if origin != Origin::UserAgent {
+            self.generated_text.check_stylesheet(css);
+        }
         let data = Stylesheet::from_str(
             css,
             self.url.url_extra_data(),

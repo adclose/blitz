@@ -58,62 +58,6 @@ use taffy::Layout;
 /// element's own content.
 pub(super) const ALMOST_OPAQUE: f32 = 1.0 - f32::EPSILON;
 
-/// A view of the track positions reported by taffy in physical (left-to-right /
-/// top-to-bottom) order. Taffy reports tracks in logical order, which for RTL grid
-/// containers is physically reversed.
-#[derive(Clone, Copy)]
-pub(crate) struct PhysicalTracks<'a> {
-    positions: &'a [taffy::Line<f32>],
-    reversed: bool,
-}
-
-impl<'a> PhysicalTracks<'a> {
-    pub(crate) fn from_tracks<S: taffy::CheapCloneStr>(
-        tracks: &'a taffy::DetailedGridTracksInfo<S>,
-    ) -> Self {
-        let positions = tracks.positions.as_slice();
-        let reversed = positions
-            .first()
-            .zip(positions.last())
-            .is_some_and(|(first, last)| first.start > last.start);
-        Self {
-            positions,
-            reversed,
-        }
-    }
-
-    fn get(self, index: usize) -> taffy::Line<f32> {
-        if self.reversed {
-            self.positions[self.positions.len() - 1 - index]
-        } else {
-            self.positions[index]
-        }
-    }
-
-    /// Iterate track positions in physical order
-    pub(crate) fn iter(self) -> impl ExactSizeIterator<Item = taffy::Line<f32>> + 'a {
-        (0..self.positions.len()).map(move |index| self.get(index))
-    }
-
-    /// The physical start position of the first track
-    pub(crate) fn origin(self) -> f32 {
-        if self.positions.is_empty() {
-            0.0
-        } else {
-            self.get(0).start
-        }
-    }
-
-    /// Total distance from the start of the first track to the end of the last track
-    pub(crate) fn span(self) -> f32 {
-        if self.positions.is_empty() {
-            0.0
-        } else {
-            self.get(self.positions.len() - 1).end - self.get(0).start
-        }
-    }
-}
-
 /// A short-lived struct which holds a bunch of parameters for rendering a scene so
 /// that we don't have to pass them down as parameters
 pub struct BlitzDomPainter<'dom, 'a> {
@@ -478,6 +422,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         brush_override: Some(Color::BLACK),
                         hint: self.visual_zoom == 1.0,
                         ellipsis: ellipsis_options(node, width, layout),
+                        shifts: &layout.shifts,
+                        text: &layout.text,
                     },
                     node.id,
                     &mut self.draw_text_context.borrow_mut(),
@@ -725,7 +671,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 let unscrolled_transform = cx.transform;
 
                 let border_box = cx.frame.border_box_path().bounding_box();
-                let filter = convert_filters(&effects.filter.0, border_box).map(Arc::new);
+                // CSS filters aren't limited to a region, other than by the clip of the layer.
+                let filter_region = border_box.inflate(4096.0, 4096.0);
+                let filter = convert_filters(&effects.filter.0, filter_region).map(Arc::new);
                 let backdrop_filter =
                     convert_filters(&effects.backdrop_filter.0, border_box).map(Arc::new);
 
@@ -782,14 +730,16 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         if paints_own_box {
                             cx.draw_background(scene);
                             cx.draw_inset_box_shadow(scene);
+                            cx.draw_borders_of_positioned_cell(scene);
                         }
                         cx.draw_table_row_backgrounds(scene);
-                        cx.draw_table_borders(scene);
                         if paints_own_box {
                             if let Some(gap) = &gap {
                                 scene.push_clip_layer(Fill::EvenOdd, cx.transform, gap);
                             }
-                            cx.draw_border(scene);
+                            if node.collapsed_border().is_none() {
+                                cx.draw_border(scene);
+                            }
                             if gap.is_some() {
                                 scene.pop_layer();
                             }
@@ -852,6 +802,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     false => ChildrenPart::All,
                                 };
                                 cx.draw_children(scene, cx.transform, child_clip_rect, part);
+                                // They are above the backgrounds of the cells.
+                                cx.draw_table_borders(scene);
                             },
                         );
                         if has_unclipped {
@@ -927,9 +879,32 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         // todo: maybe cache this so we don't need to constantly be figuring it out
         // It is quite a bit of math to calculate during render/traverse
         // Also! we can cache the bezpaths themselves, saving us a bunch of work
-        let frame = create_css_rect(&style, &layout, scale);
-
+        let mut frame = create_css_rect(&style, &layout, scale);
         let element = node.element_data().unwrap();
+        if let blitz_dom::node::SpecialElementData::TableRoot(table) = &element.special_data {
+            // The captions are outside of the borders.
+            let heights = table.caption_heights();
+            frame.border_box.y0 += f64::from(heights.above) * scale;
+            frame.border_box.y1 -= f64::from(heights.below) * scale;
+        }
+        if let Some(radius) = border::native_border_radius(element, &style) {
+            // Only half of the border is drawn.
+            let half = Insets::uniform(scale);
+            let radius = Vec2::new(radius, radius) * scale;
+            let radii = NonUniformRoundedRectRadii {
+                top_left: radius,
+                top_right: radius,
+                bottom_right: radius,
+                bottom_left: radius,
+            };
+            let padding = Insets {
+                x0: frame.padding_width.x0 + scale,
+                y0: frame.padding_width.y0 + scale,
+                x1: frame.padding_width.x1 + scale,
+                y1: frame.padding_width.y1 + scale,
+            };
+            frame = CssBox::new(frame.border_box, half, padding, radii);
+        }
 
         ElementCx {
             context: self,
@@ -1226,7 +1201,7 @@ impl ElementCx<'_, '_> {
                 transform,
                 self.scale,
                 self.node.id,
-                !text_layout.is_bidi,
+                text_layout,
             );
 
             // Render text selection highlight (if any) using cached selection ranges
@@ -1267,6 +1242,8 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                     hint: self.visual_zoom == 1.0,
                     ellipsis,
+                    shifts: &text_layout.shifts,
+                    text: &text_layout.text,
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1360,6 +1337,8 @@ impl ElementCx<'_, '_> {
                     brush_override,
                     hint: self.visual_zoom == 1.0,
                     ellipsis: None,
+                    shifts: &[],
+                    text: "",
                 },
                 self.node.id,
                 &mut draw_text_context,
@@ -1421,6 +1400,8 @@ impl ElementCx<'_, '_> {
                     brush_override: None,
                     hint: self.visual_zoom == 1.0,
                     ellipsis: None,
+                    shifts: &[],
+                    text: "",
                 },
                 self.node.id,
                 &mut draw_text_context,

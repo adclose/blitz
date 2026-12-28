@@ -79,7 +79,7 @@ fn typing_updates_the_control_and_its_groups() {
     assert_eq!(ids(&harness, ":invalid"), "form set name");
     assert_eq!(ids(&harness, ":placeholder-shown"), "name");
     assert_eq!(ids(&harness, ":user-invalid"), "");
-    assert_eq!(harness.layout_rect("#name").width, 56.0);
+    assert_eq!(harness.layout_rect("#name").width, 58.0);
 
     harness.click("#name");
     harness.type_text("ab");
@@ -97,7 +97,7 @@ fn typing_updates_the_control_and_its_groups() {
     harness.pump();
     assert_eq!(ids(&harness, ":invalid"), "");
     assert_eq!(ids(&harness, ":user-valid"), "name");
-    assert_ne!(harness.layout_rect("#name").width, 56.0);
+    assert_ne!(harness.layout_rect("#name").width, 58.0);
 
     let form = harness.node("#form");
     harness.base_mut().reset_form(form);

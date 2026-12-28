@@ -159,6 +159,7 @@ pub use events::{
     ClickState, ControlPart, EventDriver, EventHandler, NoopEventHandler, range_thumb_radius,
 };
 pub use html::{DummyHtmlParserProvider, HtmlParserProvider};
+pub use layout::table::TableContext;
 pub use util::{Point, decode_font_bytes};
 
 /// Convenience builder for the one-font case: produces a [`FontContext`] with

@@ -12,11 +12,9 @@ pub trait ToColorColor {
 }
 impl ToColorColor for AbsoluteColor {
     fn as_srgb_color(&self) -> Color {
-        Color::new(
-            *self
-                .to_color_space(style::color::ColorSpace::Srgb)
-                .raw_components(),
-        )
+        let color = self.to_color_space(style::color::ColorSpace::Srgb);
+        // Colors outside of sRGB would overflow when they are mixed.
+        Color::new(color.raw_components().map(|it| it.clamp(0.0, 1.0)))
     }
 
     fn as_dynamic_color(&self) -> DynamicColor {

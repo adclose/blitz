@@ -119,6 +119,8 @@ impl BaseDocument {
             timer.record_time("mark_all");
         }
 
+        self.update_generated_text(root_node_id);
+
         // Propagate damage flags (from mutation and restyles) up and down the tree
         self.propagate_damage_flags(root_node_id);
         timer.record_time("damage");

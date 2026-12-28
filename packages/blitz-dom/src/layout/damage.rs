@@ -11,6 +11,7 @@ use crate::tree::NodeTree;
 use crate::{
     BaseDocument, net::ImageHandler, node::ImageResourceData, node::Status, util::ImageLayerKind,
 };
+use style::computed_values::border_collapse::T as BorderCollapse;
 use style::matching::StyleChange;
 use style::properties::ComputedValues;
 use style::properties::generated::longhands::position::computed_value::T as Position;
@@ -377,6 +378,20 @@ impl BaseDocument {
 //     }
 // }
 
+/// Whether a border that the table around it paints has the color of the text
+fn has_collapsed_border_in_text_color(style: &ComputedValues) -> bool {
+    let border = style.get_border();
+    style.clone_border_collapse() == BorderCollapse::Collapse
+        && [
+            (border.border_top_style, &border.border_top_color),
+            (border.border_right_style, &border.border_right_color),
+            (border.border_bottom_style, &border.border_bottom_color),
+            (border.border_left_style, &border.border_left_color),
+        ]
+        .iter()
+        .any(|(style, color)| !style.none_or_hidden() && color.as_absolute().is_none())
+}
+
 pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) -> RestyleDamage {
     let box_tree_needs_rebuild = || {
         let old_box = old.get_box();
@@ -462,6 +477,11 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
     // context when the table is constructed.
     let table_needs_rebuild = || {
         let display_inside = new.get_box().display.inside();
+        if new.get_box().display.outside() == DisplayOutside::TableCaption
+            && old.slow_clone_caption_side() != new.slow_clone_caption_side()
+        {
+            return true;
+        }
         if display_inside == DisplayInside::Table
             && (old.clone_border_spacing() != new.clone_border_spacing()
                 || old.clone_border_collapse() != new.clone_border_collapse()
@@ -482,7 +502,8 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
                 | DisplayInside::TableCell
         ) && (old.get_position() != new.get_position()
             || old.get_padding() != new.get_padding()
-            || old.get_border() != new.get_border())
+            || old.get_border() != new.get_border()
+            || has_collapsed_border_in_text_color(new) && old.clone_color() != new.clone_color())
     };
 
     #[allow(

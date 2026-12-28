@@ -10,6 +10,9 @@ pub(crate) enum InlineLayoutBoxKind {
     Edge,
     Floated,
     Absolute,
+    /// An element with `position: relative` whose content is in the same lines. Only used while
+    /// the layout is built.
+    Relative,
 }
 
 #[derive(Clone, Copy)]
@@ -40,12 +43,30 @@ pub struct TextLayout {
     pub content_box_subpixel_offset: taffy::Point<f32>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
+    /// The elements with `position: relative` whose content is in these lines, and how far they
+    /// are moved in CSS pixels, together with those around them. Outer ones are first.
+    pub shifts: Vec<(NodeId, taffy::Point<f32>)>,
     /// Whether some text goes from right to left. The sides of inline elements aren't placed
     /// correctly between such text, so that they are left out.
     pub is_bidi: bool,
 }
 
 impl TextLayout {
+    /// How far `node` in these lines is moved by `position: relative`.
+    pub fn shift_of(&self, node: &crate::Node) -> taffy::Point<f32> {
+        if self.shifts.is_empty() {
+            return taffy::Point::ZERO;
+        }
+        let mut next = Some(node);
+        while let Some(node) = next.filter(|node| !node.flags.is_inline_root()) {
+            if let Some((_, shift)) = self.shifts.iter().find(|(id, _)| *id == node.id) {
+                return *shift;
+            }
+            next = node.flat_parent().map(|id| node.with(id));
+        }
+        taffy::Point::ZERO
+    }
+
     pub fn new() -> Self {
         Default::default()
     }

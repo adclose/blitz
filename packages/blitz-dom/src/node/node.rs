@@ -65,6 +65,8 @@ bitflags! {
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
         /// Laid out as a separate root until removed from the top layer.
         const TOP_LAYER = 0b00010000;
+        /// Whether the node was a cell of a table when that was last constructed
+        const IS_TABLE_CELL = 0b01000000;
         /// Whether the node is the root of a shadow tree or a descendant of one, in the document or not
         const IS_IN_SHADOW_TREE = 0b00100000;
     }
@@ -701,6 +703,12 @@ impl Node {
     pub fn is_inline_with_only_block_children(&self) -> bool {
         self.flags
             .contains(NodeFlags::IS_INLINE_WITH_ONLY_BLOCK_CHILDREN)
+    }
+
+    /// Whether this is a `<details>` of which only the `<summary>` is shown
+    pub(crate) fn is_closed_details(&self) -> bool {
+        self.data.is_element_with_tag_name(&local_name!("details"))
+            && self.attr(local_name!("open")).is_none()
     }
 
     pub fn is_whitespace_node(&self) -> bool {
@@ -1450,6 +1458,11 @@ impl Node {
             .expect("layout_style() called on a node without computed styles");
 
         let mut flags = stylo_taffy::StyleFlags::empty();
+        if self.flags.contains(NodeFlags::IS_TABLE_CELL)
+            && styles.get_box().display.inside() == DisplayInside::TableCell
+        {
+            flags |= stylo_taffy::StyleFlags::IS_TABLE_CELL;
+        }
         if let Some(el) = self.data.downcast_element() {
             if crate::layout::replaced::is_replaced_element(&el.name.local) {
                 flags |= stylo_taffy::StyleFlags::IS_REPLACED;
@@ -1465,16 +1478,26 @@ impl Node {
             }
         }
 
+        let collapsed_border = self.collapsed_border();
         #[cfg(feature = "writing-mode")]
-        {
+        let mut style = {
             // Own-layout_wm by default: the node's own algorithm reads its style in its own axes
             let layout_wm = styles.writing_mode;
             stylo_taffy::TaffyStyloStyle::new_in(styles, flags, layout_wm)
-        }
+        };
         #[cfg(not(feature = "writing-mode"))]
-        {
-            stylo_taffy::TaffyStyloStyle::new(styles, flags)
-        }
+        let mut style = stylo_taffy::TaffyStyloStyle::new(styles, flags);
+        style.collapsed_border = collapsed_border;
+        style
+    }
+
+    /// The widths of the node's borders by physical side, if it is a table or a cell whose
+    /// borders collapse. The table paints them.
+    pub fn collapsed_border(&self) -> Option<taffy::Rect<f32>> {
+        let border = self.element_data()?.collapsed_border.as_deref()?;
+        // It stays when an element stops being a cell.
+        let inside = self.display_style()?.inside();
+        matches!(inside, DisplayInside::Table | DisplayInside::TableCell).then_some(*border)
     }
 
     /// The node's style for Taffy, expressed in the axes of the writing mode `layout_wm` (the writing
@@ -1925,11 +1948,17 @@ impl Node {
                 let scale = layout.scale();
                 let y = y - ild.block_offset;
 
-                if !clips_point
-                    && let Some((cluster, _side)) =
-                        Cluster::from_point_exact(layout, x * scale, y * scale)
-                {
-                    let node_id = cluster.style().brush.id;
+                // Text that was moved by `position: relative` is above the rest.
+                let shifts = ild.shifts.iter().rev().map(|(_, shift)| *shift);
+                let mut shifts = shifts.chain([taffy::Point::ZERO]);
+                let hit = shifts.find_map(|shift| {
+                    let (x, y) = (x - shift.x, y - shift.y);
+                    let (cluster, _) = Cluster::from_point_exact(layout, x * scale, y * scale)?;
+                    let id = cluster.style().brush.id;
+                    let node = self.tree().get(id)?;
+                    (ild.shift_of(node) == shift).then_some(id)
+                });
+                if !clips_point && let Some(node_id) = hit {
                     if let Some(text_node) = self.tree().get(node_id)
                         && !text_node.primary_styles().is_some_and(|style| {
                             style.clone_pointer_events() == PointerEvents::None
@@ -2142,8 +2171,9 @@ impl Node {
 
         let root_layout = inline_root.unrounded_layout();
         let content_box_inset = root_layout.padding + root_layout.border;
-        let origin_x = content_box_inset.left;
-        let origin_y = content_box_inset.top + inline_layout.block_offset;
+        let shift = inline_layout.shift_of(self);
+        let origin_x = content_box_inset.left + shift.x;
+        let origin_y = content_box_inset.top + inline_layout.block_offset + shift.y;
 
         fn union(acc: &mut Option<taffy::Rect<f32>>, left: f32, top: f32, right: f32, bottom: f32) {
             *acc = Some(match *acc {

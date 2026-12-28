@@ -27,6 +27,9 @@ pub(crate) struct Frame {
     ends: Vec<usize>,
     /// The bounds of layers that can only be drawn as a whole, as pixels in them depend on others
     indivisible: Vec<Rect>,
+    /// The clips with a filter in them, in ascending order. vello_cpu cuts the content of filters
+    /// in the wrong place if a clip around them is a rect.
+    clips_with_filters: Vec<usize>,
     viewport: Rect,
 }
 
@@ -77,6 +80,7 @@ impl Frame {
             bounds: vec![EMPTY; commands.len()],
             ends: Vec::new(),
             indivisible: Vec::new(),
+            clips_with_filters: Vec::new(),
             commands,
             viewport,
         };
@@ -85,6 +89,12 @@ impl Frame {
         let mut layers: Vec<OpenLayer> = Vec::new();
         for index in 0..frame.commands.len() {
             let clip = layers.last().map_or(viewport, |layer| layer.clip);
+            if let RenderCommand::PushLayer(cmd) = &frame.commands[index]
+                && cmd.filter.is_some()
+            {
+                let around = layers.iter().map(|layer| layer.index);
+                frame.clips_with_filters.extend(around);
+            }
             let mut open = |own_clip: Rect, fixed_bounds: Option<Rect>| {
                 layers.push(OpenLayer {
                     index,
@@ -133,6 +143,8 @@ impl Frame {
             let end = frame.commands.len() - 1;
             frame.close(layer, end, &mut layers);
         }
+        frame.clips_with_filters.sort_unstable();
+        frame.clips_with_filters.dedup();
         frame
     }
 
@@ -218,7 +230,8 @@ impl Frame {
                 index = self.ends[index] + 1;
                 continue;
             }
-            draw_command(painter, command, offset);
+            let has_filter = self.clips_with_filters.binary_search(&index).is_ok();
+            draw_command(painter, command, offset, !has_filter);
             index += 1;
         }
     }
@@ -408,7 +421,12 @@ fn as_rect(path: &BezPath) -> Option<Rect> {
         .then(|| Rect::new(a.x, a.y, c.x, c.y))
 }
 
-fn draw_command(painter: &mut impl PaintScene, command: &RenderCommand, offset: Affine) {
+fn draw_command(
+    painter: &mut impl PaintScene,
+    command: &RenderCommand,
+    offset: Affine,
+    can_clip_to_rect: bool,
+) {
     match command {
         RenderCommand::PushLayer(cmd) => painter.push_layer(
             cmd.fill,
@@ -419,10 +437,12 @@ fn draw_command(painter: &mut impl PaintScene, command: &RenderCommand, offset: 
             cmd.filter.clone(),
             cmd.backdrop_filter.clone(),
         ),
-        RenderCommand::PushClipLayer(cmd) => match as_rect(&cmd.clip) {
-            Some(rect) => painter.push_clip_layer(cmd.fill, offset * cmd.transform, &rect),
-            None => painter.push_clip_layer(cmd.fill, offset * cmd.transform, &cmd.clip),
-        },
+        RenderCommand::PushClipLayer(cmd) => {
+            match as_rect(&cmd.clip).filter(|_| can_clip_to_rect) {
+                Some(rect) => painter.push_clip_layer(cmd.fill, offset * cmd.transform, &rect),
+                None => painter.push_clip_layer(cmd.fill, offset * cmd.transform, &cmd.clip),
+            }
+        }
         RenderCommand::PushMaskLayer(cmd) => match as_rect(&cmd.clip) {
             Some(rect) => {
                 painter.push_mask_layer(cmd.fill, cmd.mode, offset * cmd.transform, &rect)

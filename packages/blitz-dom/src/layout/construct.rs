@@ -69,6 +69,8 @@ pub(crate) enum ConstructionTaskResultData {
 pub(crate) struct LayoutChildren {
     pub(crate) children: ThinVec<NodeId>,
     pub(crate) anonymous_block_id: Option<NodeId>,
+    /// Whether that one is a table for parts of tables that have none
+    is_anonymous_table: bool,
     /// All anonymous blocks created while collecting these layout children.
     ///
     /// These are recorded on the container node so they can be deallocated the
@@ -115,6 +117,7 @@ impl LayoutChildren {
         }
 
         self.anonymous_block_id = None;
+        self.is_anonymous_table = false;
     }
 
     fn push_wrapped(
@@ -123,64 +126,112 @@ impl LayoutChildren {
         child_id: NodeId,
         doc: &mut BaseDocument,
     ) {
+        if self.is_anonymous_table {
+            if doc.nodes[child_id].is_collapsible_whitespace_node() {
+                return;
+            }
+            self.maybe_push_anon_block(doc);
+        }
         if self.anonymous_block_id.is_none() {
-            self.create_anonymous_block(container_node_id, doc);
+            let pseudo = &PseudoElement::ServoAnonymousBox;
+            self.create_anonymous_block(container_node_id, pseudo, doc);
         }
         doc.nodes[self.anonymous_block_id.unwrap()]
             .children
             .push(child_id);
     }
 
-    fn create_anonymous_block(&mut self, container_node_id: NodeId, doc: &mut BaseDocument) {
-        use style::selector_parser::PseudoElement;
-
-        const NAME: QualName = QualName {
-            prefix: None,
-            ns: ns!(html),
-            local: local_name!("div"),
-        };
-        let node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
-            NAME,
-            Vec::new(),
-        ))));
-
-        // Set style data
-        let parent_style = doc.nodes[container_node_id].primary_styles().unwrap();
-        let read_guard = doc.guard.read();
-        let guards = StylesheetGuards::same(&read_guard);
-        let style = doc.stylist.style_for_anonymous::<BlitzNode>(
-            &guards,
-            &PseudoElement::ServoAnonymousBox,
-            &parent_style,
-        );
-        let mut stylo_element_data = StyloElementData {
-            damage: ALL_DAMAGE,
-            ..Default::default()
-        };
-        drop(parent_style);
-
-        stylo_element_data.styles.primary = Some(style);
-        stylo_element_data.set_restyled();
-
-        *doc.nodes[node_id]
-            .stylo_element_data_mut()
-            .ensure_init_mut() = stylo_element_data;
-
-        if doc.nodes[container_node_id]
-            .flags
-            .contains(NodeFlags::IS_IN_DOCUMENT)
-        {
-            doc.nodes[node_id].flags.insert(NodeFlags::IS_IN_DOCUMENT);
-        }
-        doc.nodes[node_id].parent = Some(container_node_id);
-        doc.nodes[node_id]
-            .layout_parent
-            .set(Some(container_node_id));
-
+    fn create_anonymous_block(
+        &mut self,
+        container_node_id: NodeId,
+        pseudo: &PseudoElement,
+        doc: &mut BaseDocument,
+    ) {
+        let node_id = create_anonymous_box(doc, container_node_id, pseudo);
         self.children.push(node_id);
         self.anonymous_block_id = Some(node_id);
+        self.is_anonymous_table = *pseudo == PseudoElement::ServoAnonymousTable;
         self.anonymous_blocks.push(node_id);
     }
+
+    /// Adds a cell, a row or another part of a table that has no table around it. Neighbors share
+    /// an anonymous one.
+    fn push_table_part(
+        &mut self,
+        container_node_id: NodeId,
+        child_id: NodeId,
+        doc: &mut BaseDocument,
+    ) {
+        if !self.is_anonymous_table {
+            self.maybe_push_anon_block(doc);
+            let pseudo = &PseudoElement::ServoAnonymousTable;
+            self.create_anonymous_block(container_node_id, pseudo, doc);
+        }
+        doc.nodes[self.anonymous_block_id.unwrap()]
+            .children
+            .push(child_id);
+    }
+}
+
+/// Whether a node needs a table around it. Images and the like are never parts of tables.
+fn is_table_part(node: &Node, display: Display) -> bool {
+    matches!(
+        display.outside(),
+        DisplayOutside::InternalTable | DisplayOutside::TableCaption
+    ) && node
+        .element_data()
+        .is_some_and(|element| !is_inline_box_element(&element.name.local))
+}
+
+/// Creates a box for children of the container that isn't in the document. It has the inherited
+/// styles of the container.
+pub(super) fn create_anonymous_box(
+    doc: &mut BaseDocument,
+    container_node_id: NodeId,
+    pseudo: &PseudoElement,
+) -> NodeId {
+    const NAME: QualName = QualName {
+        prefix: None,
+        ns: ns!(html),
+        local: local_name!("div"),
+    };
+    let node_id = doc.create_node(NodeData::AnonymousBlock(Box::new(ElementData::new(
+        NAME,
+        Vec::new(),
+    ))));
+
+    // Set style data
+    let parent_style = doc.nodes[container_node_id].primary_styles().unwrap();
+    let read_guard = doc.guard.read();
+    let guards = StylesheetGuards::same(&read_guard);
+    let style = doc
+        .stylist
+        .style_for_anonymous::<BlitzNode>(&guards, pseudo, &parent_style);
+    let mut stylo_element_data = StyloElementData {
+        damage: ALL_DAMAGE,
+        ..Default::default()
+    };
+    drop(parent_style);
+
+    stylo_element_data.styles.primary = Some(style);
+    stylo_element_data.set_restyled();
+
+    *doc.nodes[node_id]
+        .stylo_element_data_mut()
+        .ensure_init_mut() = stylo_element_data;
+
+    if doc.nodes[container_node_id]
+        .flags
+        .contains(NodeFlags::IS_IN_DOCUMENT)
+    {
+        doc.nodes[node_id].flags.insert(NodeFlags::IS_IN_DOCUMENT);
+    }
+    doc.nodes[node_id].parent = Some(container_node_id);
+    doc.nodes[node_id]
+        .layout_parent
+        .set(Some(container_node_id));
+
+    node_id
 }
 
 fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node) {
@@ -245,6 +296,10 @@ fn push_hoisted_child(
         return;
     }
     if let Some(wrap_ctx) = wrap {
+        if is_table_part(child, child_display) {
+            out.push_table_part(wrap_ctx.container_node_id, child_id, doc);
+            return;
+        }
         let display_outside = if child.is_or_contains_block() {
             DisplayOutside::Block
         } else {
@@ -307,6 +362,8 @@ struct FlowClassification {
     all_inline: bool,
     all_out_of_flow: bool,
     has_contents: bool,
+    /// Whether there are parts of a table, which need a table around them
+    has_table_parts: bool,
     /// An in-flow inline-level child that is laid out in an anonymous block (text, or an inline box without block content).
     has_inline_level: bool,
 }
@@ -318,6 +375,7 @@ impl Default for FlowClassification {
             all_inline: true,
             all_out_of_flow: true,
             has_contents: false,
+            has_table_parts: false,
             has_inline_level: false,
         }
     }
@@ -393,6 +451,7 @@ fn classify_flow_children(
             }
 
             classification.all_out_of_flow = false;
+            classification.has_table_parts |= is_table_part(child, display);
             match display.outside() {
                 DisplayOutside::None => {}
                 DisplayOutside::Block
@@ -544,6 +603,22 @@ fn collect_layout_children_with_wrap(
         collect_list_item_children(doc, &mut index, reversed, container_node_id);
     }
 
+    if doc.nodes[container_node_id].is_closed_details() {
+        let node = &doc.nodes[container_node_id];
+        // The style of the other elements hides them, but not text.
+        let children = node.flat_children().iter().copied();
+        let children = children.filter(|&child| doc.nodes[child].is_element());
+        let children = node
+            .before()
+            .into_iter()
+            .chain(children)
+            .chain(node.after());
+        for child in children.collect::<Vec<_>>() {
+            out.push(child, doc);
+        }
+        return;
+    }
+
     // Skip further construction if the node has no children or psuedo-children, unless it
     // has an outside list marker (which needs a line box of its own, so an inline layout).
     {
@@ -611,7 +686,8 @@ fn collect_layout_children_with_wrap(
         }
 
         DisplayInside::Table => {
-            let (table_context, tlayout_children) = build_table_context(doc, container_node_id);
+            let (table_context, tlayout_children) =
+                build_table_context(doc, container_node_id, out);
             #[allow(clippy::arc_with_non_send_sync)]
             let data = SpecialElementData::TableRoot(Arc::new(table_context));
             doc.nodes[container_node_id]
@@ -622,22 +698,10 @@ fn collect_layout_children_with_wrap(
                 .downcast_element_mut()
                 .unwrap()
                 .special_data = data;
-            if let Some(before) = doc.nodes[container_node_id].before() {
-                out.push(before, doc);
-            }
             out.extend(&tlayout_children, doc);
-            if let Some(after) = doc.nodes[container_node_id].after() {
-                out.push(after, doc);
-            }
         }
 
-        // Flow, FlowRoot and TableCell, plus internal table displays (row,
-        // row group, column, ...) occurring outside of a table. Blitz does
-        // not yet generate anonymous table wrapper boxes for the latter, so
-        // they are laid out as flow containers, which crucially ensures
-        // their text children get wrapped rather than being pushed as bare
-        // layout children (text nodes carry no style and cannot be laid out
-        // as block/flex/grid items).
+        // Flow, FlowRoot and TableCell
         _ => {
             let mut classification = FlowClassification::default();
             classify_flow_children(doc, container_node_id, &mut classification);
@@ -692,7 +756,10 @@ fn collect_layout_children_with_wrap(
 
             // If the children are either all inline or all block then simply return the regular children
             // as the layout children
-            if classification.all_block & !classification.has_contents {
+            if classification.all_block
+                && !classification.has_contents
+                && !classification.has_table_parts
+            {
                 return push_non_whitespace_children_and_pseudos(
                     &mut out.children,
                     &doc.nodes[container_node_id],
@@ -734,7 +801,7 @@ fn pe_content_text(style: &style::properties::ComputedValues) -> Option<String> 
     }
 }
 
-fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
+pub(super) fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
     let (before_style, after_style, before_node_id, after_node_id) = {
         let node = &doc.nodes[node_id];
 
@@ -759,6 +826,10 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
         (1, before_style, before_node_id),
         (0, after_style, after_node_id),
     ] {
+        let generated = |doc: &BaseDocument, style: &style::properties::ComputedValues| {
+            let text = doc.generated_text.get(node_id, idx);
+            text.map(str::to_owned).or_else(|| pe_content_text(style))
+        };
         // Delete psuedo element if it exists but shouldn't
         if let (Some(pe_node_id), None) = (pe_node_id, &pe_style) {
             doc.remove_and_drop_pe(pe_node_id);
@@ -780,7 +851,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
                     .insert(NodeFlags::IS_IN_DOCUMENT);
             }
 
-            if let Some(text) = pe_content_text(pe_style) {
+            if let Some(text) = generated(doc, pe_style) {
                 let text_node_id = doc.create_text_node(&text);
                 doc.nodes[text_node_id].parent = Some(new_node_id);
                 doc.nodes[new_node_id].children.push(text_node_id);
@@ -811,7 +882,7 @@ fn flush_pseudo_elements(doc: &mut BaseDocument, node_id: NodeId) {
             // the style-pointer comparison below, as the pseudo-element's style may
             // already have been updated by `sync_pseudo_element_styles` during the
             // style traversal without the text having been updated.
-            let new_text = pe_content_text(&pe_style);
+            let new_text = generated(doc, &pe_style);
             let existing_text_node_id = doc.nodes[pe_node_id]
                 .children
                 .first()
@@ -932,6 +1003,10 @@ fn collect_complex_layout_children(
                 });
                 collect_layout_children_with_wrap(doc, child_id, out, wrap)
             }
+        } else if child_flow == ChildFlow::Block
+            && is_table_part(&doc.nodes[child_id], *child_display)
+        {
+            out.push_table_part(container_node_id, child_id, doc);
         }
         // Push nodes that need wrapping into the current "anonymous block container".
         // If there is not an open one then we create one.

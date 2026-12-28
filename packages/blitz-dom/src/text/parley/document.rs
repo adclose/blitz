@@ -25,7 +25,14 @@ fn query_for_font_styles<'a>(
     query.set_families(
         families
             .iter()
-            .map(stylo_to_parley::query_font_family)
+            .flat_map(|family| {
+                let substitutes = stylo_to_parley::substitute_families(family);
+                std::iter::once(stylo_to_parley::query_font_family(family)).chain(
+                    substitutes
+                        .iter()
+                        .map(|name| parley::fontique::QueryFamily::Named(name)),
+                )
+            })
             .chain(fallback.map(parley::fontique::QueryFamily::Generic)),
     );
     query.set_attributes(Attributes {
@@ -34,6 +41,49 @@ fn query_for_font_styles<'a>(
         style: stylo_to_parley::font_style(font_styles.font_style),
     });
     query
+}
+
+/// What the size of a text field without a width or height depends on
+pub(crate) struct TextFieldMetrics {
+    /// The width of an average character
+    pub(crate) average_width: f32,
+    /// The width of the widest character
+    pub(crate) max_width: f32,
+    /// The height of a line with `line-height: normal`
+    pub(crate) line_height: f32,
+}
+
+/// The metrics of the first font of an element, like Chrome uses them
+pub(crate) fn text_field_metrics(
+    font_ctx: &mut FontContext,
+    font_styles: &FontStyles,
+    font_size: f32,
+) -> Option<TextFieldMetrics> {
+    use parley::fontique::QueryStatus;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::metrics::Metrics;
+
+    let mut query = query_for_font_styles(font_ctx, font_styles);
+    let mut result = None;
+    query.matches_with(|font| {
+        let Ok(font) = skrifa::FontRef::from_index(font.blob.as_ref(), font.index) else {
+            return QueryStatus::Continue;
+        };
+        if font.charmap().map('x').is_none() {
+            return QueryStatus::Continue;
+        }
+        let metrics = Metrics::new(&font, Size::new(font_size), LocationRef::default());
+        let average_width = metrics.average_width.unwrap_or(font_size * 0.5);
+        result = Some(TextFieldMetrics {
+            average_width: average_width.max(average_width.round()),
+            max_width: metrics
+                .bounds
+                .map_or(average_width, |it| (it.x_max - it.x_min).round()),
+            line_height: metrics.ascent.round() - metrics.descent.round() + metrics.leading,
+        });
+        QueryStatus::Stop
+    });
+    result
 }
 
 #[derive(Clone)]

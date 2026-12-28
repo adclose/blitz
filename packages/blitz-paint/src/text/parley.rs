@@ -49,8 +49,9 @@ pub(crate) fn draw_inline_backgrounds<'a>(
     transform: Affine,
     scale: f64,
     inline_root_id: NodeId,
-    has_borders: bool,
+    text_layout: &blitz_dom::node::TextLayout,
 ) {
+    let has_borders = !text_layout.is_bidi;
     let mut fragments: Vec<InlineFragment> = Vec::new();
     for line in lines {
         fragments.clear();
@@ -159,6 +160,10 @@ pub(crate) fn draw_inline_backgrounds<'a>(
         for fragment in &fragments {
             let (y0, y1) = fragment.y.unwrap_or(line_y);
             let content = Rect::new(fragment.x0, y0, fragment.x1, y1);
+            let node = doc.get_node(fragment.node_id);
+            let shift = node.map_or(taffy::Point::ZERO, |node| text_layout.shift_of(node));
+            let shift = kurbo::Vec2::new(f64::from(shift.x), f64::from(shift.y)) * scale;
+            let content = content + shift;
             draw_inline_fragment(
                 scene,
                 doc,
@@ -349,6 +354,8 @@ fn inline_opacity(doc: &BaseDocument, node_id: NodeId, inline_root_id: NodeId) -
 pub(crate) struct RunRecord {
     pub(crate) fill_color: Color,
     pub(crate) shadows: Option<Arc<[ResolvedTextShadow]>>,
+    /// How far `position: relative` moves it
+    pub(crate) shift: kurbo::Vec2,
 }
 
 /// Reusable scratch storage for drawing text across all inline formatting contexts in a
@@ -363,7 +370,11 @@ pub(crate) struct DrawTextContext {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct TextPaintOptions {
+pub(crate) struct TextPaintOptions<'a> {
+    /// The text of the layout, to find lines that end with a soft hyphen
+    pub text: &'a str,
+    /// The elements that `position: relative` moves, and how far in CSS pixels
+    pub shifts: &'a [(NodeId, taffy::Point<f32>)],
     pub scale: f64,
     pub brush_override: Option<Color>,
     pub hint: bool,
@@ -395,6 +406,8 @@ pub(crate) fn stroke_text<'a>(
         brush_override,
         hint,
         ellipsis,
+        shifts,
+        text,
     } = options;
     let DrawTextContext {
         stack,
@@ -472,6 +485,14 @@ pub(crate) fn stroke_text<'a>(
                     Some(parent) => parent.opacity * entry.opacity,
                     None => entry.opacity,
                 };
+                entry.shift = match shifts.iter().find(|(id, _)| *id == node_id) {
+                    Some((_, shift)) => {
+                        kurbo::Vec2::new(f64::from(shift.x), f64::from(shift.y)) * scale
+                    }
+                    None => stack
+                        .last()
+                        .map_or(kurbo::Vec2::ZERO, |parent| parent.shift),
+                };
                 if entry.opacity < 1.0 {
                     entry.fill_color = entry.fill_color.multiply_alpha(entry.opacity);
                     if let Some(deco) = entry.decoration.as_mut() {
@@ -489,16 +510,17 @@ pub(crate) fn stroke_text<'a>(
             // top): both inherit, so the innermost inline element already carries the
             // right values. Shadows are not part of a `background-clip: text` mask, so
             // they are dropped when the brush is overridden.
-            let (fill_color, shadows) = stack
+            let (fill_color, shadows, shift) = stack
                 .last()
-                .map(|e| (e.fill_color, e.text_shadows.clone()))
-                .unwrap_or((Color::BLACK, None));
+                .map(|e| (e.fill_color, e.text_shadows.clone(), e.shift))
+                .unwrap_or((Color::BLACK, None, kurbo::Vec2::ZERO));
             let fill_color = brush_override.unwrap_or(fill_color);
             let shadows = shadows.filter(|_| brush_override.is_none());
             line_has_shadows |= shadows.is_some();
             run_records.push(RunRecord {
                 fill_color,
                 shadows,
+                shift,
             });
 
             // Accumulate this run's contribution to each decorating box on its ancestor
@@ -530,6 +552,7 @@ pub(crate) fn stroke_text<'a>(
                         deco_boxes.push(LineDecoration {
                             node_id: entry.node_id,
                             deco: entry.decoration.clone().unwrap(),
+                            shift: entry.shift,
                             min_x: f64::INFINITY,
                             max_x: f64::NEG_INFINITY,
                             own: None,
@@ -556,6 +579,7 @@ pub(crate) fn stroke_text<'a>(
                 let acc = composing.get_or_insert_with(|| LineDecoration {
                     node_id: run_node_id,
                     deco: ResolvedDecoration::composition_underline(fill_color),
+                    shift,
                     min_x: f64::INFINITY,
                     max_x: f64::NEG_INFINITY,
                     own: None,
@@ -593,8 +617,36 @@ pub(crate) fn stroke_text<'a>(
             draw_with_ellipsis(scene, &line, run_records, transform, hint, max_x);
         } else {
             for (glyph_run, record) in glyph_runs(&line).zip(run_records.iter()) {
+                let transform = transform.pre_translate(record.shift);
                 draw_glyph_run(scene, &glyph_run, record.fill_color, transform, hint);
             }
+        }
+
+        let is_hyphenated = text
+            .get(..line.text_range().end)
+            .is_some_and(|text| text.ends_with('\u{ad}'));
+        if is_hyphenated
+            && let Some((glyph_run, record)) = glyph_runs(&line).zip(run_records.iter()).last()
+        {
+            let mut x = glyph_run.offset() + glyph_run.advance();
+            let y = glyph_run.baseline();
+            let glyphs = glyphs_of(&glyph_run, '-', 1);
+            let glyphs = glyphs.into_iter().map(|(id, advance)| {
+                let glyph = anyrender::Glyph { id, x, y };
+                x += advance;
+                glyph
+            });
+            let glyphs: SmallVec<[anyrender::Glyph; 3]> = glyphs.collect();
+            let transform = transform.pre_translate(record.shift);
+            let color = record.fill_color;
+            draw_glyphs(
+                scene,
+                &glyph_run,
+                glyphs.into_iter(),
+                color,
+                transform,
+                hint,
+            );
         }
 
         // Pass 4: decorations, on top of the glyphs.
@@ -645,6 +697,7 @@ fn draw_with_ellipsis(
     let mut last = None;
     for (glyph_run, record) in glyph_runs(line).zip(records) {
         let color = record.fill_color;
+        let transform = transform.pre_translate(record.shift);
         let ellipsis = ellipsis_glyphs(&glyph_run);
         let width: f32 = ellipsis.iter().map(|(_, advance)| advance).sum();
         let limit = max_x as f32 - width;
@@ -667,16 +720,19 @@ fn draw_with_ellipsis(
         }
         if is_whole {
             draw_glyph_run(scene, &glyph_run, color, transform, hint);
-            last = Some((glyph_run, color, end));
+            last = Some((glyph_run, color, end, transform));
             continue;
         }
         draw_glyphs(scene, &glyph_run, shown.into_iter(), color, transform, hint);
-        last = Some((glyph_run, color, end));
+        last = Some((glyph_run, color, end, transform));
         break;
     }
-    let Some((glyph_run, color, mut x)) = last else {
+    let Some((glyph_run, color, mut x, transform)) = last else {
         return;
     };
+    // It isn't after the space at the end of a line.
+    let metrics = line.metrics();
+    x = x.min(metrics.offset + metrics.advance - metrics.hanging_advance);
     let y = glyph_run.baseline();
     let mut glyphs: SmallVec<[anyrender::Glyph; 3]> = SmallVec::new();
     for (id, advance) in ellipsis_glyphs(&glyph_run) {
@@ -695,6 +751,20 @@ fn draw_with_ellipsis(
 
 /// The glyphs of an ellipsis, or of three dots, in the font of a run, and their advances
 fn ellipsis_glyphs(glyph_run: &GlyphRun<'_, TextBrush>) -> SmallVec<[(u32, f32); 3]> {
+    let ellipsis = glyphs_of(glyph_run, '\u{2026}', 1);
+    if ellipsis.is_empty() {
+        glyphs_of(glyph_run, '.', 3)
+    } else {
+        ellipsis
+    }
+}
+
+/// The glyph of a character in the font of a run, several times. None if the font lacks it
+fn glyphs_of(
+    glyph_run: &GlyphRun<'_, TextBrush>,
+    character: char,
+    count: usize,
+) -> SmallVec<[(u32, f32); 3]> {
     use skrifa::MetadataProvider as _;
     use skrifa::instance::{LocationRef, Size};
 
@@ -703,15 +773,10 @@ fn ellipsis_glyphs(glyph_run: &GlyphRun<'_, TextBrush>) -> SmallVec<[(u32, f32);
     let Ok(font) = skrifa::FontRef::from_index(font.data.as_ref(), font.index) else {
         return SmallVec::new();
     };
-    let charmap = font.charmap();
-    let metrics = font.glyph_metrics(Size::new(run.font_size()), LocationRef::default());
-    let (glyph, count) = match charmap.map('\u{2026}') {
-        Some(glyph) => (glyph, 1),
-        None => match charmap.map('.') {
-            Some(glyph) => (glyph, 3),
-            None => return SmallVec::new(),
-        },
+    let Some(glyph) = font.charmap().map(character) else {
+        return SmallVec::new();
     };
+    let metrics = font.glyph_metrics(Size::new(run.font_size()), LocationRef::default());
     let advance = metrics.advance_width(glyph).unwrap_or_default();
     std::iter::repeat_n((glyph.to_u32(), advance), count).collect()
 }

@@ -5,6 +5,7 @@
 //! This is slower, yes, but happens fast enough that it's not a huge issue.
 
 use crate::node::{ComputedStyleRef, ImageData, NodeData, SpecialElementData};
+use crate::text::parley::document::text_field_metrics;
 use crate::{document::BaseDocument, dom_node_id, node::Node, taffy_node_id};
 use blitz_traits::node_id::NodeId as DomNodeId;
 use markup5ever::{LocalName, local_name};
@@ -29,6 +30,8 @@ use taffy::{
 };
 
 pub(crate) mod construct;
+mod counter_style;
+pub(crate) mod counters;
 pub(crate) mod damage;
 pub(crate) mod inline;
 pub(crate) mod list;
@@ -295,6 +298,20 @@ impl LayoutPassState<'_> {
         ) {
             return self.compute_select_layout(dom_node_id(node_id), inputs);
         }
+        let node = &self.nodes[dom_node_id(node_id)];
+        let is_text_field = node
+            .element_data()
+            .is_some_and(|element| element.text_input_data().is_some());
+        let mut has_normal_line_height = false;
+        let field_style = node.primary_styles().filter(|_| is_text_field);
+        let text_field_metrics = field_style.and_then(|style| {
+            use style::values::computed::font::LineHeight;
+
+            has_normal_line_height = matches!(style.clone_line_height(), LineHeight::Normal);
+            let font_ctx = &mut *self.doc.font_ctx.lock().unwrap();
+            let font_size = style.slow_clone_font_size().used_size().px();
+            text_field_metrics(font_ctx, style.get_font(), font_size)
+        });
         let node = &mut self.nodes[dom_node_id(node_id)];
 
         let font_styles = node.primary_styles().map(|style| {
@@ -310,7 +327,27 @@ impl LayoutPassState<'_> {
             (font_size, line_height)
         });
         let font_size = font_styles.map(|s| s.0);
-        let resolved_line_height = font_styles.map(|s| s.1);
+        let mut resolved_line_height = font_styles.map(|s| s.1);
+        if let Some(metrics) = text_field_metrics
+            .as_ref()
+            .filter(|_| has_normal_line_height)
+        {
+            resolved_line_height = Some(metrics.line_height);
+        }
+        // Like for images, a width in percent lets them get as small as needed.
+        let is_compressed = text_field_metrics.is_some()
+            && inputs.available_space.width == AvailableSpace::MinContent
+            && {
+                let style = node.layout_style();
+                [
+                    style.size().width.into_raw(),
+                    style.max_size().width.into_raw(),
+                ]
+                .iter()
+                .any(|width| {
+                    width.is_plain_calc() || width.tag() == taffy::CompactLength::PERCENT_TAG
+                })
+            };
 
         match &mut node.data {
             NodeData::Text(data) => {
@@ -356,16 +393,24 @@ impl LayoutPassState<'_> {
 
                     let cols = element_data
                         .attr(local_name!("cols"))
-                        .and_then(|val| val.parse::<f32>().ok());
+                        .and_then(|val| val.parse::<f32>().ok())
+                        .filter(|cols| *cols >= 1.0)
+                        .unwrap_or(20.0);
+                    // Other browsers leave space for a scrollbar.
+                    const SCROLLBAR: f32 = 15.0;
+                    let width = match &text_field_metrics {
+                        Some(metrics) => (metrics.average_width * cols).ceil() + SCROLLBAR,
+                        None => cols * font_size.unwrap_or(16.0) * 0.6,
+                    };
+
+                    let width = if is_compressed { 0.0 } else { width };
 
                     let output = compute_leaf_layout(
                         inputs,
                         &node.layout_style(),
                         resolve_calc_value,
                         |_known_size, _available_space| taffy::Size {
-                            width: cols
-                                .map(|cols| cols * font_size.unwrap_or(16.0) * 0.6)
-                                .unwrap_or(300.0),
+                            width,
                             height: resolved_line_height.unwrap_or(16.0) * rows,
                         },
                     );
@@ -437,8 +482,6 @@ impl LayoutPassState<'_> {
                             );
                         }
                         ty if crate::control_value::is_text_type(ty) => {
-                            // This is in characters. The average one is about this wide.
-                            const CHARACTER: f32 = 0.55;
                             let has_size = ty.is_none_or(|ty| {
                                 ["text", "search", "url", "tel", "email", "password"]
                                     .iter()
@@ -448,25 +491,28 @@ impl LayoutPassState<'_> {
                             // Dates have the same size whatever the space.
                             let format = ty.and_then(crate::control_value::value_format);
                             let characters = match format {
-                                Some(format) => Some(format.len() as f32 + 4.0),
-                                None => size.filter(|size| has_size && *size > 0).map(f32::from),
+                                Some(format) => format.len() as f32 + 5.0,
+                                None => size
+                                    .filter(|size| has_size && *size > 0)
+                                    .map_or(20.0, f32::from),
                             };
-                            let width = characters
-                                .map(|count| count * font_size.unwrap_or(16.0) * CHARACTER)
-                                .unwrap_or(300.0);
-                            let min_width = if format.is_some() { width } else { 0.0 };
+                            let width = match &text_field_metrics {
+                                Some(metrics) if format.is_some() => {
+                                    metrics.average_width * characters
+                                }
+                                // The last character could be the widest one.
+                                Some(metrics) => (metrics.average_width * (characters - 1.0)
+                                    + metrics.max_width)
+                                    .ceil(),
+                                None => font_size.unwrap_or(16.0) * 0.55 * characters,
+                            };
+                            let width = if is_compressed { 0.0 } else { width };
                             let mut output = compute_leaf_layout(
                                 inputs,
                                 &node.layout_style(),
                                 resolve_calc_value,
                                 |_known_size, _available_space| taffy::Size {
-                                    width: match inputs.available_space.width {
-                                        AvailableSpace::Definite(limit) => {
-                                            limit.clamp(min_width, width)
-                                        }
-                                        AvailableSpace::MinContent => min_width,
-                                        AvailableSpace::MaxContent => width,
-                                    },
+                                    width,
                                     height: resolved_line_height.unwrap_or(16.0),
                                 },
                             );
@@ -654,8 +700,7 @@ impl LayoutPassState<'_> {
                         ctx: context,
                         style_override: None,
                     };
-                    table_wrapper.style_override = table_wrapper.auto_layout_style(inputs);
-                    let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
+                    let mut output = table_wrapper.compute_layout(node_id, inputs);
 
                     // Absolutely positioned children take no part in the table grid. Their
                     // static position is the top-left of the table's content box.
@@ -672,7 +717,7 @@ impl LayoutPassState<'_> {
                             .resolve_or_zero(parent_width, resolve_calc_value);
                         let static_position = taffy::Point {
                             x: padding.left + border.left,
-                            y: padding.top + border.top,
+                            y: padding.top + border.top + context.caption_heights().above,
                         }
                         .map(|pos| AxisStaticPosition::from_edge(pos, AxisStaticEdge::Start));
                         let in_flow_count = context.cells.len();

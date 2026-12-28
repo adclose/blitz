@@ -1969,7 +1969,12 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         }
 
-        if let Some(value) = value.filter(|_| data.is_button_input()) {
+        let default_label = match type_attr {
+            Some("submit") => Some("Submit"),
+            Some("reset") => Some("Reset"),
+            _ => None,
+        };
+        if let Some(value) = value.or(default_label).filter(|_| data.is_button_input()) {
             let value = value.to_string();
             let id = self.create_text_node(&value);
             self.append_children(target_id, &[id]);
@@ -1992,7 +1997,7 @@ impl<'doc> DocumentMutator<'doc> {
             );
             let label_id = self.create_element(qual_name!("label", html), vec![]);
             let text_id = self.create_text_node(crate::form::EMPTY_FILE_INPUT_LABEL);
-            let button_text_id = self.create_text_node("Browse");
+            let button_text_id = self.create_text_node("Choose File");
             self.append_children(target_id, &[button_id, label_id]);
             self.append_children(label_id, &[text_id]);
             self.append_children(button_id, &[button_text_id]);

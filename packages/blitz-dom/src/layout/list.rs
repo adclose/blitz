@@ -8,6 +8,7 @@ use style::{
 };
 use stylo_taffy::CopyStyleGetters;
 
+use super::counter_style::{counter_text, list_suffix};
 use crate::{
     BaseDocument,
     node::{ListItemLayout, ListItemLayoutPosition, Marker},
@@ -131,28 +132,15 @@ fn marker_for_style(list_style_type: &ListStyleType, index: i64) -> Option<Marke
     Some(match &list_style_type.0 {
         CounterStyle::None => return None,
         CounterStyle::Name(name) => match &*name.0 {
-            "lower-alpha" | "upper-alpha" if index < 0 => {
-                Marker::String(format!("{}. ", index + 1))
-            }
-            "lower-alpha" => {
-                let mut marker = String::new();
-                build_alpha_marker(index as usize, &mut marker);
-                Marker::String(format!("{marker}. "))
-            }
-            "upper-alpha" => {
-                let mut marker = String::new();
-                build_alpha_marker(index as usize, &mut marker);
-                Marker::String(format!("{}. ", marker.to_ascii_uppercase()))
-            }
-            "decimal" => Marker::String(format!("{}. ", index + 1)),
-            "decimal-leading-zero" => Marker::String(format!("{:02}. ", index + 1)),
-            "cjk-decimal" => Marker::String(cjk_decimal_marker(index + 1)),
             "disc" => Marker::Char('•'),
             "circle" => Marker::Char('◦'),
             "square" => Marker::Char('▪'),
             "disclosure-open" => Marker::Char('▾'),
             "disclosure-closed" => Marker::Char('▸'),
-            _ => Marker::Char('□'),
+            name => {
+                let text = counter_text(&list_style_type.0, index + 1);
+                Marker::String(format!("{text}{}", list_suffix(name)))
+            }
         },
         CounterStyle::String(atom_string) => Marker::String(atom_string.as_ref().to_string()),
         CounterStyle::Symbols { symbols, .. } => {
@@ -180,25 +168,6 @@ fn marker_for_style(list_style_type: &ListStyleType, index: i64) -> Option<Marke
     })
 }
 
-fn cjk_decimal_marker(ordinal: i64) -> String {
-    const DIGITS: [char; 10] = ['〇', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-
-    let magnitude = ordinal.unsigned_abs();
-    let exponent = magnitude.checked_ilog10().unwrap_or(0);
-    // The digits and suffix each occupy three UTF-8 bytes.
-    let mut marker = String::with_capacity(3 * (exponent as usize + 2) + usize::from(ordinal < 0));
-    if ordinal < 0 {
-        marker.push('-');
-    }
-    let mut divisor = 10u64.pow(exponent);
-    while divisor != 0 {
-        marker.push(DIGITS[((magnitude / divisor) % 10) as usize]);
-        divisor /= 10;
-    }
-    marker.push('、');
-    marker
-}
-
 // Override the font to our specific bullet font when rendering bullets
 fn font_for_bullet_style(list_style_type: &ListStyleType) -> Option<FontFamily<'static>> {
     if list_style_type.0.is_bullet() {
@@ -206,22 +175,6 @@ fn font_for_bullet_style(list_style_type: &ListStyleType) -> Option<FontFamily<'
     }
 
     None
-}
-
-const ALPHABET: [char; 26] = [
-    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's',
-    't', 'u', 'v', 'w', 'x', 'y', 'z',
-];
-
-// Construct alphanumeric marker from index, appending characters when index exceeds powers of 26
-fn build_alpha_marker(index: usize, str: &mut String) {
-    let rem = index % 26;
-    let sym = ALPHABET[rem];
-    str.insert(0, sym);
-    let rest = (index - rem) as i64 / 26 - 1;
-    if rest >= 0 {
-        build_alpha_marker(rest as usize, str);
-    }
 }
 
 #[cfg(test)]

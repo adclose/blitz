@@ -87,6 +87,7 @@ pub fn make_doc_config(
 impl DocumentLoader {
     pub fn new(net_provider: Arc<StdNetProvider>, history: SyncStore<History>) -> Self {
         let mut font_ctx = FontContext::default();
+        blitz_dom::text::use_browser_default_fonts(&mut font_ctx);
         font_ctx
             .collection
             .register_fonts(Blob::new(Arc::new(blitz_dom::BULLET_FONT) as _), None);

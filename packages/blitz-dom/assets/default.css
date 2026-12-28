@@ -95,8 +95,8 @@ select:not([multiple])[size="0"] {
     display: inline-block;
     box-sizing: border-box;
     appearance: auto;
-    border: 1px solid #999;
-    padding: 2px 22px 2px 4px;
+    border: 1px solid #767676;
+    padding: 1px 20px 1px 4px;
     background-color: white;
     white-space: normal;
     cursor: default;
@@ -122,7 +122,7 @@ meter {
 select:is([multiple], [size]:not([size="1"], [size="0"], [size=""])) {
     display: inline-block;
     box-sizing: border-box;
-    border: 1px solid #999;
+    border: 1px solid #767676;
     background-color: white;
     overflow-x: hidden;
     overflow-y: auto;
@@ -167,29 +167,46 @@ input[type="hidden" i] {
 }
 
 input[type="checkbox"] {
-    width: 14px;
-    height: 14px;
+    box-sizing: border-box;
+    width: 13px;
+    height: 13px;
     margin: 3px 3px 3px 4px;
 }
 
 input[type="radio"] {
-    width: 14px;
-    height: 14px;
-    border-radius: 14px;
-    margin: 3px 3px 3px 4px;
+    box-sizing: border-box;
+    width: 13px;
+    height: 13px;
+    border-radius: 13px;
+    margin: 3px 3px 0 5px;
 }
 
 input:where(:not([type="checkbox" i], [type="radio" i])),
 textarea {
-    border: 1px solid #999;
-    padding: 2px;
     background-color: white;
+    cursor: text;
+}
+
+/* These borders are drawn thinner unless the page changes them. */
+input:where(:not([type="checkbox" i], [type="radio" i])) {
+    border: 2px inset #767676;
+    padding: 1px 2px;
+}
+
+input[type="search" i] {
+    box-sizing: border-box;
+}
+
+textarea {
+    border: 1px solid #767676;
+    padding: 2px;
 }
 
 input,
 select,
-button {
-    font-family: system-ui, sans-serif;
+button,
+textarea {
+    font: 13.3333px Arial, system-ui, sans-serif;
 }
 
 input,
@@ -244,6 +261,7 @@ input[type="color" i] {
     box-sizing: border-box;
     width: 50px;
     height: 27px;
+    border: 1px solid #767676;
     padding: 4px;
     background-color: #EFEFEF;
 }
@@ -260,8 +278,7 @@ button,
 input[type="submit"],
 input[type="reset"],
 input[type="button"] {
-    border: 1px solid #999;
-    border-radius: 1px;
+    border: 2px outset #767676;
     padding: 1px 6px;
     color: black;
     background-color: #EFEFEF;
@@ -287,12 +304,30 @@ input[type="file"] {
     background-color: transparent;
 }
 
+input[type="file"] > label {
+    margin-inline-start: 4px;
+}
+
+input:where(:not([type="checkbox" i], [type="radio" i], [type="range" i], [type="file" i])):disabled,
+textarea:disabled,
+select:disabled,
+button:disabled {
+    color: rgb(84, 84, 84);
+    border-color: rgba(118, 118, 118, 0.3);
+    background-color: rgba(239, 239, 239, 0.3);
+}
+
+button:disabled,
+input:is([type="submit"], [type="reset"], [type="button"]):disabled {
+    color: rgba(16, 16, 16, 0.3);
+}
+
 /* https://html.spec.whatwg.org/#the-fieldset-and-legend-elements */
 fieldset {
     display: block;
     margin-inline-start: 2px;
     margin-inline-end: 2px;
-    border: 2px groove #c0c0c0;
+    border: 2px groove #efefef;
     padding-block-start: 0.35em;
     padding-block-end: 0.625em;
     padding-inline-start: 0.75em;
@@ -715,6 +750,19 @@ table[rules][rules="groups"]>tbody {
     border-block-end-style: solid;
 }
 
+
+*|*::-servo-anonymous-table {
+    display: table;
+}
+
+*|*::-servo-anonymous-table-cell {
+    display: table-cell;
+}
+
+/* The parser puts forms there that contain rows. They have no box. */
+:is(table, thead, tbody, tfoot, tr) > form {
+    display: none !important;
+}
 
 /* caption inherits from table not table-outer */
 caption {

@@ -99,3 +99,23 @@ fn text_is_level_with_that_in_fields() {
     );
     assert_eq!(messages, ["40,20"]);
 }
+
+/// `position: relative` moves text, but not what is around it.
+#[test]
+fn relative_inlines_are_moved() {
+    let messages = run(
+        "<p id=p style='margin: 0; padding-bottom: 40px'>H<sub id=sub style='position: relative; vertical-align: baseline; font-size: inherit;
+          bottom: -8px; left: 3px'>2<b id=b style='position: relative; top: 20px'>x<i id=i style='display: inline-block; width: 9px; height: 9px'></i></b></sub><span id=after>O</span></p><span id=one></span>",
+        "const at = (id) => document.getElementById(id).getBoundingClientRect();
+        document.getElementById('one').remove();
+        const before = [at('p').height, at('sub').y, at('b').y, at('i').y, at('i').x, at('after').x];
+        const line = at('after').y;
+        log(at('sub').y - line, at('b').y - line);
+        const b = at('b');
+        log(document.elementFromPoint(b.x + 2, b.y + b.height - 4)?.id);
+        sub.style.position = document.getElementById('b').style.position = 'static';
+        log(before[0] - at('p').height, before[1] - at('sub').y, before[2] - at('b').y,
+            before[3] - at('i').y, before[4] - at('i').x, before[5] - at('after').x);",
+    );
+    assert_eq!(messages, ["8 28", "b", "0 8 28 28 3 0"]);
+}

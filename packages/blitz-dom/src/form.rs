@@ -16,7 +16,7 @@ use std::fmt::Display;
 use style_dom::ElementState;
 
 #[cfg(feature = "file-input")]
-pub(crate) const EMPTY_FILE_INPUT_LABEL: &str = "No File Selected";
+pub(crate) const EMPTY_FILE_INPUT_LABEL: &str = "No file chosen";
 
 /// https://url.spec.whatwg.org/#default-encode-set
 const DEFAULT_ENCODE_SET: percent_encoding::AsciiSet = percent_encoding::CONTROLS

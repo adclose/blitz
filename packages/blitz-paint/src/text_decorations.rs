@@ -124,6 +124,8 @@ pub(crate) struct DecorationStackEntry {
     /// inline root, whose opacity is a paint layer. A non-atomic inline box paints no
     /// layer of its own, so its opacity applies to its glyphs and decorations here.
     pub(crate) opacity: f32,
+    /// How far `position: relative` moves this node, in device pixels
+    pub(crate) shift: Vec2,
 }
 
 /// One `text-shadow` layer with all lengths resolved to device pixels.
@@ -165,6 +167,7 @@ pub(crate) fn resolve_decoration_entry(
             decoration: None,
             text_shadows: None,
             opacity: 1.0,
+            shift: Vec2::ZERO,
         };
     };
 
@@ -244,6 +247,7 @@ pub(crate) fn resolve_decoration_entry(
         decoration,
         text_shadows,
         opacity: styles.get_effects().opacity,
+        shift: Vec2::ZERO,
     }
 }
 
@@ -274,6 +278,8 @@ pub(crate) struct DecorationRunGeometry {
 pub(crate) struct LineDecoration {
     pub(crate) node_id: NodeId,
     pub(crate) deco: ResolvedDecoration,
+    /// How far `position: relative` moves the box, in device pixels
+    pub(crate) shift: Vec2,
     pub(crate) min_x: f64,
     pub(crate) max_x: f64,
     /// Geometry from a run whose innermost node is the decorating box itself.
@@ -512,6 +518,7 @@ pub(crate) fn flush_line_decorations(
             continue;
         }
 
+        let transform = transform.pre_translate(acc.shift);
         let deco = &acc.deco;
         // Prefer the decorating box's own font; fall back to the first run it covers.
         let geom = match (&acc.own, &acc.first) {
@@ -713,12 +720,14 @@ pub(crate) fn draw_line_text_shadows(
             + run_records[start..]
                 .iter()
                 .take_while(|record| {
-                    record
-                        .shadows
-                        .as_ref()
-                        .is_some_and(|list| Arc::ptr_eq(list, shadow_list))
+                    record.shift == run_records[start].shift
+                        && record
+                            .shadows
+                            .as_ref()
+                            .is_some_and(|list| Arc::ptr_eq(list, shadow_list))
                 })
                 .count();
+        let shifted = transform.pre_translate(run_records[start].shift);
         let batch = || glyph_runs(line).skip(start).take(end - start);
 
         let glyph_bounds = batch()
@@ -758,14 +767,14 @@ pub(crate) fn draw_line_text_shadows(
                     Fill::NonZero,
                     Mix::Normal,
                     1.0,
-                    transform,
+                    shifted,
                     &clip,
                     Some(filter),
                     None,
                 );
             }
 
-            let shadow_transform = transform * Affine::translate(shadow.offset);
+            let shadow_transform = shifted * Affine::translate(shadow.offset);
             for run in batch() {
                 draw_glyph_run(scene, &run, shadow.color, shadow_transform, options.hint);
             }

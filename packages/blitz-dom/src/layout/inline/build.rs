@@ -25,6 +25,21 @@ use parley_web::{CaseTransform, InlineBuilder, InlineBuilderScratch};
 
 type Builder<'a> = InlineBuilder<'a, TextBrush>;
 
+/// The distance between tab stops in characters
+fn tab_size(style: &style::properties::ComputedValues) -> usize {
+    use style::values::generics::length::LengthOrNumber;
+
+    let size = match &style.get_inherited_text().tab_size {
+        LengthOrNumber::Number(number) => number.0,
+        LengthOrNumber::Length(length) => {
+            // Characters of code are about this wide.
+            let font_size = style.slow_clone_font_size().used_size().px();
+            length.0.px() / (font_size * 0.6).max(1.0)
+        }
+    };
+    size.round().clamp(0.0, 100.0) as usize
+}
+
 pub(crate) fn build_inline_layout_into(
     nodes: &crate::NodeTree,
     layout_ctx: &mut LayoutContext<TextBrush>,
@@ -84,6 +99,7 @@ pub(crate) fn build_inline_layout_into(
         std::mem::take(&mut text_layout.text),
     );
     if let Some(style) = root_node_style.as_deref() {
+        builder.set_tab_size(tab_size(style));
         builder.set_base_direction(stylo_to_parley::base_direction(
             style.clone_direction(),
             style.clone_unicode_bidi(),
@@ -141,6 +157,16 @@ pub(crate) fn build_inline_layout_into(
     boxes.clear();
 
     build_inline_children(&mut builder, boxes, nodes, root_node);
+    text_layout.shifts.clear();
+    boxes.retain(|inline_box| {
+        let is_relative = inline_box.kind == InlineLayoutBoxKind::Relative;
+        if is_relative {
+            // How far is known after the layout.
+            let shift = (inline_box.node_id, taffy::Point::ZERO);
+            text_layout.shifts.push(shift);
+        }
+        !is_relative
+    });
     let has = |kind| boxes.iter().any(|inline_box| inline_box.kind == kind);
     if has(InlineLayoutBoxKind::Edge) && !has(InlineLayoutBoxKind::Inline) {
         builder.set_line_break_override(Some(&no_break_at_edges));
@@ -254,6 +280,15 @@ pub(crate) fn build_inline_layout_into(
                     (DisplayOutside::Inline, DisplayInside::Flow)
                         if !is_inline_box_element(tag_name) =>
                     {
+                        let is_relative =
+                            style.is_some_and(|s| s.clone_position() == PositionProperty::Relative);
+                        if is_relative {
+                            boxes.push(InlineLayoutBox {
+                                node_id,
+                                text_index: 0,
+                                kind: InlineLayoutBoxKind::Relative,
+                            });
+                        }
                         if *tag_name == local_name!("br") {
                             // TODO: update span id for br spans
                             builder.push_line_break(node_id.as_u64());

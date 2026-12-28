@@ -1,18 +1,18 @@
 use anyrender::{AntiAliasing, PaintScene};
 use blitz_dom::CopyStyleGetters;
-use blitz_dom::node::SpecialElementData;
+use blitz_dom::TableContext;
+use blitz_dom::node::{ElementData, SpecialElementData};
 use kurbo::{BezPath, Cap, Circle, Insets, Join, PathEl, Point, Rect, Shape as _, Stroke, Vec2};
 use peniko::{Color, Fill};
 use smallvec::SmallVec;
-use style::{
-    computed_values::border_collapse::T as BorderCollapse,
-    values::computed::{BorderStyle, Color as StyloColor, OutlineStyle},
-};
+use style::computed_values::position::T as Position;
+use style::properties::ComputedValues;
+use style::values::computed::{BorderSideWidth, BorderStyle, Color as StyloColor, OutlineStyle};
 
 use crate::{
     color::{ToColorColor as _, contrast_ratio},
     kurbo_css::{CssBox, Edge},
-    render::{ElementCx, PhysicalTracks},
+    render::ElementCx,
 };
 
 /// A darker version of a colour (mirrors WebKit/Blink's `Color::Dark`): the
@@ -55,6 +55,14 @@ fn lighten(color: Color) -> Color {
 fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
     let top_or_left = matches!(edge, Edge::Top | Edge::Left);
     let should_darken = top_or_left == inset;
+
+    // Darkening wouldn't show anything for almost black colors, so both edges are lighter.
+    let [r, g, b, _] = color.components;
+    const ALMOST_BLACK: f32 = 0.17;
+    if r.max(g).max(b) < ALMOST_BLACK {
+        let color = lighten(color);
+        return if should_darken { color } else { lighten(color) };
+    }
 
     let dark_color = darken(color);
     if should_darken {
@@ -152,13 +160,60 @@ struct BorderSide {
     color: Color,
 }
 
+/// The radius of the thin border that buttons and text fields have instead of the one in the
+/// default stylesheet, if the page hasn't changed it
+pub(super) fn native_border_radius(element: &ElementData, style: &ComputedValues) -> Option<f64> {
+    let radius = match &*element.name.local {
+        "button" => 3.0,
+        "input" if element.is_button_input() => 3.0,
+        "input" => 2.0,
+        _ => return None,
+    };
+    let border = style.get_border();
+    let is_native = |style: BorderStyle, width: &BorderSideWidth, color: &StyloColor| {
+        matches!(style, BorderStyle::Inset | BorderStyle::Outset)
+            && width.0.to_f32_px() == 2.0
+            && color.as_absolute().is_some_and(|color| {
+                // It is translucent if the control is disabled.
+                let color = color.as_srgb_color().to_rgba8();
+                (color.r, color.g, color.b) == (0x76, 0x76, 0x76)
+            })
+    };
+    [
+        (
+            border.border_top_style,
+            &border.border_top_width,
+            &border.border_top_color,
+        ),
+        (
+            border.border_right_style,
+            &border.border_right_width,
+            &border.border_right_color,
+        ),
+        (
+            border.border_bottom_style,
+            &border.border_bottom_width,
+            &border.border_bottom_color,
+        ),
+        (
+            border.border_left_style,
+            &border.border_left_width,
+            &border.border_left_color,
+        ),
+    ]
+    .into_iter()
+    .all(|(style, width, color)| is_native(style, width, color))
+    .then_some(radius)
+}
+
 impl ElementCx<'_, '_> {
     /// Draw all borders for a node
     pub(crate) fn draw_border(&self, scene: &mut impl PaintScene) {
         let border = self.style.get_border();
         let current_color = self.style.clone_color();
+        let is_native = native_border_radius(self.element, &self.style).is_some();
         let side = |style: BorderStyle, color: &StyloColor| BorderSide {
-            style,
+            style: if is_native { BorderStyle::Solid } else { style },
             color: color.resolve_to_absolute(&current_color).as_srgb_color(),
         };
         let sides = [
@@ -546,86 +601,93 @@ impl ElementCx<'_, '_> {
         let SpecialElementData::TableRoot(table) = &self.element.special_data else {
             return;
         };
-        // Borders are only handled at the table level when BorderCollapse::Collapse
-        if table.border_collapse != BorderCollapse::Collapse {
-            return;
-        }
+        self.draw_collapsed_borders(scene, table, self.node.final_layout().size);
+    }
 
-        let Some(grid_info) = &mut *table.computed_grid_info.borrow_mut() else {
-            return;
-        };
-        let Some(border_style) = table.border_style.as_deref() else {
+    /// Draws the borders around a cell that is painted after the rest of its table.
+    pub(crate) fn draw_borders_of_positioned_cell(&mut self, scene: &mut impl PaintScene) {
+        let Some(border) = self.node.collapsed_border() else {
             return;
         };
-
-        let outer_border_style = self.style.get_border();
-
-        let cols = PhysicalTracks::from_tracks(&grid_info.columns);
-        let rows = PhysicalTracks::from_tracks(&grid_info.rows);
-
-        // TODO: support different colors for different borders
-        let current_color = self.style.clone_color();
-        let border_color = border_style
-            .border_top_color
-            .resolve_to_absolute(&current_color)
-            .as_srgb_color();
-
-        // No need to draw transparent borders (as they won't be visible anyway)
-        if border_color == Color::TRANSPARENT {
+        if self.style.clone_position() == Position::Static {
             return;
         }
-
-        // Border widths are not adjusted for border-style in computed styles,
-        // so a border with `none`/`hidden` style must be treated as zero-width.
-        if border_style.border_top_style.none_or_hidden() {
-            return;
-        }
-
-        // The borders are laid out as the gutters between the tracks, and as the border
-        // of the table around them. Track positions are relative to the table's border box.
-        let border_width = table.style.gap.map(|gap| gap.into_raw().value() as f64);
-        let left = cols.origin() as f64 - border_width.width;
-        let right = (cols.origin() + cols.span()) as f64 + border_width.width;
-        let top = rows.origin() as f64 - border_width.height;
-        let bottom = (rows.origin() + rows.span()) as f64 + border_width.height;
-
-        let mut fill = |x0: f64, y0: f64, x1: f64, y1: f64| {
-            let shape = Rect::new(x0, y0, x1, y1).scale_from_origin(self.scale);
-            scene.fill(
-                Fill::NonZero,
-                self.transform,
-                border_color,
-                None,
-                &shape,
-                AntiAliasing::Enabled,
-            );
+        let dom = self.context.dom;
+        let mut table = self.node;
+        let table_context = loop {
+            let parent = table.layout_parent.get().and_then(|id| dom.get_node(id));
+            let Some(parent) = parent else {
+                return;
+            };
+            table = parent;
+            if let Some(SpecialElementData::TableRoot(context)) =
+                table.element_data().map(|element| &element.special_data)
+            {
+                break context;
+            }
         };
+        let location = self.node.final_layout().location;
+        let offset = Vec2::new(f64::from(location.x), f64::from(location.y)) * self.scale;
+        let half = border.map(|width| f64::from(width) * self.scale);
+        let mut area = self.frame.border_box;
+        area.x0 = (area.x0 - half.left).round();
+        area.y0 = (area.y0 - half.top).round();
+        area.x1 = (area.x1 + half.right).round();
+        area.y1 = (area.y1 + half.bottom).round();
+        scene.push_clip_layer(Fill::NonZero, self.transform, &area);
+        let transform = self.transform;
+        self.transform = transform.pre_translate(-offset);
+        self.draw_collapsed_borders(scene, table_context, table.final_layout().size);
+        self.transform = transform;
+        scene.pop_layer();
+    }
 
-        // Horizontal borders: the outer edges, then the gutters between adjacent row tracks.
-        // The vertical borders are drawn between them so that no corner is painted twice.
-        if outer_border_style.border_top_style != BorderStyle::Hidden {
-            fill(left, top, right, top + border_width.height);
-        }
-        if outer_border_style.border_bottom_style != BorderStyle::Hidden {
-            fill(left, bottom - border_width.height, right, bottom);
-        }
-        for (prev, next) in rows.iter().zip(rows.iter().skip(1)) {
-            fill(left, prev.end as f64, right, next.start as f64);
-        }
-
-        // Vertical borders, one segment per row
-        for row in rows.iter() {
-            let (y0, y1) = (row.start as f64, row.end as f64);
-            if outer_border_style.border_left_style != BorderStyle::Hidden {
-                fill(left, y0, left + border_width.width, y1);
+    fn draw_collapsed_borders(
+        &self,
+        scene: &mut impl PaintScene,
+        table: &TableContext,
+        size: taffy::Size<f32>,
+    ) {
+        let scale = self.scale;
+        table.collapsed_borders(size, |piece| {
+            let color = piece.border.color.as_srgb_color();
+            let style = match piece.border.style {
+                BorderStyle::Inset => BorderStyle::Ridge,
+                BorderStyle::Outset => BorderStyle::Groove,
+                style => style,
+            };
+            if color.components[3] == 0.0 {
+                return;
             }
-            if outer_border_style.border_right_style != BorderStyle::Hidden {
-                fill(right - border_width.width, y0, right, y1);
+            // Whole pixels, like the backgrounds of the cells
+            let width = f64::from(piece.border.width) * scale;
+            let used_width = width.round().max(1.0);
+            let line = piece.line.map(|position| f64::from(position) * scale);
+            let (rect, border, edge) = if piece.is_vertical {
+                let x = (line.left - width / 2.0).round();
+                let rect = Rect::new(x, line.top.round(), x + used_width, line.bottom.round());
+                (rect, Insets::new(used_width, 0.0, 0.0, 0.0), Edge::Left)
+            } else {
+                let y = (line.top - width / 2.0).round();
+                let rect = Rect::new(line.left.round(), y, line.right.round(), y + used_width);
+                (rect, Insets::new(0.0, used_width, 0.0, 0.0), Edge::Top)
+            };
+            if rect.width() <= 0.0 || rect.height() <= 0.0 {
+                return;
             }
-            for (prev, next) in cols.iter().zip(cols.iter().skip(1)) {
-                fill(prev.end as f64, y0, next.start as f64, y1);
+            if style == BorderStyle::Solid {
+                let aliasing = AntiAliasing::Enabled;
+                scene.fill(Fill::NonZero, self.transform, color, None, &rect, aliasing);
+                return;
             }
-        }
+            let frame = CssBox::new(rect, border, Insets::ZERO, Default::default());
+            let side = |of: Edge| BorderSide {
+                style: if of == edge { style } else { BorderStyle::None },
+                color,
+            };
+            let sides = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left].map(side);
+            self.draw_border_frame(scene, &frame, sides);
+        });
     }
 
     /// Draw a node's outline as a uniform border around its border box, pushed out by

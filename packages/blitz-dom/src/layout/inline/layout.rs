@@ -364,6 +364,29 @@ impl LayoutPassState<'_> {
         StyleFlags::empty()
     }
 
+    /// Adds the baselines to a size from the layout cache, which doesn't have them.
+    fn remember_baselines(&mut self, box_id: NodeId, output: &mut LayoutOutput) {
+        const MAX_SIZES: usize = 4;
+        let Some(element) = self.nodes[box_id].element_data_mut() else {
+            return;
+        };
+        let known = &mut element.measured_baselines;
+        let index = known.iter().position(|(size, _)| *size == output.size);
+        let baselines = output.baselines;
+        if baselines.first.is_none() && baselines.last.is_none() {
+            if let Some(index) = index {
+                output.baselines = known[index].1;
+            }
+        } else if let Some(index) = index {
+            known[index].1 = baselines;
+        } else {
+            if known.len() == MAX_SIZES {
+                known.remove(0);
+            }
+            known.push((output.size, baselines));
+        }
+    }
+
     /// Lay out an atomic inline to find how much space it takes up in its line.
     fn measure_inline_box(
         &mut self,
@@ -407,7 +430,10 @@ impl LayoutPassState<'_> {
         let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
         drop(style);
 
-        let output = self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
+        let mut output = self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
+        if box_inputs.run_mode == RunMode::ComputeSize {
+            self.remember_baselines(NodeId::from_u64(box_id), &mut output);
+        }
         let width = (margin.left + margin.right + output.size.width) * scale;
         let baseline = if exports_baseline {
             let baseline = if uses_last_baseline {
@@ -1251,6 +1277,34 @@ impl LayoutPassState<'_> {
         // builds every glyph run on it, so lines are only walked when there are boxes to find.
         let mut span_cb_flags = StyleFlags::empty();
         if perform_layout {
+            let container = final_size - content_box_inset.sum_axes();
+            for index in 0..inline_layout.shifts.len() {
+                let node = &self.nodes[inline_layout.shifts[index].0];
+                // That of the elements around it was updated before.
+                let parent = node.flat_parent().map(|id| &self.nodes[id]);
+                let around = parent.map(|parent| inline_layout.shift_of(parent));
+                let around = around.unwrap_or(taffy::Point::ZERO);
+                let inset = self.child_layout_style(node).inset();
+                let horizontal = |side: taffy::LengthPercentageAuto| {
+                    side.maybe_resolve(container.width, resolve_calc_value)
+                };
+                // Percentages of a height that isn't known count as `auto`.
+                let height = known_dimensions.height.map(|_| container.height);
+                let vertical = |side: taffy::LengthPercentageAuto| {
+                    side.maybe_resolve(height, resolve_calc_value)
+                };
+                let (left, right) = (horizontal(inset.left), horizontal(inset.right));
+                let x = if container_direction == Direction::Rtl {
+                    right.map(|x| -x).or(left)
+                } else {
+                    left.or(right.map(|x| -x))
+                };
+                let y = vertical(inset.top).or(vertical(inset.bottom).map(|y| -y));
+                inline_layout.shifts[index].1 = taffy::Point {
+                    x: around.x + x.unwrap_or(0.0),
+                    y: around.y + y.unwrap_or(0.0),
+                };
+            }
             let has_inline_boxes = inline_layout.layout.inline_boxes().len() > 0;
             let lines = has_inline_boxes.then(|| inline_layout.layout.lines());
             for line in lines.into_iter().flatten() {
@@ -1323,6 +1377,11 @@ impl LayoutPassState<'_> {
                             taffy::Point::ZERO
                         };
 
+                        let shift = inline_layout.shift_of(node);
+                        let inset_offset = taffy::Point {
+                            x: inset_offset.x + shift.x,
+                            y: inset_offset.y + shift.y,
+                        };
                         let layout = node.unrounded_layout_mut();
                         layout.size = size;
                         layout.scrollable_overflow_rect = output.scrollable_overflow_rect;

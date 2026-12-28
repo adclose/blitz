@@ -393,7 +393,8 @@ fn main() {
     let num = AtomicU32::new(0);
     let completed_num = AtomicU32::new(0);
 
-    let base_font_context = parley::FontContext::default();
+    let mut base_font_context = parley::FontContext::default();
+    blitz_dom::text::use_browser_default_fonts(&mut base_font_context);
 
     let thread_state: ThreadLocal<RefCell<ThreadCtx>> = ThreadLocal::new();
     let worker_counter = AtomicUsize::new(0);
