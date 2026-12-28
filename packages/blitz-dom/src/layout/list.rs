@@ -8,7 +8,7 @@ use style::{
 };
 use stylo_taffy::CopyStyleGetters;
 
-use super::counter_style::{counter_text, list_suffix};
+use super::counter_style::CounterStyles;
 use crate::{
     BaseDocument,
     node::{ListItemLayout, ListItemLayoutPosition, Marker},
@@ -76,7 +76,17 @@ fn node_list_item_child(
     let styles = node.primary_styles().unwrap();
     let list_style_type = styles.get_list_style_type();
     let list_style_position = styles.clone_list_style_position();
-    let marker = marker_for_style(list_style_type, index)?;
+    let guard = doc.guard.read();
+    let counter_styles = CounterStyles {
+        stylist: doc.custom_counter_stylist(),
+        guard: &guard,
+    };
+    let marker = marker_for_style(&counter_styles, list_style_type, index)?;
+    let is_custom = match &list_style_type.0 {
+        CounterStyle::Name(name) => counter_styles.has_rule(&name.0),
+        _ => false,
+    };
+    drop(guard);
 
     let position = match list_style_position {
         ListStylePosition::Inside => ListItemLayoutPosition::Inside,
@@ -87,7 +97,8 @@ fn node_list_item_child(
             // "1. " away and an outside marker ends flush against the item text.
             parley_style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
 
-            if let Some(font_family) = font_for_bullet_style(list_style_type) {
+            if let Some(font_family) = font_for_bullet_style(list_style_type).filter(|_| !is_custom)
+            {
                 parley_style.font_family = font_family;
             }
 
@@ -128,43 +139,27 @@ fn node_list_item_child(
 }
 
 // Determine the marker to render for a given list style type
-fn marker_for_style(list_style_type: &ListStyleType, index: i64) -> Option<Marker> {
-    Some(match &list_style_type.0 {
+fn marker_for_style(
+    counter_styles: &CounterStyles,
+    list_style_type: &ListStyleType,
+    index: i64,
+) -> Option<Marker> {
+    let style = &list_style_type.0;
+    let bullet = match style {
         CounterStyle::None => return None,
-        CounterStyle::Name(name) => match &*name.0 {
-            "disc" => Marker::Char('•'),
-            "circle" => Marker::Char('◦'),
-            "square" => Marker::Char('▪'),
-            "disclosure-open" => Marker::Char('▾'),
-            "disclosure-closed" => Marker::Char('▸'),
-            name => {
-                let text = counter_text(&list_style_type.0, index + 1);
-                Marker::String(format!("{text}{}", list_suffix(name)))
-            }
+        CounterStyle::Name(name) if !counter_styles.has_rule(&name.0) => match &*name.0 {
+            "disc" => Some('•'),
+            "circle" => Some('◦'),
+            "square" => Some('▪'),
+            "disclosure-open" => Some('▾'),
+            "disclosure-closed" => Some('▸'),
+            _ => None,
         },
-        CounterStyle::String(atom_string) => Marker::String(atom_string.as_ref().to_string()),
-        CounterStyle::Symbols { symbols, .. } => {
-            // Use symbols from counter-style definition
-            let syms = &symbols.0;
-            let len = syms.len();
-            if len == 0 {
-                Marker::Char('•')
-            } else {
-                // Cycle through symbols based on index: 1st, 2nd, 1st, 2nd, etc.
-                let idx = if len > 1 {
-                    index.rem_euclid(len as i64) as usize
-                } else {
-                    0
-                };
-                // Symbol is String or Ident variant, extract the string value
-                let sym = &syms[idx];
-                let marker_str = match sym {
-                    style::counter_style::Symbol::String(s) => s.to_string(),
-                    style::counter_style::Symbol::Ident(id) => id.0.to_string(),
-                };
-                Marker::String(marker_str)
-            }
-        }
+        _ => None,
+    };
+    Some(match bullet {
+        Some(bullet) => Marker::Char(bullet),
+        None => Marker::String(counter_styles.marker(style, index + 1)),
     })
 }
 
@@ -186,7 +181,14 @@ mod tests {
         values::{CustomIdent, computed::ListStyleType},
     };
 
-    use super::marker_for_style;
+    fn marker_for_style(style: &ListStyleType, index: i64) -> Option<Marker> {
+        let lock = style::shared_lock::SharedRwLock::new();
+        let styles = super::CounterStyles {
+            stylist: None,
+            guard: &lock.read(),
+        };
+        super::marker_for_style(&styles, style, index)
+    }
 
     fn list_style(s: &str) -> ListStyleType {
         ListStyleType(CounterStyle::Name(CustomIdent(Atom::from(s))))

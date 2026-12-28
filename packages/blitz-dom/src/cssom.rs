@@ -11,6 +11,8 @@ use crate::stylo::author_parser_context;
 use cssparser::Parser;
 use selectors::matching::QuirksMode;
 use selectors::parser::{ParseRelative, SelectorList};
+use std::sync::atomic::Ordering;
+use style::counter_style::DescriptorId as CounterDescriptorId;
 use style::font_face::FontFaceRule;
 use style::invalidation::stylesheets::RuleChangeKind;
 use style::properties::font_face::DescriptorId as FontFaceDescriptorId;
@@ -187,6 +189,20 @@ fn css_rule_interface(rule: &CssRule) -> &'static str {
     }
 }
 
+/// The attributes of `CSSCounterStyleRule` besides its name
+const COUNTER_STYLE_DESCRIPTORS: [(&str, CounterDescriptorId); 10] = [
+    ("system", CounterDescriptorId::System),
+    ("symbols", CounterDescriptorId::Symbols),
+    ("additiveSymbols", CounterDescriptorId::AdditiveSymbols),
+    ("negative", CounterDescriptorId::Negative),
+    ("prefix", CounterDescriptorId::Prefix),
+    ("suffix", CounterDescriptorId::Suffix),
+    ("range", CounterDescriptorId::Range),
+    ("pad", CounterDescriptorId::Pad),
+    ("speakAs", CounterDescriptorId::SpeakAs),
+    ("fallback", CounterDescriptorId::Fallback),
+];
+
 /// Join the CSS serializations of `items` with `", "`
 fn comma_separated<'a, T: ToCss + 'a>(items: impl IntoIterator<Item = &'a T>) -> String {
     let mut css = CssStringWriter::new();
@@ -259,7 +275,16 @@ fn rule_attributes(rule: &CssRule, guard: &SharedRwLockReadGuard) -> Vec<(&'stat
             }
             attrs
         }
-        CssRule::CounterStyle(r) => vec![("name", r.read_with(guard).name().to_css_string())],
+        CssRule::CounterStyle(r) => {
+            let r = r.read_with(guard);
+            let descriptors = COUNTER_STYLE_DESCRIPTORS.map(|(name, id)| {
+                let mut css = CssStringWriter::new();
+                let _ = r.descriptors().get(id, &mut css);
+                (name, css)
+            });
+            let name = ("name", r.name().to_css_string());
+            std::iter::once(name).chain(descriptors).collect()
+        }
         CssRule::FontFeatureValues(r) => {
             vec![("fontFamily", comma_separated(r.family_names.iter()))]
         }
@@ -331,6 +356,9 @@ impl BaseDocument {
 
     /// Stylo only follows changes of the rules in stylesheets of the document as a whole.
     fn rules_changed(&mut self, node_id: NodeId) {
+        if self.uses_counter_styles.load(Ordering::Relaxed) {
+            self.has_new_counter_styles.store(true, Ordering::Relaxed);
+        }
         if !self.is_document_sheet(node_id) {
             self.force_author_styles_dirty();
         }
@@ -462,6 +490,9 @@ impl BaseDocument {
             .ok_or(CssomError::NotFound)?
             .clone();
         let loader = self.stylesheet_loader();
+        if rule.contains("@counter-style") {
+            self.uses_counter_styles.store(true, Ordering::Relaxed);
+        }
         let lock = &self.guard;
 
         let (ancestors, list) = {
@@ -931,6 +962,54 @@ impl BaseDocument {
         self.stylist.rule_changed(
             &sheet,
             &rule,
+            &guard,
+            RuleChangeKind::Generic,
+            &ancestor_refs,
+        );
+        drop(guard);
+        self.rules_changed(node_id);
+        Ok(())
+    }
+
+    /// Set a descriptor of the `@counter-style` rule at `path` by the name of its attribute in
+    /// `CSSCounterStyleRule`. Invalid values leave the rule unchanged.
+    pub fn stylesheet_rule_set_counter_descriptor(
+        &mut self,
+        node_id: NodeId,
+        path: &[usize],
+        name: &str,
+        value: &str,
+    ) -> Result<(), CssomError> {
+        let sheet = self.nodes_to_stylesheet.get(&node_id);
+        let sheet = sheet.ok_or(CssomError::NotFound)?.clone();
+        let descriptor = COUNTER_STYLE_DESCRIPTORS.iter().find(|(it, _)| *it == name);
+        let (_, id) = *descriptor.ok_or(CssomError::NotSupported)?;
+        let lock = &self.guard;
+
+        let mut ancestors = Vec::new();
+        let handle = Self::resolve_rule(&sheet, &lock.read(), path, |rule| {
+            ancestors.push(rule.clone())
+        });
+        let Some(RuleHandle::Rule(CssRule::CounterStyle(rule))) = handle else {
+            return Err(CssomError::NotSupported);
+        };
+        let url_data = self.url.url_extra_data();
+        let context =
+            author_parser_context(&url_data, CssRuleType::CounterStyle, QuirksMode::NoQuirks);
+        let is_changed = {
+            let mut guard = lock.write();
+            let rule = rule.write_with(&mut guard);
+            rule.set_descriptor(id, &context, &mut Parser::new(value))
+        };
+        if !is_changed.unwrap_or(false) {
+            return Ok(());
+        }
+
+        let guard = lock.read();
+        let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
+        self.stylist.rule_changed(
+            &sheet,
+            &CssRule::CounterStyle(rule),
             &guard,
             RuleChangeKind::Generic,
             &ancestor_refs,

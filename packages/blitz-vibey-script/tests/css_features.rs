@@ -168,3 +168,78 @@ fn body_overflow_applies_to_the_viewport() {
     // Margins only collapse through the body if it doesn't clip.
     assert_eq!(messages, ["0 2030", "0 hidden", "70 -40", "50"]);
 }
+
+#[test]
+fn fonts_without_small_capitals_get_smaller_ones() {
+    let messages = run(
+        "<style>
+        div { font: 20px/30px monospace }
+        .caps { font-variant: small-caps }
+        .all { font-variant: all-small-caps }
+        </style>
+        <div><span id=a>Abcd</span> <span id=b class=caps>Abcd</span></div>
+        <div id=line><span id=c class=all>ABcd</span></div>
+        <div><span id=d class=caps style='text-transform: capitalize'>abcd efgh</span></div>",
+        "const letter = a.offsetWidth / 4;
+        const near = (a, b) => Math.abs(a - b) < 1.5;
+        log(near(b.offsetWidth, letter * 3.1), near(c.offsetWidth, letter * 2.8));
+        log(near(d.offsetWidth, letter * (3 + 6 * 0.7)), line.offsetHeight);
+        // Offsets still refer to the text that is written there.
+        const range = document.createRange();
+        range.setStart(b.firstChild, 1);
+        range.setEnd(b.firstChild, 3);
+        log(near(range.getBoundingClientRect().width, letter * 1.4));",
+    );
+    assert_eq!(messages, ["true true", "true 30", "true"]);
+}
+
+/// Each counter is as wide as its number of characters.
+#[test]
+fn counters_can_have_styles_of_their_own() {
+    let messages = run(
+        "<style>
+        @counter-style dice { system: additive; additive-symbols: 6 'S', 5 'F', 1 'o' }
+        @counter-style few { system: fixed 3; symbols: 'aaaa' 'bbbbb'; fallback: dice }
+        @counter-style padded { system: extends decimal; pad: 4 '0'; negative: '((' ')' }
+        @counter-style loop { system: extends loop }
+        @counter-style limited { system: extends upper-roman; range: 1 3, 5 infinite }
+        span { font: 20px monospace }
+        </style><p><span id=it>",
+        "const style = document.createElement('style');
+        document.head.append(style);
+        const count = (name, value) => {
+            style.textContent = `span::before { counter-reset: n ${value}; content: counter(n, ${name}) }`;
+            return Math.round(it.offsetWidth / letter);
+        };
+        let letter = 1;
+        letter = count('decimal', 1);
+        log(count('dice', 13), count('dice', -1), count('dice', 0));
+        log(count('few', 3), count('few', 4), count('few', 12));
+        log(count('padded', 7), count('padded', -7), count('padded', 12345));
+        log(count('loop', 100), count('missing', 100));
+        log(count('limited', 3), count('limited', 4), count('limited', 8));
+        const late = document.createElement('style');
+        late.textContent = \"@counter-style missing { system: cyclic; symbols: 'xxxxxx' }\";
+        document.head.append(late);
+        log(count('missing', 100));
+        const rule = late.sheet.cssRules[0];
+        rule.symbols = '\\'zz\\'';
+        log(count('missing', 100), rule.symbols, rule.system);
+        rule.symbols = '5px';
+        late.sheet.insertRule('@counter-style new { symbols: \\'nnn\\' }');
+        log(count('missing', 100), count('new', 1));",
+    );
+    assert_eq!(
+        messages,
+        [
+            "3 2 1",
+            "4 5 2",
+            "4 4 5",
+            "3 3",
+            "3 1 4",
+            "6",
+            "2 \"zz\" cyclic",
+            "2 3"
+        ]
+    );
+}

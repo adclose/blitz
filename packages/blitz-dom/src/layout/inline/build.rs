@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, WhiteSpaceCollapse};
@@ -19,9 +21,9 @@ use crate::{
         InlineLayoutBox, InlineLayoutBoxKind, ListItemLayout, ListItemLayoutPosition, Marker,
         TextBrush, TextLayout,
     },
-    text::parley::stylo_to_parley,
+    text::parley::{document::has_font_feature, stylo_to_parley},
 };
-use parley_web::{CaseTransform, InlineBuilder, InlineBuilderScratch};
+use parley_web::{CaseTransform, InlineBuilder, InlineBuilderScratch, TextCase};
 
 type Builder<'a> = InlineBuilder<'a, TextBrush>;
 
@@ -38,6 +40,151 @@ fn tab_size(style: &style::properties::ComputedValues) -> usize {
         }
     };
     size.round().clamp(0.0, 100.0) as usize
+}
+
+/// Small capitals for a font that has none
+#[derive(Clone)]
+struct SmallCaps {
+    /// The size and line height of the small letters
+    font_size: f32,
+    line_height: parley::LineHeight,
+    /// Which letters are small
+    lowercase: bool,
+    uppercase: bool,
+}
+
+impl SmallCaps {
+    /// `None` if the font has the letters, or they aren't needed.
+    fn new(font_ctx: &mut FontContext, style: &style::properties::ComputedValues) -> Option<Self> {
+        use style::computed_values::font_variant_caps::T as Caps;
+
+        let font = style.get_font();
+        let (lowercase, uppercase) = match font.font_variant_caps {
+            Caps::SmallCaps | Caps::PetiteCaps => (true, false),
+            Caps::AllSmallCaps | Caps::AllPetiteCaps => (true, true),
+            Caps::Unicase => (false, true),
+            _ => return None,
+        };
+        let feature = if lowercase { b"smcp" } else { b"unic" };
+        if has_font_feature(font_ctx, font, feature) {
+            return None;
+        }
+        let style = stylo_to_parley::style(NodeId::from_u64(0), style);
+        Some(Self {
+            // Other browsers use this factor, too.
+            font_size: style.font_size * 0.7,
+            // The space around smaller letters must not go further down than that around the
+            // others, so it's less by how much higher their middle is.
+            line_height: match style.line_height {
+                parley::LineHeight::FontSizeRelative(factor) => {
+                    parley::LineHeight::Absolute(((factor - 0.2) * style.font_size).max(0.0))
+                }
+                parley::LineHeight::Absolute(height) => {
+                    parley::LineHeight::Absolute((height - 0.2 * style.font_size).max(0.0))
+                }
+                other => other,
+            },
+            lowercase,
+            uppercase,
+        })
+    }
+}
+
+/// The elements in some inline content that need small capitals
+type AllSmallCaps = HashMap<NodeId, SmallCaps>;
+
+fn find_small_caps(
+    nodes: &crate::NodeTree,
+    font_ctx: &mut FontContext,
+    node: &crate::Node,
+    all: &mut AllSmallCaps,
+) {
+    let style = node.primary_styles();
+    if let Some(caps) = style.and_then(|style| SmallCaps::new(font_ctx, &style)) {
+        all.insert(node.id, caps);
+    }
+    let children = node.flat_children().iter().copied();
+    for id in node
+        .before()
+        .into_iter()
+        .chain(children)
+        .chain(node.after())
+    {
+        let child = &nodes[id];
+        if let Some(letter) = child.first_letter_box() {
+            find_small_caps(nodes, font_ctx, &nodes[letter], all);
+        }
+        let is_inline = child.element_data().is_some_and(|element| {
+            let display = child.display_style();
+            display.is_none_or(|display| display == Display::inline() || display.is_contents())
+                && !is_inline_box_element(&element.name.local)
+        });
+        if is_inline {
+            find_small_caps(nodes, font_ctx, child, all);
+        }
+    }
+}
+
+/// Pushes a text node's content in the current span, which has this transform.
+fn push_text(
+    builder: &mut Builder,
+    caps: Option<&SmallCaps>,
+    transform: &CaseTransform,
+    id: u64,
+    mut skipped: usize,
+    text: &str,
+) {
+    let Some(caps) = caps else {
+        return builder.push_text_from(id, skipped, text);
+    };
+    let case = transform.case();
+    let mut start = 0;
+    let mut is_small = false;
+    let mut is_in_word = false;
+    let mut push = |builder: &mut Builder, text: &str, is_small: bool| {
+        if text.is_empty() {
+            return;
+        }
+        if is_small {
+            let properties = [
+                parley::StyleProperty::FontSize(caps.font_size),
+                parley::StyleProperty::LineHeight(caps.line_height),
+            ];
+            let transform = transform.clone().with_case(TextCase::Uppercase);
+            builder.push_modified_span(properties, transform);
+        }
+        builder.push_text_from(id, skipped, text);
+        if is_small {
+            builder.pop_span();
+        }
+        skipped += text.len();
+    };
+    for (index, c) in text.char_indices() {
+        // Accents stay with their letter.
+        if ('\u{300}'..='\u{36f}').contains(&c) {
+            continue;
+        }
+        let is_first = !std::mem::replace(&mut is_in_word, c.is_alphanumeric());
+        let is_uppercase = match case {
+            TextCase::Uppercase => true,
+            TextCase::Lowercase => false,
+            TextCase::Capitalize => is_first || c.is_uppercase(),
+            _ => c.is_uppercase(),
+        };
+        let has_case = c.is_lowercase() || c.is_uppercase();
+        let has_small = if is_uppercase {
+            caps.uppercase
+        } else {
+            caps.lowercase
+        };
+        let is_small_letter = has_case && has_small;
+        if is_small_letter != is_small {
+            push(builder, &text[start..index], is_small);
+            start = index;
+            is_small = is_small_letter;
+        }
+    }
+    push(builder, &text[start..], is_small);
 }
 
 /// Where the first line ends, for the style that only applies to that
@@ -60,6 +207,13 @@ struct FirstLine {
     root_transform: CaseTransform,
     style: parley::TextStyle<'static, 'static, TextBrush>,
     transform: CaseTransform,
+    caps: Option<SmallCaps>,
+}
+
+/// What the content is built with
+struct Context {
+    first_line: Option<FirstLine>,
+    small_caps: AllSmallCaps,
 }
 
 impl FirstLine {
@@ -93,10 +247,17 @@ impl FirstLine {
         properties
     }
 
-    fn push_text(&mut self, builder: &mut Builder, node: &crate::Node, text: &str, skipped: usize) {
+    fn push_text(
+        &mut self,
+        builder: &mut Builder,
+        (own_caps, own_transform): (Option<&SmallCaps>, &CaseTransform),
+        node: &crate::Node,
+        text: &str,
+        skipped: usize,
+    ) {
         let id = node.id.as_u64();
         let Some(end) = self.end else {
-            return builder.push_text_from(id, skipped, text);
+            return push_text(builder, own_caps, own_transform, id, skipped, text);
         };
         let mut is_forced = false;
         let len = match end {
@@ -117,20 +278,24 @@ impl FirstLine {
             ),
             None => (self.root.clone(), self.root_transform.clone()),
         };
-        let own_transform = transform != self.root_transform;
-        let transform = if own_transform {
+        let transform = if transform != self.root_transform {
             transform
         } else {
             self.transform.clone()
         };
-        builder.push_modified_span(self.properties(style), transform);
-        builder.push_text_from(id, skipped, first);
+        let caps = match style.font_features == self.root.font_features {
+            true => self.caps.as_ref(),
+            false => own_caps,
+        };
+        builder.push_modified_span(self.properties(style), transform.clone());
+        push_text(builder, caps, &transform, id, skipped, first);
         builder.pop_span();
         if self.end.is_none() {
             if !is_forced {
                 builder.push_soft_break();
             }
-            builder.push_text_from(id, skipped + first.len(), rest);
+            let skipped = skipped + first.len();
+            push_text(builder, own_caps, own_transform, id, skipped, rest);
         }
     }
 
@@ -210,12 +375,17 @@ pub(crate) fn build_inline_layout_into(
         .map(|s| stylo_to_parley::case_transform(s))
         .unwrap_or(CaseTransform::NONE);
 
+    let mut small_caps = AllSmallCaps::new();
+    find_small_caps(nodes, font_ctx, root_node, &mut small_caps);
+    let first_line_caps = text_layout.first_line.as_ref();
+    let first_line_caps = first_line_caps.and_then(|style| SmallCaps::new(font_ctx, style));
+
     let runs = layout_ctx.style_run_builder(font_ctx, scale, true);
     let mut builder = InlineBuilder::new(
         runs,
         inline_scratch,
         parley_style,
-        text_transform,
+        text_transform.clone(),
         std::mem::take(&mut text_layout.text),
     );
     if let Some(style) = root_node_style.as_deref() {
@@ -276,17 +446,29 @@ pub(crate) fn build_inline_layout_into(
     let boxes = &mut text_layout.boxes;
     boxes.clear();
 
-    let mut first_line = match (&text_layout.first_line, first_line_end, &root_node_style) {
+    let first_line = match (&text_layout.first_line, first_line_end, &root_node_style) {
         (Some(style), Some(end), Some(root)) => Some(FirstLine {
             end: Some(end),
             root: stylo_to_parley::style(inline_context_root_node_id, root),
             root_transform: stylo_to_parley::case_transform(root),
             style: stylo_to_parley::style(inline_context_root_node_id, style),
             transform: stylo_to_parley::case_transform(style),
+            caps: first_line_caps,
         }),
         _ => None,
     };
-    build_inline_children(&mut builder, boxes, nodes, root_node, &mut first_line);
+    let mut context = Context {
+        first_line,
+        small_caps,
+    };
+    build_inline_children(
+        &mut builder,
+        boxes,
+        nodes,
+        root_node,
+        &text_transform,
+        &mut context,
+    );
     text_layout.shifts.clear();
     boxes.retain(|inline_box| {
         let is_relative = inline_box.kind == InlineLayoutBoxKind::Relative;
@@ -343,16 +525,18 @@ pub(crate) fn build_inline_layout_into(
         boxes: &mut Vec<InlineLayoutBox>,
         nodes: &crate::NodeTree,
         node: &crate::Node,
-        first_line: &mut Option<FirstLine>,
+        transform: &CaseTransform,
+        context: &mut Context,
     ) {
+        let parent = (node.id, transform);
         if let Some(before_id) = node.before() {
-            build_inline_layout_recursive(builder, boxes, nodes, before_id, first_line);
+            build_inline_layout_recursive(builder, boxes, nodes, before_id, parent, context);
         }
         for &child_id in node.flat_children() {
-            build_inline_layout_recursive(builder, boxes, nodes, child_id, first_line);
+            build_inline_layout_recursive(builder, boxes, nodes, child_id, parent, context);
         }
         if let Some(after_id) = node.after() {
-            build_inline_layout_recursive(builder, boxes, nodes, after_id, first_line);
+            build_inline_layout_recursive(builder, boxes, nodes, after_id, parent, context);
         }
     }
 
@@ -361,7 +545,8 @@ pub(crate) fn build_inline_layout_into(
         boxes: &mut Vec<InlineLayoutBox>,
         nodes: &crate::NodeTree,
         node_id: NodeId,
-        first_line: &mut Option<FirstLine>,
+        parent: (NodeId, &CaseTransform),
+        context: &mut Context,
     ) {
         let node = &nodes[node_id];
         if node.is_layer_root() {
@@ -404,9 +589,18 @@ pub(crate) fn build_inline_layout_into(
                                 ),
                             ]
                         });
-                        builder
-                            .push_modified_span(properties.into_iter().flatten(), text_transform);
-                        build_inline_children(builder, boxes, nodes, node, first_line);
+                        builder.push_modified_span(
+                            properties.into_iter().flatten(),
+                            text_transform.clone(),
+                        );
+                        build_inline_children(
+                            builder,
+                            boxes,
+                            nodes,
+                            node,
+                            &text_transform,
+                            context,
+                        );
                         builder.pop_span();
                     }
                     (DisplayOutside::Inline, DisplayInside::Flow)
@@ -424,7 +618,7 @@ pub(crate) fn build_inline_layout_into(
                         if *tag_name == local_name!("br") {
                             // TODO: update span id for br spans
                             builder.push_line_break(node_id.as_u64());
-                            if let Some(first_line) = first_line {
+                            if let Some(first_line) = &mut context.first_line {
                                 first_line.end_at(node_id);
                             }
                         } else if node.before().is_some()
@@ -437,14 +631,21 @@ pub(crate) fn build_inline_layout_into(
                                     white_space_collapse: WhiteSpaceCollapse::Collapse,
                                     ..Default::default()
                                 });
-                            builder.push_span(style, text_transform);
+                            builder.push_span(style, text_transform.clone());
                             push_edge(builder, boxes, node, InlineEdge::Start);
-                            build_inline_children(builder, boxes, nodes, node, first_line);
+                            build_inline_children(
+                                builder,
+                                boxes,
+                                nodes,
+                                node,
+                                &text_transform,
+                                context,
+                            );
                             push_edge(builder, boxes, node, InlineEdge::End);
                             builder.pop_span();
                         } else if let Some(style) = style.filter(|style| has_edges(style)) {
                             let style = stylo_to_parley::style(node.id, style);
-                            builder.push_span(style, text_transform);
+                            builder.push_span(style, text_transform.clone());
                             push_edge(builder, boxes, node, InlineEdge::Start);
                             push_edge(builder, boxes, node, InlineEdge::End);
                             builder.pop_span();
@@ -489,7 +690,8 @@ pub(crate) fn build_inline_layout_into(
                             kind,
                         });
                         if kind == InlineLayoutBoxKind::Inline
-                            && first_line
+                            && context
+                                .first_line
                                 .as_mut()
                                 .is_some_and(|first_line| first_line.end_at(node_id))
                         {
@@ -505,12 +707,16 @@ pub(crate) fn build_inline_layout_into(
                     _ => 0,
                 };
                 if let Some(letter) = letter {
-                    build_inline_layout_recursive(builder, boxes, nodes, letter, first_line);
+                    build_inline_layout_recursive(builder, boxes, nodes, letter, parent, context);
                 }
                 let rest = data.content.get(end..).unwrap_or_default();
-                match first_line {
-                    Some(first_line) => first_line.push_text(builder, node, rest, end),
-                    None => builder.push_text_from(node_id.as_u64(), end, rest),
+                let (parent, transform) = parent;
+                let caps = context.small_caps.get(&parent);
+                match &mut context.first_line {
+                    Some(first_line) => {
+                        first_line.push_text(builder, (caps, transform), node, rest, end)
+                    }
+                    None => push_text(builder, caps, transform, node_id.as_u64(), end, rest),
                 }
             }
             NodeData::Comment { .. } => {

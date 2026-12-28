@@ -3,3 +3,4 @@
 `stylo` is version 0.26.0 from crates.io (<https://github.com/servo/stylo>, MPL-2.0) with changes that aren't upstream:
 
 - `@container` rules and the `cq*` units are parsed if the preference `layout.css.container-queries.enabled` is set. Upstream only does so in Firefox. See `container_queries_enabled` in `prefs.rs`.
+- `@counter-style` rules are parsed. Upstream only does so in Firefox.

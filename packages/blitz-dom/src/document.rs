@@ -532,6 +532,10 @@ pub struct BaseDocument {
     pub(crate) uses_containers: crate::stylo::containers::UsesContainers,
     /// Whether some stylesheet could have `::first-letter`
     pub(crate) uses_first_letter: AtomicBool,
+    /// Whether some stylesheet could have `@counter-style` rules, and whether one was added since
+    /// the last layout
+    pub(crate) uses_counter_styles: AtomicBool,
+    pub(crate) has_new_counter_styles: AtomicBool,
     /// Whether some stylesheet could have `::first-line`
     pub(crate) uses_first_line: AtomicBool,
 
@@ -754,6 +758,8 @@ impl BaseDocument {
             uses_containers: Default::default(),
             uses_first_letter: Default::default(),
             uses_first_line: Default::default(),
+            uses_counter_styles: Default::default(),
+            has_new_counter_styles: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -1963,6 +1969,36 @@ impl BaseDocument {
         new_node_id
     }
 
+    /// The stylist, if there could be `@counter-style` rules
+    pub(crate) fn custom_counter_stylist(&self) -> Option<&Stylist> {
+        let is_used = self.uses_counter_styles.load(Ordering::Relaxed);
+        is_used.then_some(&self.stylist)
+    }
+
+    /// Makes the markers of all lists again if there are new styles for them.
+    pub(crate) fn apply_new_counter_styles(&mut self) {
+        if !self.has_new_counter_styles.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let ids: Vec<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            let node = &self.nodes[id];
+            let style = node.primary_styles();
+            if !style.is_some_and(|style| style.get_box().display.is_list_item()) {
+                continue;
+            }
+            let mut next = Some(id);
+            while let Some(id) = next {
+                let node = &mut self.nodes[id];
+                node.insert_damage(ALL_DAMAGE);
+                let is_list = [local_name!("ol"), local_name!("ul")]
+                    .iter()
+                    .any(|name| node.data.is_element_with_tag_name(name));
+                next = node.flat_parent().filter(|_| !is_list);
+            }
+        }
+    }
+
     pub(crate) fn remove_and_drop_pe(&mut self, node_id: NodeId) -> Option<Node> {
         fn remove_pe_ignoring_parent(doc: &mut BaseDocument, node_id: NodeId) -> Option<Node> {
             let mut node = doc.remove_node_from_tree(node_id);
@@ -2097,6 +2133,10 @@ impl BaseDocument {
         if origin != Origin::UserAgent {
             self.generated_text.check_stylesheet(css);
             self.uses_containers.check_stylesheet(css);
+            if css.contains("@counter-style") {
+                self.uses_counter_styles.store(true, Ordering::Relaxed);
+                self.has_new_counter_styles.store(true, Ordering::Relaxed);
+            }
             if css.contains("first-line") {
                 self.uses_first_line.store(true, Ordering::Relaxed);
             }

@@ -1,6 +1,12 @@
 //! Text of counters, in the predefined styles of <https://drafts.csswg.org/css-counter-styles-3/>
 
-use style::counter_style::{CounterStyle, Symbol, SymbolsType};
+use style::Atom;
+use style::counter_style::{
+    CounterBound, CounterRanges, CounterStyle, CounterStyleRule, Negative, Pad, Symbol,
+    SymbolsType, System,
+};
+use style::shared_lock::SharedRwLockReadGuard;
+use style::stylist::Stylist;
 
 type Additive = &'static [(u32, &'static str)];
 
@@ -191,34 +197,251 @@ fn named(name: &str, value: i64) -> Option<String> {
     }
 }
 
-/// The text of a counter with this value. Styles that don't exist or don't have the value use
-/// decimal numbers instead.
-pub(crate) fn counter_text(style: &CounterStyle, value: i64) -> String {
-    let text = match style {
-        CounterStyle::None => return String::new(),
-        CounterStyle::String(text) => return text.to_string(),
-        CounterStyle::Name(name) => named(&name.0, value),
-        CounterStyle::Symbols { ty, symbols } => {
-            let symbols: Vec<String> = symbols
-                .0
-                .iter()
-                .map(|symbol| match symbol {
-                    Symbol::String(text) => text.to_string(),
-                    Symbol::Ident(ident) => ident.0.to_string(),
-                })
-                .collect();
-            symbolic(*ty, &symbols, value)
-        }
-    };
-    text.unwrap_or_else(|| value.to_string())
+/// The `@counter-style` rules of a document
+pub(crate) struct CounterStyles<'a> {
+    pub(crate) stylist: Option<&'a Stylist>,
+    pub(crate) guard: &'a SharedRwLockReadGuard<'a>,
 }
 
-fn symbolic(ty: SymbolsType, symbols: &[String], value: i64) -> Option<String> {
+/// How often a style can refer to another one
+const MAX_REFERENCES: usize = 16;
+/// Longer counters use the fallback style.
+const MAX_LENGTH: usize = 120;
+
+/// Where the text of a custom style comes from
+enum Source<'a> {
+    Named(Atom),
+    Rule(&'a CounterStyleRule),
+}
+
+/// A style with everything that it extends
+struct ResolvedStyle<'a> {
+    source: Source<'a>,
+    negative: Option<&'a Negative>,
+    prefix: Option<&'a Symbol>,
+    suffix: Option<&'a Symbol>,
+    range: Option<&'a CounterRanges>,
+    pad: Option<&'a Pad>,
+    fallback: Option<&'a Atom>,
+}
+
+fn symbol_text(symbol: &Symbol) -> &str {
+    match symbol {
+        Symbol::String(text) => text,
+        Symbol::Ident(ident) => &ident.0,
+    }
+}
+
+impl<'a> CounterStyles<'a> {
+    fn rule(&self, name: &Atom) -> Option<&'a CounterStyleRule> {
+        let mut origins = self.stylist?.iter_extra_data_origins();
+        let rule = origins.find_map(|(data, _)| data.counter_styles.get(name))?;
+        Some(rule.read_with(self.guard))
+    }
+
+    fn resolve(&self, name: &Atom) -> Option<ResolvedStyle<'a>> {
+        let mut rule = self.rule(name)?;
+        let mut style = ResolvedStyle {
+            source: Source::Rule(rule),
+            negative: None,
+            prefix: None,
+            suffix: None,
+            range: None,
+            pad: None,
+            fallback: None,
+        };
+        for _ in 0..MAX_REFERENCES {
+            let descriptors = rule.descriptors();
+            style.source = Source::Rule(rule);
+            style.negative = style.negative.or(descriptors.negative.as_ref());
+            style.prefix = style.prefix.or(descriptors.prefix.as_ref());
+            style.suffix = style.suffix.or(descriptors.suffix.as_ref());
+            style.range = style.range.or(descriptors.range.as_ref());
+            style.pad = style.pad.or(descriptors.pad.as_ref());
+            let fallback = descriptors.fallback.as_ref().map(|fallback| &fallback.0.0);
+            style.fallback = style.fallback.or(fallback);
+            let System::Extends(other) = rule.resolved_system() else {
+                return Some(style);
+            };
+            match self.rule(&other.0) {
+                Some(other) => rule = other,
+                None => {
+                    style.source = Source::Named(match named(&other.0, 1) {
+                        Some(_) => other.0.clone(),
+                        None => Atom::from("decimal"),
+                    });
+                    return Some(style);
+                }
+            }
+        }
+        // The styles extend each other.
+        style.source = Source::Named(Atom::from("decimal"));
+        Some(style)
+    }
+
+    /// The text of a counter with this value. Styles that don't exist or don't have the value use
+    /// their fallback or decimal numbers instead.
+    pub(crate) fn text(&self, style: &CounterStyle, value: i64) -> String {
+        let text = match style {
+            CounterStyle::None => return String::new(),
+            CounterStyle::String(text) => return text.to_string(),
+            CounterStyle::Name(name) => self.named_text(&name.0, value, 0),
+            CounterStyle::Symbols { ty, symbols } => symbolic(*ty, &symbols.0, value),
+        };
+        text.unwrap_or_else(|| value.to_string())
+    }
+
+    fn named_text(&self, name: &Atom, value: i64, depth: usize) -> Option<String> {
+        let Some(style) = self.resolve(name) else {
+            return named(name, value);
+        };
+        style.text(value).or_else(|| {
+            let fallback = style.fallback.filter(|_| depth < MAX_REFERENCES)?;
+            self.named_text(fallback, value, depth + 1)
+        })
+    }
+
+    /// The text of the marker in front of a list item
+    pub(crate) fn marker(&self, style: &CounterStyle, value: i64) -> String {
+        let text = self.text(style, value);
+        match style {
+            CounterStyle::None | CounterStyle::String(_) => text,
+            CounterStyle::Symbols { .. } => format!("{text} "),
+            CounterStyle::Name(name) => {
+                let Some(style) = self.resolve(&name.0) else {
+                    return format!("{text}{}", list_suffix(&name.0));
+                };
+                let prefix = style.prefix.map(symbol_text).unwrap_or_default();
+                let suffix = match (style.suffix, &style.source) {
+                    (Some(suffix), _) => symbol_text(suffix),
+                    (None, Source::Named(name)) => list_suffix(name),
+                    (None, Source::Rule(_)) => ". ",
+                };
+                format!("{prefix}{text}{suffix}")
+            }
+        }
+    }
+
+    pub(crate) fn has_rule(&self, name: &Atom) -> bool {
+        self.rule(name).is_some()
+    }
+}
+
+impl ResolvedStyle<'_> {
+    fn is_in_range(&self, value: i64) -> bool {
+        let ranges = self.range.map(|ranges| &ranges.0[..]).unwrap_or_default();
+        if !ranges.is_empty() {
+            let bound = |bound: &CounterBound, infinite: i64| match bound {
+                CounterBound::Integer(integer) => integer.resolve().map_or(infinite, i64::from),
+                CounterBound::Infinite => infinite,
+            };
+            return ranges.iter().any(|range| {
+                (bound(&range.start, i64::MIN)..=bound(&range.end, i64::MAX)).contains(&value)
+            });
+        }
+        let Source::Rule(rule) = &self.source else {
+            return true;
+        };
+        match rule.resolved_system() {
+            System::Alphabetic | System::Symbolic => value >= 1,
+            System::Additive => value >= 0,
+            _ => true,
+        }
+    }
+
+    /// `None` if the style doesn't have the value
+    fn text(&self, value: i64) -> Option<String> {
+        if !self.is_in_range(value) {
+            return None;
+        }
+        let has_sign = match &self.source {
+            Source::Named(name) => digits(name).is_some(),
+            Source::Rule(rule) => !matches!(
+                rule.resolved_system(),
+                System::Cyclic | System::Fixed { .. }
+            ),
+        };
+        let is_negative = value < 0 && has_sign;
+        let number = if is_negative {
+            value.saturating_neg()
+        } else {
+            value
+        };
+        let mut text = match &self.source {
+            Source::Named(name) => named(name, number)?,
+            Source::Rule(rule) => rule_text(rule, number)?,
+        };
+        let (before, after) = match self.negative.filter(|_| is_negative) {
+            Some(Negative(before, after)) => (
+                symbol_text(before),
+                after.as_ref().map(symbol_text).unwrap_or_default(),
+            ),
+            None if is_negative => ("-", ""),
+            None => ("", ""),
+        };
+        if let Some(Pad(length, symbol)) = self.pad {
+            let length = usize::try_from(length.resolve().unwrap_or(0)).unwrap_or(0);
+            let count = |text: &str| text.chars().count();
+            let used = count(before) + count(&text) + count(after);
+            let missing = length.saturating_sub(used);
+            if missing > MAX_LENGTH {
+                return None;
+            }
+            text = symbol_text(symbol).repeat(missing) + &text;
+        }
+        Some(format!("{before}{text}{after}"))
+    }
+}
+
+/// The text of a number that isn't negative, or of any number for some systems
+fn rule_text(rule: &CounterStyleRule, value: i64) -> Option<String> {
+    let descriptors = rule.descriptors();
+    let symbols = descriptors.symbols.as_ref().map(|symbols| &symbols.0[..]);
+    let symbols = symbols.unwrap_or_default();
+    match rule.resolved_system() {
+        System::Cyclic => symbolic(SymbolsType::Cyclic, symbols, value),
+        System::Numeric => symbolic(SymbolsType::Numeric, symbols, value),
+        System::Alphabetic => symbolic(SymbolsType::Alphabetic, symbols, value),
+        System::Symbolic => symbolic(SymbolsType::Symbolic, symbols, value),
+        System::Fixed { first_symbol_value } => {
+            let first = first_symbol_value
+                .as_ref()
+                .and_then(|first| first.resolve());
+            let index = value.checked_sub(i64::from(first.unwrap_or(1)))?;
+            symbolic(SymbolsType::Fixed, symbols, index.checked_add(1)?)
+        }
+        System::Additive => {
+            let parts = &descriptors.additive_symbols.as_ref()?.0;
+            let mut text = String::new();
+            let mut rest = value;
+            for part in parts.iter() {
+                let weight = i64::from(part.weight.resolve()?);
+                let symbol = symbol_text(&part.symbol);
+                if weight == 0 {
+                    if value == 0 {
+                        return Some(symbol.to_owned());
+                    }
+                    continue;
+                }
+                let times = usize::try_from(rest / weight).ok()?;
+                if times > MAX_LENGTH {
+                    return None;
+                }
+                text += &symbol.repeat(times);
+                rest %= weight;
+            }
+            (rest == 0 && !text.is_empty()).then_some(text)
+        }
+        System::Extends(_) => None,
+    }
+}
+
+fn symbolic(ty: SymbolsType, symbols: &[Symbol], value: i64) -> Option<String> {
     let count = symbols.len() as i64;
     if count == 0 {
         return None;
     }
-    let symbol = |index: i64| symbols[index.rem_euclid(count) as usize].as_str();
+    let symbol = |index: i64| symbol_text(&symbols[index.rem_euclid(count) as usize]);
     let positive = value >= 1;
     match ty {
         SymbolsType::Cyclic => Some(symbol(value - 1).to_owned()),
@@ -227,8 +450,8 @@ fn symbolic(ty: SymbolsType, symbols: &[String], value: i64) -> Option<String> {
             .then(|| symbol(value - 1).into()),
         // The symbol is repeated after the first round.
         SymbolsType::Symbolic => {
-            let times = ((value - 1) / count + 1).min(1000) as usize;
-            positive.then(|| symbol(value - 1).repeat(times))
+            let times = usize::try_from((value - 1) / count + 1).ok()?;
+            (positive && times <= MAX_LENGTH).then(|| symbol(value - 1).repeat(times))
         }
         SymbolsType::Alphabetic | SymbolsType::Numeric => {
             let is_numeric = matches!(ty, SymbolsType::Numeric);
@@ -256,7 +479,7 @@ fn symbolic(ty: SymbolsType, symbols: &[String], value: i64) -> Option<String> {
 }
 
 /// What follows the counter in front of a list item
-pub(crate) fn list_suffix(name: &str) -> &'static str {
+fn list_suffix(name: &str) -> &'static str {
     match name {
         "cjk-decimal" | "hiragana" | "katakana" | "hiragana-iroha" | "katakana-iroha" => "、",
         "disc" | "circle" | "square" | "disclosure-open" | "disclosure-closed" => " ",

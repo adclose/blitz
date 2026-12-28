@@ -86,6 +86,33 @@ pub(crate) fn text_field_metrics(
     result
 }
 
+/// Whether the font of a style has an OpenType feature
+pub(crate) fn has_font_feature(
+    font_ctx: &mut FontContext,
+    font_styles: &FontStyles,
+    feature: &[u8; 4],
+) -> bool {
+    use parley::fontique::QueryStatus;
+    use skrifa::raw::TableProvider as _;
+
+    let mut result = false;
+    query_for_font_styles(font_ctx, font_styles).matches_with(|font| {
+        let Ok(font) = skrifa::FontRef::from_index(font.blob.as_ref(), font.index) else {
+            return QueryStatus::Continue;
+        };
+        if font.charmap().map('x').is_none() {
+            return QueryStatus::Continue;
+        }
+        let features = font.gsub().and_then(|table| table.feature_list());
+        result = features.is_ok_and(|list| {
+            let mut records = list.feature_records().iter();
+            records.any(|record| record.feature_tag().to_be_bytes() == *feature)
+        });
+        QueryStatus::Stop
+    });
+    result
+}
+
 #[derive(Clone)]
 pub(crate) struct BlitzFontMetricsProvider {
     pub(crate) font_ctx: Arc<Mutex<FontContext>>,

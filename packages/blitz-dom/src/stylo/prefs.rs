@@ -33,6 +33,7 @@ pub(crate) fn init_stylo_prefs() {
         style_config::set_pref!("layout.css.counters.enabled", true);
         style_config::set_pref!("layout.css.first-line.enabled", true);
         style_config::set_pref!("layout.css.font-size-adjust.enabled", true);
+        style_config::set_pref!("layout.css.font-variant-caps.all-values.enabled", true);
         style_config::set_pref!("layout.css.forced-color-adjust.enabled", true);
         style_config::set_pref!("layout.css.line-clamp.enabled", true);
         style_config::set_pref!("layout.css.has-selector.enabled", true);

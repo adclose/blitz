@@ -12,7 +12,7 @@ use style::values::computed::{Content, ContentItem};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style::values::specified::list::Quotes;
 
-use super::counter_style::counter_text;
+use super::counter_style::CounterStyles;
 use super::damage::ALL_DAMAGE;
 use crate::BaseDocument;
 
@@ -100,7 +100,14 @@ impl State {
         }
     }
 
-    fn add_pseudo(&mut self, id: NodeId, pseudo: usize, style: &ComputedValues, depth: usize) {
+    fn add_pseudo(
+        &mut self,
+        styles: &CounterStyles,
+        id: NodeId,
+        pseudo: usize,
+        style: &ComputedValues,
+        depth: usize,
+    ) {
         if style.get_box().display.outside() == DisplayOutside::None {
             return;
         }
@@ -118,18 +125,18 @@ impl State {
                     let counters = self.counters.get(&name.0);
                     let last = counters.and_then(|counters| counters.last());
                     let value = last.map_or(0, |counter| counter.value);
-                    text.push_str(&counter_text(counter_style, value));
+                    text.push_str(&styles.text(counter_style, value));
                 }
                 ContentItem::Counters(name, separator, counter_style) => {
                     let counters = self.counters.get(&name.0).map_or(&[][..], |it| &it[..]);
                     if counters.is_empty() {
-                        text.push_str(&counter_text(counter_style, 0));
+                        text.push_str(&styles.text(counter_style, 0));
                     }
                     for (index, counter) in counters.iter().enumerate() {
                         if index > 0 {
                             text.push_str(separator);
                         }
-                        text.push_str(&counter_text(counter_style, counter.value));
+                        text.push_str(&styles.text(counter_style, counter.value));
                     }
                 }
                 ContentItem::OpenQuote => {
@@ -196,6 +203,11 @@ impl BaseDocument {
         if !is_needed.load(Ordering::Relaxed) || !self.nodes[root].has_damaged_descendants() {
             return;
         }
+        let guard = self.guard.read();
+        let styles = CounterStyles {
+            stylist: self.custom_counter_stylist(),
+            guard: &guard,
+        };
         let mut state = State::default();
         // Elements to enter, and those to leave again
         let mut stack = vec![(root, 0, true)];
@@ -210,7 +222,7 @@ impl BaseDocument {
             let pseudos = data.styles.pseudos.as_array();
             if !is_entered {
                 if let Some(after) = &pseudos[AFTER] {
-                    state.add_pseudo(id, AFTER, after, depth + 1);
+                    state.add_pseudo(&styles, id, AFTER, after, depth + 1);
                 }
                 // `display: contents` elements, like slots, don't limit counters to their children.
                 if style.get_box().display.inside() != DisplayInside::Contents {
@@ -224,7 +236,7 @@ impl BaseDocument {
             }
             state.apply(style, depth);
             if let Some(before) = &pseudos[BEFORE] {
-                state.add_pseudo(id, BEFORE, before, depth + 1);
+                state.add_pseudo(&styles, id, BEFORE, before, depth + 1);
             }
             stack.push((id, depth, false));
             let is_closed = node.is_closed_details();

@@ -100,6 +100,17 @@ impl CaseTransform {
         lang: LanguageIdentifier::UNKNOWN,
     };
 
+    /// How letters are written
+    pub fn case(&self) -> TextCase {
+        self.text_transform.case
+    }
+
+    /// The same, but with the letters written differently
+    pub fn with_case(mut self, case: TextCase) -> Self {
+        self.text_transform.case = case;
+        self
+    }
+
     /// The transforms for text with `text-transform`, `white-space-collapse` and language
     /// `lang` (a BCP 47 tag, `""` if unknown).
     #[inline]

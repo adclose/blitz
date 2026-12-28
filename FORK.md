@@ -156,10 +156,11 @@ To run it: `cargo run -rp browser --no-default-features --features strict-rust,j
 - `position: relative` moves inline elements, such as `<sub>` and `<sup>` with most CSS resets.
 - `counter()`, `counters()` and quotation marks in generated text, all numeric and alphabetic list styles, tab stops,
   hyphens at `&shy;`, and `filter`
-  in the browser, without `url()`. `@counter-style` is missing.
+  in the browser, without `url()`. `@counter-style` works, without images.
 - `@container` size queries and the `cq*` units, and size containment. This needs a change in Stylo, which is why there
   is a copy of it in [`vendor`](vendor/README.md).
 - `::first-letter`, also as a drop cap, and `::first-line` without its background and decorations.
+- Small capitals for fonts that have none, and SVG backgrounds are repeated.
 - Images that can't be loaded show their `alt` text, and `overflow` on `<body>` applies to the viewport.
 - Background images and `background-clip: text` for inline elements.
 - Buttons, text fields and other controls have the fonts, sizes and looks that they have in Chrome.

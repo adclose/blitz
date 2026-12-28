@@ -454,9 +454,6 @@ impl ElementCx<'_, '_> {
             (self.box_rect(layer.origin), self.transform)
         };
 
-        let frame_w = (origin_rect.width() / self.scale) as f32;
-        let frame_h = (origin_rect.height() / self.scale) as f32;
-
         // Size the SVG per the CSS default sizing algorithm
         // (https://drafts.csswg.org/css-images/#default-sizing). An SVG image
         // may lack an intrinsic width, height, and/or aspect ratio, so each is
@@ -470,10 +467,10 @@ impl ElementCx<'_, '_> {
         }
         .filter(|r| r.is_finite() && *r > 0.0);
 
-        let bg_size = compute_layer_size(
+        let (bg_pos, bg_size) = compute_layer_position_and_size(
             layer,
-            frame_w,
-            frame_h,
+            origin_rect.width() / self.scale,
+            origin_rect.height() / self.scale,
             BackgroundSizeComputeMode::Intrinsic {
                 width: intrinsic_width,
                 height: intrinsic_height,
@@ -484,27 +481,39 @@ impl ElementCx<'_, '_> {
         if bg_size.width <= 0.0 || bg_size.height <= 0.0 {
             return;
         }
+        let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
+        let bg_size = bg_size * self.scale;
 
-        let viewport = super::svg_viewport_affine(
-            svg,
-            (bg_size.width * self.scale) as f32,
-            (bg_size.height * self.scale) as f32,
+        let clip_rect = match self.layer_is_fixed(layer) {
+            true => origin_rect,
+            false => self.box_rect(layer.clip),
+        };
+        let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
+        let x = axis_tiling(
+            *repeat_x,
+            (origin_rect.x0, origin_rect.width()),
+            (clip_rect.x0, clip_rect.width()),
+            bg_pos.x,
+            bg_size.width,
+        );
+        let y = axis_tiling(
+            *repeat_y,
+            (origin_rect.y0, origin_rect.height()),
+            (clip_rect.y0, clip_rect.height()),
+            bg_pos.y,
+            bg_size.height,
         );
 
-        let bg_pos = compute_layer_position(
-            layer,
-            frame_w - bg_size.width as f32,
-            frame_h - bg_size.height as f32,
-        );
-
-        let transform = base_transform
-            * kurbo::Affine::translate((
-                origin_rect.x0 + bg_pos.x * self.scale,
-                origin_rect.y0 + bg_pos.y * self.scale,
-            ))
-            * viewport;
-
-        self.context.draw_svg_image(scene, &svg.tree, transform);
+        let viewport = super::svg_viewport_affine(svg, bg_size.width as f32, bg_size.height as f32);
+        let transform = base_transform * Affine::translate((x.translate, y.translate));
+        if x.count as u64 * y.count as u64 == 1 {
+            return self
+                .context
+                .draw_svg_image(scene, &svg.tree, transform * viewport);
+        }
+        let mut tile = Scene::new();
+        anyrender_svg::render_svg_tree(&mut tile, &svg.tree, viewport);
+        fill_with_tiles(scene, tile, transform, &x, &y);
     }
 
     fn draw_raster_image_layer(&self, scene: &mut impl PaintScene, layer: &ImageLayerStyles) {
@@ -537,29 +546,35 @@ impl ElementCx<'_, '_> {
         let bg_pos = (bg_pos.to_vec2() * self.scale).to_point();
         let bg_size = bg_size * self.scale;
 
+        if bg_size.width <= 0.0 || bg_size.height <= 0.0 {
+            return;
+        }
+        let clip_rect = match self.layer_is_fixed(layer) {
+            true => origin_rect,
+            false => self.box_rect(layer.clip),
+        };
+
         let x_ratio = bg_size.width / image_width;
         let y_ratio = bg_size.height / image_height;
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
 
-        let x = raster_axis_tiling(
+        let x = axis_tiling(
             *repeat_x,
-            origin_rect.x0,
-            origin_rect.width(),
+            (origin_rect.x0, origin_rect.width()),
+            (clip_rect.x0, clip_rect.width()),
             bg_pos.x,
             bg_size.width,
-            image_width,
-            x_ratio,
         );
-        let y = raster_axis_tiling(
+        let x = raster_axis_tiling(x, *repeat_x, x_ratio);
+        let y = axis_tiling(
             *repeat_y,
-            origin_rect.y0,
-            origin_rect.height(),
+            (origin_rect.y0, origin_rect.height()),
+            (clip_rect.y0, clip_rect.height()),
             bg_pos.y,
             bg_size.height,
-            image_height,
-            y_ratio,
         );
+        let y = raster_axis_tiling(y, *repeat_y, y_ratio);
 
         let base_transform = base_transform.pre_translate(Vec2 {
             x: x.translate,
@@ -620,21 +635,17 @@ impl ElementCx<'_, '_> {
 
         let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
 
-        let x = gradient_axis_tiling(
+        let x = axis_tiling(
             *repeat_x,
-            origin_rect.x0,
-            origin_rect.width(),
-            clip_rect.x0,
-            clip_rect.width(),
+            (origin_rect.x0, origin_rect.width()),
+            (clip_rect.x0, clip_rect.width()),
             bg_pos.x,
             bg_size.width,
         );
-        let y = gradient_axis_tiling(
+        let y = axis_tiling(
             *repeat_y,
-            origin_rect.y0,
-            origin_rect.height(),
-            clip_rect.y0,
-            clip_rect.height(),
+            (origin_rect.y0, origin_rect.height()),
+            (clip_rect.y0, clip_rect.height()),
             bg_pos.y,
             bg_size.height,
         );
@@ -662,20 +673,7 @@ impl ElementCx<'_, '_> {
                 &tile_rect,
                 AntiAliasing::Enabled,
             );
-            // An axis with a single tile has no stride.
-            let period = |axis: &AxisTiling| axis.stride.max(axis.rect_len);
-            let tile = Pattern::new(tile, Rect::new(0.0, 0.0, period(&x), period(&y)));
-            let extent = |axis: &AxisTiling| {
-                axis.stride * axis.count.saturating_sub(1) as f64 + axis.rect_len
-            };
-            scene.fill(
-                peniko::Fill::NonZero,
-                transform,
-                &tile,
-                None,
-                &Rect::new(0.0, 0.0, extent(&x), extent(&y)),
-                AntiAliasing::Enabled,
-            );
+            fill_with_tiles(scene, tile, transform, &x, &y);
             return;
         }
 
@@ -699,6 +697,29 @@ impl ElementCx<'_, '_> {
     }
 }
 
+/// Repeats a picture that starts at the origin of `transform`.
+fn fill_with_tiles(
+    scene: &mut impl PaintScene,
+    tile: Scene,
+    transform: Affine,
+    x: &AxisTiling,
+    y: &AxisTiling,
+) {
+    // An axis with a single tile has no stride.
+    let period = |axis: &AxisTiling| axis.stride.max(axis.rect_len);
+    let tile = Pattern::new(tile, Rect::new(0.0, 0.0, period(x), period(y)));
+    let extent =
+        |axis: &AxisTiling| axis.stride * axis.count.saturating_sub(1) as f64 + axis.rect_len;
+    scene.fill(
+        peniko::Fill::NonZero,
+        transform,
+        &tile,
+        None,
+        &Rect::new(0.0, 0.0, extent(x), extent(y)),
+        AntiAliasing::Enabled,
+    );
+}
+
 fn compute_layer_position_and_size(
     layer: &ImageLayerStyles,
     container_w: f64,
@@ -707,35 +728,38 @@ fn compute_layer_position_and_size(
 ) -> (Point, Size) {
     use BackgroundRepeatKeyword::*;
 
-    let bg_size = compute_layer_size(layer, container_w as f32, container_h as f32, size_mode);
+    let mut bg_size = compute_layer_size(layer, container_w as f32, container_h as f32, &size_mode);
+
+    // Tiles are stretched so that a whole number fits.
+    let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
+    let round = |container: f64, size: f64| match size > 0.0 && container > 0.0 {
+        true => container / (container / size).round().max(1.0),
+        false => size,
+    };
+    let (is_auto_width, is_auto_height) = match layer.size {
+        BackgroundSize::ExplicitSize { width, height } => (width.is_auto(), height.is_auto()),
+        _ => (false, false),
+    };
+    let keeps_ratio = !matches!(size_mode, BackgroundSizeComputeMode::Auto);
+    let original = bg_size;
+    if matches!(repeat_x, Round) {
+        bg_size.width = round(container_w, original.width);
+        if keeps_ratio && is_auto_height && !matches!(repeat_y, Round) && original.width > 0.0 {
+            bg_size.height *= bg_size.width / original.width;
+        }
+    }
+    if matches!(repeat_y, Round) {
+        bg_size.height = round(container_h, original.height);
+        if keeps_ratio && is_auto_width && !matches!(repeat_x, Round) && original.height > 0.0 {
+            bg_size.width *= bg_size.height / original.height;
+        }
+    }
 
     let bg_pos = compute_layer_position(
         layer,
         (container_w - bg_size.width) as f32,
         (container_h - bg_size.height) as f32,
     );
-
-    let BackgroundRepeat(repeat_x, repeat_y) = layer.repeat;
-
-    let bg_size = if matches!(repeat_x, Round) && matches!(repeat_y, Round) {
-        let count = (container_w / bg_size.width).round();
-        let width = container_w / count;
-
-        let count = (container_h / bg_size.height).round();
-        let height = container_h / count;
-
-        Size::new(width, height)
-    } else if matches!(repeat_x, Round) {
-        let count = (container_w / bg_size.width).round();
-        let width = container_w / count;
-        Size::new(width, bg_size.height)
-    } else if matches!(repeat_y, Round) {
-        let count = (container_h / bg_size.height).round();
-        let height = container_h / count;
-        Size::new(bg_size.width, height)
-    } else {
-        bg_size
-    };
 
     (bg_pos, bg_size)
 }
@@ -754,11 +778,12 @@ fn compute_layer_size(
     layer: &ImageLayerStyles,
     container_w: f32,
     container_h: f32,
-    mode: BackgroundSizeComputeMode,
+    mode: &BackgroundSizeComputeMode,
 ) -> kurbo::Size {
     use style::values::computed::Length;
     use style::values::generics::length::GenericLengthPercentageOrAuto as Lpa;
 
+    let mode = *mode;
     let (width, height): (f32, f32) = match layer.size {
         BackgroundSize::ExplicitSize { width, height } => {
             let width = width.map(|w| w.0.resolve(Length::new(container_w)));
@@ -851,6 +876,7 @@ fn compute_layer_size(
     }
 }
 
+#[derive(Clone, Copy)]
 enum BackgroundSizeComputeMode {
     Auto,
     Size(f32, f32),
@@ -904,48 +930,29 @@ struct AxisTiling {
 }
 
 /// Per-axis placement and tiling for a raster image layer. `Repeat`/`Round`
-/// produce a single fill covering the whole positioning area (relying on the
-/// image brush repeating), while `Space` produces `count` explicit tiles
-/// spaced `stride` apart.
+/// produce a single fill (relying on the image brush repeating), while `Space`
+/// produces explicit tiles.
 ///
 /// The fill rect is in image pixel coordinates (the drawing transform is
 /// pre-scaled by `ratio`), while translations are in device pixels.
 fn raster_axis_tiling(
+    tiling: AxisTiling,
     repeat: BackgroundRepeatKeyword,
-    origin_start: f64,
-    origin_len: f64,
-    bg_pos: f64,
-    tile_len: f64,
-    image_len: f64,
     ratio: f64,
 ) -> AxisTiling {
     use BackgroundRepeatKeyword::*;
 
-    match repeat {
-        Repeat | Round => {
-            let extend_len = extend(bg_pos, tile_len);
-            AxisTiling {
-                translate: origin_start - extend_len,
-                rect_len: (origin_len + extend_len) / ratio,
-                count: 1,
-                stride: 0.0,
-            }
-        }
-        Space => {
-            let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
-            AxisTiling {
-                translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
-                rect_len: image_len,
-                count,
-                stride,
-            }
-        }
-        NoRepeat => AxisTiling {
-            translate: origin_start + bg_pos,
-            rect_len: image_len,
+    if matches!(repeat, Repeat | Round) {
+        return AxisTiling {
+            rect_len: tiling.rect_len * f64::from(tiling.count) / ratio,
             count: 1,
             stride: 0.0,
-        },
+            ..tiling
+        };
+    }
+    AxisTiling {
+        rect_len: tiling.rect_len / ratio,
+        ..tiling
     }
 }
 
@@ -953,12 +960,10 @@ fn raster_axis_tiling(
 /// gradients cannot rely on brush repetition, so `Repeat`/`Round` also produce
 /// explicit tiles. When the clip box extends beyond the origin box, tiling
 /// starts from the clip box edge so the pattern covers the whole clipped area.
-fn gradient_axis_tiling(
+fn axis_tiling(
     repeat: BackgroundRepeatKeyword,
-    origin_start: f64,
-    origin_len: f64,
-    clip_start: f64,
-    clip_len: f64,
+    (origin_start, origin_len): (f64, f64),
+    (clip_start, clip_len): (f64, f64),
     bg_pos: f64,
     tile_len: f64,
 ) -> AxisTiling {
@@ -986,10 +991,23 @@ fn gradient_axis_tiling(
         }
         Space => {
             let (count, stride) = compute_space_count_and_stride(origin_len, tile_len);
+            if count == 1 {
+                return axis_tiling(
+                    NoRepeat,
+                    (origin_start, origin_len),
+                    (clip_start, clip_len),
+                    bg_pos,
+                    tile_len,
+                );
+            }
+            // Tiles around the area show under the border.
+            let before = ((origin_start - clip_start) / stride).ceil().max(0.0);
+            let clip_end = clip_start + clip_len;
+            let after = ((clip_end - origin_start - origin_len) / stride).ceil();
             AxisTiling {
-                translate: origin_start + if count == 1 { bg_pos } else { 0.0 },
+                translate: origin_start - before * stride,
                 rect_len: tile_len,
-                count,
+                count: count + before as u32 + after.max(0.0) as u32,
                 stride,
             }
         }
@@ -1003,8 +1021,9 @@ fn gradient_axis_tiling(
 }
 
 fn compute_space_count_and_stride(bg_size: f64, size: f64) -> (u32, f64) {
-    let modulo = bg_size % size;
-    let count = (((bg_size - modulo) / size) as u32).max(1);
+    // Sizes like a third of the area aren't exact.
+    let count = ((bg_size / size + 1e-4) as u32).max(1);
+    let modulo = (bg_size - f64::from(count) * size).max(0.0);
     let stride = if count > 1 {
         modulo / (count - 1) as f64
     } else {

@@ -357,6 +357,29 @@
             overrideColors: str,
         });
         defineRuleClass("CSSCounterStyleRule", CSSRule, [], { name: str });
+        for (const name of [
+            "system",
+            "symbols",
+            "additiveSymbols",
+            "negative",
+            "prefix",
+            "suffix",
+            "range",
+            "pad",
+            "speakAs",
+            "fallback",
+        ]) {
+            Object.defineProperty(ruleClasses.CSSCounterStyleRule.prototype, name, {
+                get: attrGetter(name, str),
+                set(value) {
+                    const d = data(this);
+                    __blitz_sheet_set_counter_descriptor(d.owner, d.path, name, String(value));
+                    touchSheet(d.sheet);
+                },
+                configurable: true,
+                enumerable: true,
+            });
+        }
         defineRuleClass("CSSPropertyRule", CSSRule, [], {
             name: str,
             syntax: str,

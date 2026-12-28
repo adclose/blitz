@@ -30,6 +30,8 @@ struct InlineFragment {
     x1: f64,
     /// The top and bottom of its text
     y: Option<(f64, f64)>,
+    /// Whether that is text right in it
+    has_own_text: bool,
     has_start: bool,
     has_end: bool,
     /// Whether the borders of the element are drawn
@@ -85,6 +87,7 @@ pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
                             x0,
                             x1,
                             y: None,
+                            has_own_text: false,
                             has_start: false,
                             has_end: false,
                             has_borders,
@@ -96,7 +99,13 @@ pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
                 fragment.x1 = fragment.x1.max(x1);
                 // Its own text counts, and that of others only if it has none.
                 if index == 0 || fragment.y.is_none() {
-                    fragment.y = y.or(fragment.y);
+                    let height =
+                        |y: Option<(f64, f64)>| y.map_or(0.0, |(top, bottom)| bottom - top);
+                    // Small capitals don't make it less tall.
+                    if index > 0 || !fragment.has_own_text || height(y) > height(fragment.y) {
+                        fragment.y = y.or(fragment.y);
+                    }
+                    fragment.has_own_text |= index == 0 && y.is_some();
                 }
             }
         };
@@ -628,7 +637,8 @@ pub(crate) fn stroke_text<'a>(
                 }
                 // A run whose innermost node is the box itself is the box's own text, so
                 // its font is the one Firefox positions and sizes the decoration with.
-                if entry.node_id == run_node_id {
+                let is_smaller = |own: &DecorationRunGeometry| font_size < own.font_size;
+                if entry.node_id == run_node_id && !acc.own.as_ref().is_some_and(is_smaller) {
                     acc.own = Some(geometry.clone());
                 }
             }

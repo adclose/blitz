@@ -27,6 +27,11 @@ pub(crate) fn register(context: &mut Context) {
         ("__blitz_sheet_insert_rule", 4, insert_rule),
         ("__blitz_sheet_delete_rule", 3, delete_rule),
         ("__blitz_sheet_set_selector_text", 3, set_selector_text),
+        (
+            "__blitz_sheet_set_counter_descriptor",
+            4,
+            set_counter_descriptor,
+        ),
         ("__blitz_sheet_style_css_text", 2, style_css_text),
         ("__blitz_sheet_style_set_css_text", 3, style_set_css_text),
         (
@@ -256,6 +261,24 @@ fn set_selector_text(_: &JsValue, args: &[JsValue], context: &mut Context) -> Js
         .doc
         .borrow_mut()
         .stylesheet_rule_set_selector_text(node_id, &path, &selectors);
+    Ok(JsValue::undefined())
+}
+
+fn set_counter_descriptor(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = node_arg(args, 0)?;
+    let path = path_arg(args, 1, context)?;
+    let name = string_arg(args, 2, context)?;
+    let value = string_arg(args, 3, context)?;
+    // Invalid values are ignored.
+    let _ = ctx
+        .doc
+        .borrow_mut()
+        .stylesheet_rule_set_counter_descriptor(node_id, &path, &name, &value);
     Ok(JsValue::undefined())
 }
 
