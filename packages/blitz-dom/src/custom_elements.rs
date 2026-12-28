@@ -124,7 +124,8 @@ impl BaseDocument {
         }
     }
 
-    /// `node_id` and its descendants in tree order, without the contents of templates
+    /// `node_id` and its descendants in tree order, with those in shadow trees but without the
+    /// contents of templates
     fn light_subtree(&self, node_id: NodeId) -> Vec<NodeId> {
         let mut subtree = Vec::new();
         let mut stack = vec![node_id];
@@ -132,6 +133,7 @@ impl BaseDocument {
             if let Some(node) = self.get_node(node_id) {
                 subtree.push(node_id);
                 stack.extend(node.children.iter().rev().copied());
+                stack.extend(node.shadow_root().map(|root| root.id));
             }
         }
         subtree

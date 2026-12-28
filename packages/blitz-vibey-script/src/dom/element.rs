@@ -792,6 +792,17 @@ pub(crate) const SPECIFIC_PROPERTIES: &[(&[&str], InitProto)] = &[
     ),
 ];
 
+/// What shadow roots have besides the properties in `bootstrap/shadow.js`
+pub(crate) fn init_shadow_root_proto(proto: &JsObject, context: &mut Context) {
+    define_accessor(
+        proto,
+        "innerHTML",
+        Some(markup::get_inner_html),
+        Some(markup::set_inner_html),
+        context,
+    );
+}
+
 /// What document fragments share with elements
 pub(crate) fn init_fragment_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "children", Some(children), None, context);

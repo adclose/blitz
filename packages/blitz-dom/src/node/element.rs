@@ -98,6 +98,8 @@ pub struct ElementData {
 
     /// The element's template contents (\<template\> elements only)
     pub template_contents: Option<NodeId>,
+    /// The root of the element's shadow tree
+    pub shadow_root: Option<NodeId>,
     // /// Whether the node is a [HTML integration point] (https://html.spec.whatwg.org/multipage/#html-integration-point)
     // pub mathml_annotation_xml_integration_point: bool,
 
@@ -334,6 +336,7 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             template_contents: self.template_contents,
+            shadow_root: None,
 
             // Runtime state: reset to defaults.
             presentational_hints: OnceLock::new(),
@@ -491,6 +494,7 @@ impl ElementData {
             list_item_data: None,
             special_data: SpecialElementData::None,
             template_contents: None,
+            shadow_root: None,
             background_images: ThinVec::new(),
             mask_images: ThinVec::new(),
 
@@ -539,6 +543,33 @@ impl ElementData {
         data.flush_read_write_state();
 
         data
+    }
+
+    /// Whether the element can be the host of a shadow tree
+    pub fn can_have_shadow_root(&self) -> bool {
+        const NAMES: &[&str] = &[
+            "article",
+            "aside",
+            "blockquote",
+            "body",
+            "div",
+            "footer",
+            "h1",
+            "h2",
+            "h3",
+            "h4",
+            "h5",
+            "h6",
+            "header",
+            "main",
+            "nav",
+            "p",
+            "section",
+            "span",
+        ];
+        self.name.ns == ns!(html)
+            && (NAMES.contains(&&*self.name.local)
+                || crate::is_valid_custom_element_name(&self.name.local))
     }
 
     pub fn attrs(&self) -> &[Attribute] {

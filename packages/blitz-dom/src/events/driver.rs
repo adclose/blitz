@@ -550,8 +550,21 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     }
 
     fn dispatch_event(&mut self, mut event: DomEvent) {
+        let is_click = matches!(event.data, DomEventData::Click(_));
+        let click_state = is_click
+            .then(|| self.doc.inner_mut().begin_click(event.target))
+            .flatten();
+
         let event_state = self.run_handler_event(&mut event, EventState::default());
         let default_prevented = is_default_prevented(&event, &event_state);
+        if let Some(state) = click_state {
+            let mut doc = self.doc.inner_mut();
+            if default_prevented {
+                doc.cancel_click(state);
+            } else {
+                doc.click_state = Some(state);
+            }
+        }
         self.run_default_action(&mut event, default_prevented);
     }
 

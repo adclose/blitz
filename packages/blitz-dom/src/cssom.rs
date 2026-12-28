@@ -24,7 +24,7 @@ use style::shared_lock::{Locked, SharedRwLockReadGuard, ToCssWithGuard};
 use style::stylesheets::keyframes_rule::{Keyframe, KeyframesRule};
 use style::stylesheets::{
     AllowImportRules, CssRule, CssRuleRef, CssRuleType, CssRuleTypes, CssRules, DocumentStyleSheet,
-    Origin, OriginSet, RulesMutateError, StylesheetInDocument,
+    Origin, RulesMutateError, StylesheetInDocument,
 };
 use style_traits::{CssStringWriter, ParsingMode, ToCss};
 // For `SelectorList::to_css_string`
@@ -289,7 +289,8 @@ impl BaseDocument {
     /// created while parsing (and is the order the stylist uses too, see
     /// `add_stylesheet_for_node`).
     pub fn stylesheet_owner_nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.nodes_to_stylesheet.keys().copied()
+        let owners = self.nodes_to_stylesheet.keys().copied();
+        owners.filter(|owner| self.is_document_sheet(*owner))
     }
 
     /// Whether `node_id` currently owns a stylesheet
@@ -323,10 +324,16 @@ impl BaseDocument {
             return false;
         };
         if sheet.0.set_disabled(disabled) {
-            self.stylist
-                .force_stylesheet_origins_dirty(OriginSet::all());
+            self.force_author_styles_dirty();
         }
         true
+    }
+
+    /// Stylo only follows changes of the rules in stylesheets of the document as a whole.
+    fn rules_changed(&mut self, node_id: NodeId) {
+        if !self.is_document_sheet(node_id) {
+            self.force_author_styles_dirty();
+        }
     }
 
     fn stylesheet_loader(&self) -> StylesheetLoader {
@@ -535,6 +542,8 @@ impl BaseDocument {
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
         self.stylist
             .rule_changed(&sheet, &new_rule, &guard, change_kind, &ancestor_refs);
+        drop(guard);
+        self.rules_changed(node_id);
         Ok(index)
     }
 
@@ -587,6 +596,8 @@ impl BaseDocument {
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
         self.stylist
             .rule_changed(&sheet, &removed_rule, &guard, change_kind, &ancestor_refs);
+        drop(guard);
+        self.rules_changed(node_id);
         Ok(())
     }
 
@@ -789,6 +800,8 @@ impl BaseDocument {
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
         self.stylist
             .rule_changed(&sheet, &rule, &guard, change_kind, &ancestor_refs);
+        drop(guard);
+        self.rules_changed(node_id);
         Ok(())
     }
 
@@ -843,6 +856,8 @@ impl BaseDocument {
         let ancestor_refs: Vec<CssRuleRef> = ancestors.iter().map(CssRuleRef::from).collect();
         self.stylist
             .rule_changed(&sheet, &rule, &guard, change_kind, &ancestor_refs);
+        drop(guard);
+        self.rules_changed(node_id);
         Ok(removed_value)
     }
 
@@ -920,6 +935,8 @@ impl BaseDocument {
             RuleChangeKind::Generic,
             &ancestor_refs,
         );
+        drop(guard);
+        self.rules_changed(node_id);
         Ok(())
     }
 
@@ -957,6 +974,8 @@ impl BaseDocument {
         };
         self.stylist
             .rule_changed(&sheet, &rule, &guard, change_kind, &ancestor_refs);
+        drop(guard);
+        self.rules_changed(node_id);
         Ok(())
     }
 }

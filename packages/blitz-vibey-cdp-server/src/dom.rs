@@ -12,6 +12,7 @@ const ELEMENT_NODE: u32 = 1;
 const TEXT_NODE: u32 = 3;
 const COMMENT_NODE: u32 = 8;
 const DOCUMENT_NODE: u32 = 9;
+const DOCUMENT_FRAGMENT_NODE: u32 = 11;
 
 /// The DOM children of a node (excluding anonymous boxes, which live in
 /// the layout tree rather than the DOM tree, and whitespace-only text
@@ -45,6 +46,11 @@ pub(crate) fn node_json(
         }
         NodeData::Text(_) => (TEXT_NODE, "#text".to_string(), node.text_content()),
         NodeData::Comment { contents } => (COMMENT_NODE, "#comment".to_string(), contents.clone()),
+        NodeData::ShadowRoot(_) => (
+            DOCUMENT_FRAGMENT_NODE,
+            "#document-fragment".to_string(),
+            String::new(),
+        ),
     };
 
     let local_name = match &node.data {
@@ -64,6 +70,16 @@ pub(crate) fn node_json(
         "nodeValue": node_value,
         "childNodeCount": child_count,
     });
+
+    if let NodeData::ShadowRoot(root) = &node.data {
+        let is_open = root.options.is_open;
+        form["shadowRootType"] = json!(if is_open { "open" } else { "closed" });
+        form["parentId"] = json!(cdp_node_id(root.host));
+    }
+    if let Some(root) = node.shadow_root() {
+        let root = node_json(doc, root.id, child_depth(depth), children_sent);
+        form["shadowRoots"] = json!(root.into_iter().collect::<Vec<_>>());
+    }
 
     if let Some(parent_id) = node.parent {
         form["parentId"] = json!(cdp_node_id(parent_id));
@@ -192,7 +208,7 @@ fn is_void_element(el: &ElementData) -> bool {
 
 fn serialize_node(doc: &BaseDocument, node: &Node, out: &mut String) {
     match &node.data {
-        NodeData::Document(_) => {
+        NodeData::Document(_) | NodeData::ShadowRoot(_) => {
             for child in dom_children(doc, node) {
                 serialize_node(doc, child, out);
             }

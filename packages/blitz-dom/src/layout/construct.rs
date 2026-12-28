@@ -183,7 +183,7 @@ fn push_children_and_pseudos(layout_children: &mut ThinVec<NodeId>, node: &Node)
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
+    layout_children.extend(node.flat_children().iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
         child_node.data.kind() != NodeKind::Comment && !child_node.is_layer_root()
     }));
@@ -267,15 +267,15 @@ fn push_hoisted_children_and_pseudos(
         push_hoisted_child(doc, before, out, wrap);
     }
     // Take children array from node to avoid borrow checker issues.
-    let children = std::mem::take(&mut doc.nodes[container_node_id].children);
-    for child_id in children.iter().copied() {
+    let children = doc.nodes[container_node_id].take_flat_children();
+    for child_id in children.ids.iter().copied() {
         let child = &doc.nodes[child_id];
         if child.data.kind() == NodeKind::Comment || child.is_collapsible_whitespace_node() {
             continue;
         }
         push_hoisted_child(doc, child_id, out, wrap);
     }
-    doc.nodes[container_node_id].children = children;
+    doc.nodes[container_node_id].restore_flat_children(children);
     if let Some(after) = doc.nodes[container_node_id].after() {
         push_hoisted_child(doc, after, out, wrap);
     }
@@ -285,7 +285,7 @@ fn push_non_whitespace_children_and_pseudos(layout_children: &mut ThinVec<NodeId
     if let Some(before) = node.before() {
         layout_children.push(before);
     }
-    layout_children.extend(node.children.iter().copied().filter(|child_id| {
+    layout_children.extend(node.flat_children().iter().copied().filter(|child_id| {
         let child_node = node.with(*child_id);
         !child_node.is_whitespace_node()
             && child_node.data.kind() != NodeKind::Comment
@@ -334,7 +334,7 @@ fn classify_flow_children(
     // in the container's formatting context, and any other pseudo generates its own
     // inline or block box in that formatting context.
     let pseudo_ids = node.before().into_iter().chain(node.after());
-    let child_ids = node.children.iter().copied().chain(pseudo_ids);
+    let child_ids = node.flat_children().iter().copied().chain(pseudo_ids);
     for child_id in child_ids {
         let child = &doc.nodes[child_id];
         if child.is_layer_root() {
@@ -523,7 +523,7 @@ fn collect_layout_children_with_wrap(
     // has an outside list marker (which needs a line box of its own, so an inline layout).
     {
         let node = &doc.nodes[container_node_id];
-        if node.children.is_empty()
+        if node.flat_children().is_empty()
             && node.before().is_none()
             && node.after().is_none()
             && !node.has_outside_list_marker()
@@ -554,7 +554,7 @@ fn collect_layout_children_with_wrap(
             // display:contents hoists its text content into the container.
             let container = &doc.nodes[container_node_id];
             let has_text_node_or_contents = container
-                .children
+                .flat_children()
                 .iter()
                 .copied()
                 .chain(container.before())
@@ -1152,7 +1152,7 @@ pub(crate) fn find_inline_layout_embedded_boxes(
             NodeData::Comment { .. } | NodeData::Text(_) => {
                 node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             }
-            NodeData::Document(_) => unreachable!(),
+            NodeData::Document(_) | NodeData::ShadowRoot(_) => unreachable!(),
         }
     }
 }

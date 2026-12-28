@@ -447,7 +447,7 @@ impl ElementCx<'_, '_> {
             if node.transform().is_some() {
                 return true;
             }
-            current = node.parent;
+            current = node.flat_parent();
         }
         false
     }

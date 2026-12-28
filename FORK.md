@@ -45,8 +45,14 @@ anything else, use upstream. The licenses are unchanged.
   scripts and stylesheets work. The page stays responsive while an `import()` is loading. This
   builds on #2056 below.
 - Custom elements (`customElements`), including those that extend a built-in element, and `:defined`.
-  There are no shadow roots and no `ElementInternals` yet. The parser creates all elements before the
-  first script runs, so those in the page are always upgraded.
+  The parser creates all elements before the first script runs, so those in the page are always
+  upgraded. There are no `ElementInternals` yet, which form controls such as Material Web's need.
+- Shadow DOM: `attachShadow`, slots, `:host`, `::slotted()`, `::part()`, constructable stylesheets,
+  events that are retargeted, focus delegation, and `<template shadowrootmode>`. Components built
+  with Lit and Shoelace work. `getHTML()`, `:has-slotted` and `:host-context()` are missing.
+- Clicking a label clicks its control, and checkboxes change before the handlers of the click run, so
+  that these can prevent it.
+- A box that is as wide as its content isn't widened by inline content with a width in percent.
 - Elements have their own interfaces, like `HTMLInputElement`, with only the properties that belong
   to them.
 - `DOMParser`, and documents that are separate from the page: no scripts run in them, and nothing is

@@ -427,6 +427,7 @@ pub struct BaseDocument {
 
     pub(crate) live_ranges: crate::live_range::LiveRanges,
     pub(crate) custom_elements: crate::custom_elements::CustomElements,
+    pub(crate) shadow_trees: crate::shadow::ShadowTrees,
     /// The trackpad scroll gesture under way, locked to its main axis
     pub(crate) wheel_gesture: WheelGesture,
 
@@ -465,6 +466,9 @@ pub struct BaseDocument {
     /// Load state (abort controller and in-flight request id) for each
     /// `<iframe>` element whose sub-document is loaded automatically
     pub(crate) iframe_loads: HashMap<NodeId, crate::iframe::IframeLoad>,
+    /// What a click that is about to have its default action has changed already
+    pub(crate) click_state: Option<crate::events::ClickState>,
+
     /// Whether the DOM or focus changed since the accessibility tree was last pushed
     pub(crate) has_changes: bool,
     /// Set of changed nodes for updating the accessibility tree
@@ -657,6 +661,7 @@ impl BaseDocument {
             last_client_pointer_position: None,
             window_focused: true,
             focus_node_id: None,
+            click_state: None,
             had_keyboard_event: true,
             last_focus_options: FocusOptions::default(),
             focused_input_committed_value: None,
@@ -711,6 +716,7 @@ impl BaseDocument {
             mutation_observers: Default::default(),
             live_ranges: Default::default(),
             custom_elements: Default::default(),
+            shadow_trees: Default::default(),
             wheel_gesture: WheelGesture::default(),
             text_selection: TextSelection::default(),
             scratch: DocumentScratch::default(),
@@ -1207,43 +1213,40 @@ impl BaseDocument {
         self
     }
 
-    /// Find the label's bound input elements:
-    /// the element id referenced by the "for" attribute of a given label element
-    /// or the first input element which is nested in the label
-    /// Note that although there should only be one bound element,
-    /// we return all possibilities instead of just the first
-    /// in order to allow the caller to decide which one is correct
-    pub fn label_bound_input_element(&self, label_node_id: NodeId) -> Option<&Node> {
-        let label_element = self.nodes[label_node_id].element_data()?;
-        if let Some(target_element_dom_id) = label_element.attr(local_name!("for")) {
-            TreeTraverser::new(self)
-                .filter_map(|id| {
-                    let node = self.get_node(id)?;
-                    let element_data = node.element_data()?;
-                    if element_data.name.local != local_name!("input") {
-                        return None;
-                    }
-                    let id = element_data.id.as_ref()?;
-                    if *id == *target_element_dom_id {
-                        Some(node)
-                    } else {
-                        None
-                    }
-                })
-                .next()
-        } else {
-            TreeTraverser::new_with_root(self, label_node_id)
-                .filter_map(|child_id| {
-                    let node = self.get_node(child_id)?;
-                    let element_data = node.element_data()?;
-                    if element_data.name.local == local_name!("input") {
-                        Some(node)
-                    } else {
-                        None
-                    }
-                })
-                .next()
-        }
+    /// The control that a `<label>` is for: the element whose ID its `for` attribute has, which
+    /// must be in the same tree, or else the first control in the label
+    ///
+    /// See <https://html.spec.whatwg.org/#labeled-control>
+    pub fn labeled_control(&self, label_id: NodeId) -> Option<&Node> {
+        let is_labelable = |el: &ElementData| match el.name.local {
+            local_name!("input") => !el
+                .attr(local_name!("type"))
+                .is_some_and(|ty| ty.eq_ignore_ascii_case("hidden")),
+            local_name!("button")
+            | local_name!("meter")
+            | local_name!("output")
+            | local_name!("progress")
+            | local_name!("select")
+            | local_name!("textarea") => true,
+            _ => false,
+        };
+        let label = self.get_node(label_id)?.element_data()?;
+        let target = label.attr(local_name!("for"));
+        let root = match target {
+            Some(_) => self.tree_root(label_id),
+            None => label_id,
+        };
+        let mut elements = TreeTraverser::new_with_root(self, root).filter_map(|id| {
+            let node = self.get_node(id)?;
+            Some((node, node.element_data()?))
+        });
+        let (node, _) = match target {
+            Some(target) => elements
+                .find(|(_, el)| el.id.as_deref() == Some(target))
+                .filter(|(_, el)| is_labelable(el)),
+            None => elements.find(|(_, el)| is_labelable(el)),
+        }?;
+        Some(node)
     }
 
     /// Set the live indeterminate state without changing the value submitted by the checkbox.
@@ -1497,6 +1500,7 @@ impl BaseDocument {
         }
         self.anchor_index.remove(node_id);
         self.custom_elements.forget(node_id);
+        self.forget_in_shadow_trees(node_id);
         self.nodes.remove(node_id)
     }
 
@@ -1505,13 +1509,13 @@ impl BaseDocument {
     /// reference is removed. Tolerates already-removed ancestors (subtree
     /// teardown proceeds root-first) by giving up and returning `None`.
     fn nearest_surviving_element_ancestor(&self, node_id: NodeId) -> Option<NodeId> {
-        let mut current = self.get_node(node_id)?.parent;
+        let mut current = self.get_node(node_id)?.flat_parent();
         while let Some(id) = current {
             let node = self.get_node(id)?;
             if node.is_element() && node.flags.is_in_document() {
                 return Some(id);
             }
-            current = node.parent;
+            current = node.flat_parent();
         }
         None
     }
@@ -1561,13 +1565,16 @@ impl BaseDocument {
             let mut maybe_id = Some(node_id);
             while let Some(node) = maybe_id.and_then(|id| self.get_node(id)) {
                 let id = node.id;
-                maybe_id = node.parent;
+                maybe_id = node.flat_parent();
+                let state = ElementState::FOCUS | ElementState::FOCUS_WITHIN;
                 if node.flags.is_in_document() {
-                    self.snapshot_node_and(id, ElementState::FOCUS_WITHIN, |node| {
-                        node.remove_focus_within()
+                    self.snapshot_node_and(id, state, |node| {
+                        node.remove_focus_within();
+                        node.set_host_focus(false);
                     });
                 } else {
                     self.nodes[id].remove_focus_within();
+                    self.nodes[id].set_host_focus(false);
                 }
             }
             self.focus_node_id = None;
@@ -1630,6 +1637,10 @@ impl BaseDocument {
 
             for &child in &node.children {
                 self.drop_node_ignoring_parent_with(child, on_drop);
+            }
+            let root = node.element_data().and_then(|element| element.shadow_root);
+            if let Some(root) = root {
+                self.drop_node_ignoring_parent_with(root, on_drop);
             }
 
             // Anonymous blocks live only in the slab, so deallocate the ones this
@@ -1812,7 +1823,10 @@ impl BaseDocument {
     /// Iterate over the author stylesheets (from `<style>` and `<link>` nodes)
     /// currently associated with this document
     pub fn author_stylesheets(&self) -> impl Iterator<Item = &DocumentStyleSheet> {
-        self.nodes_to_stylesheet.values()
+        let sheets = self.nodes_to_stylesheet.iter();
+        sheets
+            .filter(|(owner, _)| self.is_document_sheet(**owner))
+            .map(|(_, sheet)| sheet)
     }
 
     /// Iterate over the user-agent stylesheets currently associated with this document
@@ -1830,8 +1844,22 @@ impl BaseDocument {
     }
 
     pub fn make_stylesheet(&self, css: impl AsRef<str>, origin: Origin) -> DocumentStyleSheet {
+        self.make_stylesheet_with_imports(css.as_ref(), origin, AllowImportRules::Yes)
+    }
+
+    /// The `@import` rules in it are ignored.
+    pub(crate) fn make_constructed_stylesheet(&self, css: &str) -> DocumentStyleSheet {
+        self.make_stylesheet_with_imports(css, Origin::Author, AllowImportRules::No)
+    }
+
+    fn make_stylesheet_with_imports(
+        &self,
+        css: &str,
+        origin: Origin,
+        allow_imports: AllowImportRules,
+    ) -> DocumentStyleSheet {
         let data = Stylesheet::from_str(
-            css.as_ref(),
+            css,
             self.url.url_extra_data(),
             origin,
             ServoArc::new(self.guard.wrap(MediaList::empty())),
@@ -1846,7 +1874,7 @@ impl BaseDocument {
             }),
             None,
             QuirksMode::NoQuirks,
-            AllowImportRules::Yes,
+            allow_imports,
         );
 
         DocumentStyleSheet(ServoArc::new(data))
@@ -1870,7 +1898,7 @@ impl BaseDocument {
         let old = self.nodes_to_stylesheet.insert(node_id, stylesheet.clone());
         self.stylesheet_generation += 1;
 
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|_| self.is_document_sheet(node_id)) {
             self.stylist.remove_stylesheet(old, &self.guard.read())
         }
 
@@ -1890,12 +1918,22 @@ impl BaseDocument {
         let element = &mut self.nodes[node_id].element_data_mut().unwrap();
         element.special_data = SpecialElementData::Stylesheet(stylesheet.clone());
 
+        if let Some(scope) = self.sheet_scope_for_node(node_id) {
+            self.shadow_trees.sheet_scopes.insert(node_id, scope);
+            self.mark_shadow_styles_dirty(scope);
+            return;
+        }
+
         // TODO: Nodes could potentially get reused so ordering by node_id might be wrong.
-        let insertion_point = self
+        // Those that a script has adopted come after all others.
+        let later = self
             .nodes_to_stylesheet
             .range((Bound::Excluded(node_id), Bound::Unbounded))
-            .next()
-            .map(|(_, sheet)| sheet);
+            .find(|(owner, _)| self.is_document_sheet(**owner));
+        let adopted = self.shadow_trees.adopted.first();
+        let insertion_point = later
+            .map(|(_, sheet)| sheet)
+            .or_else(|| self.nodes_to_stylesheet.get(adopted?));
 
         if let Some(insertion_point) = insertion_point {
             self.stylist.insert_stylesheet_before(
@@ -1971,8 +2009,7 @@ impl BaseDocument {
                 import_rule.write_with(&mut guard).stylesheet =
                     style::stylesheets::import_rule::ImportSheet::Sheet(sheet);
                 drop(guard);
-                self.stylist
-                    .force_stylesheet_origins_dirty(style::stylesheets::OriginSet::all());
+                self.force_author_styles_dirty();
             }
             Resource::Image(_kind, width, height, image_data, animation) => {
                 if let Some(animation) = &animation {
@@ -2199,6 +2236,10 @@ impl BaseDocument {
         if !has_been_styled {
             return;
         }
+        if changed_attr.is_none() && self.has_shadow_roots() {
+            self.restyle_related_trees(node_id);
+        }
+        let node = &mut self.nodes[node_id];
 
         let opaque_node_id = node.opaque();
         node.set_has_snapshot(true);
@@ -2300,9 +2341,11 @@ impl BaseDocument {
     /// Returns whether any style rule depends on any of the given [`ElementState`] bits.
     /// If not, changing those bits cannot affect styling and snapshotting can be skipped.
     pub fn style_depends_on_state(&self, state: ElementState) -> bool {
-        self.stylist.iter_origins().any(|(data, _)| {
-            data.has_state_dependency(state) || data.has_nth_of_state_dependency(state)
-        })
+        // Shadow trees have styles of their own.
+        self.has_shadow_roots()
+            || self.stylist.iter_origins().any(|(data, _)| {
+                data.has_state_dependency(state) || data.has_nth_of_state_dependency(state)
+            })
     }
 
     /// Apply a state change (hover/focus/active/etc affecting the given [`ElementState`]
@@ -2415,7 +2458,7 @@ impl BaseDocument {
             if node.is_layer_root() {
                 return self.top_layer.iter().position(|entry| entry.node == id);
             }
-            id = node.parent?;
+            id = node.flat_parent()?;
         }
     }
 
@@ -2427,13 +2470,13 @@ impl BaseDocument {
         if !node.flags.is_in_document() || display.is_none() || display.is_contents() {
             return None;
         }
-        let mut current = node.parent;
+        let mut current = node.flat_parent();
         while let Some(parent) = current {
             let ancestor = self.get_node(parent)?;
             if ancestor.display_style().is_some_and(|s| s.is_none()) {
                 return None;
             }
-            current = ancestor.parent;
+            current = ancestor.flat_parent();
         }
         Some(id)
     }
@@ -2479,7 +2522,7 @@ impl BaseDocument {
             if node.is_element() {
                 return Some(node_id);
             }
-            node_id = node.parent?;
+            node_id = node.flat_parent()?;
         }
     }
 
@@ -2497,12 +2540,17 @@ impl BaseDocument {
             element_ids.push(node_id);
             current = self
                 .get_node(node_id)
-                .and_then(|node| node.parent)
+                .and_then(|node| node.flat_parent())
                 .filter(|parent_id| {
                     self.get_node(*parent_id)
                         .is_some_and(|node| node.is_element())
                 });
         }
+        // An element with `display: contents`, like most slots, has no box to hit.
+        element_ids.retain(|id| {
+            let display = self.nodes[*id].display_style();
+            !display.is_some_and(|display| display.is_contents())
+        });
         element_ids
     }
 
@@ -2696,6 +2744,9 @@ impl BaseDocument {
             self.snapshot_node_and(id, ElementState::FOCUS | ElementState::FOCUSRING, |node| {
                 node.blur(shell_provider)
             });
+            for host in self.hosts_around(id) {
+                self.set_host_focus(host, false);
+            }
             for &ancestor in self.node_element_ancestors(id).iter() {
                 self.snapshot_node_and(ancestor, ElementState::FOCUS_WITHIN, |node| {
                     node.remove_focus_within()
@@ -2712,6 +2763,12 @@ impl BaseDocument {
             self.queue_ua_event(id, DomEventData::Blur(BlitzFocusEvent), timestamp);
             self.queue_ua_event(id, DomEventData::FocusOut(BlitzFocusEvent), timestamp);
         }
+    }
+
+    fn set_host_focus(&mut self, host: NodeId, has_focus: bool) {
+        self.snapshot_node_and(host, ElementState::FOCUS, |node| {
+            node.set_host_focus(has_focus)
+        });
     }
 
     /// Snapshot the currently focused text input's value as its committed baseline for
@@ -2842,6 +2899,17 @@ impl BaseDocument {
                 node.blur(shell_provider.clone())
             });
         }
+        if self.has_shadow_roots() {
+            let old_hosts = old_focus_node_id.map(|id| self.hosts_around(id));
+            let old_hosts = old_hosts.unwrap_or_default();
+            let new_hosts = self.hosts_around(focus_node_id);
+            for &host in old_hosts.iter().filter(|id| !new_hosts.contains(id)) {
+                self.set_host_focus(host, false);
+            }
+            for &host in new_hosts.iter().filter(|id| !old_hosts.contains(id)) {
+                self.set_host_focus(host, true);
+            }
+        }
 
         // Focus the new node
         self.snapshot_node_and(
@@ -2926,11 +2994,14 @@ impl BaseDocument {
                 if el.is_disabled() {
                     return;
                 }
-                if el.is_focussable || el.attr_parsed::<i32>(local_name!("tabindex")).is_some() {
+                if node.accepts_focus() {
                     break Some(node_id);
                 }
+                if let Some(delegate) = self.focus_delegate(node_id) {
+                    break Some(delegate);
+                }
             }
-            maybe_node_id = node.parent;
+            maybe_node_id = node.flat_parent();
         };
 
         if let Some(node_id) = focus_target {
@@ -3593,6 +3664,7 @@ impl BaseDocument {
         if !origins.is_empty() {
             self.stylist.force_stylesheet_origins_dirty(origins);
         }
+        self.mark_all_shadow_styles_dirty();
 
         // Styles that resolve viewport units (vw/vh/etc) still need recomputing
         // when the viewport size changes, even if no media query results
@@ -3671,7 +3743,7 @@ impl BaseDocument {
                         {
                             return Some(CursorIcon::Default);
                         }
-                        maybe_node = node.parent.map(|node_id| node.with(node_id));
+                        maybe_node = node.flat_parent_node();
                     }
                     CursorIcon::Text
                 }

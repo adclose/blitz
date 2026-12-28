@@ -188,7 +188,7 @@ impl BaseDocument {
         // Anonymous blocks borrow their children from the DOM tree.
         if !node.is_anonymous() {
             for child in node
-                .children
+                .flat_children()
                 .iter()
                 .copied()
                 .chain(node.before())
@@ -1077,6 +1077,7 @@ impl PrintTree for TaffyDebugTree<'_> {
 
         match node.data {
             NodeData::Document(_) => "DOCUMENT",
+            NodeData::ShadowRoot(_) => "SHADOW ROOT",
             // NodeData::Doctype { .. } => return "DOCTYPE",
             NodeData::Text { .. } => node.node_debug_str().leak(),
             NodeData::Comment { .. } => "COMMENT",

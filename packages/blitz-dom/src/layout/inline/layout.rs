@@ -117,8 +117,8 @@ struct PendingFloat {
     clear: Clear,
 }
 
-/// Tolerance (in CSS px) for content fitting into a slot
-#[cfg(feature = "floats")]
+/// Tolerance (in CSS px) for content fitting into a slot. This is more than what a computed width
+/// loses when it is turned into a string.
 const FIT_TOLERANCE: f32 = 0.001;
 
 /// Lay out the next line into `slot` (content-box relative, in CSS px)
@@ -338,7 +338,7 @@ impl LayoutPassState<'_> {
         let root_parent = root.is_anonymous().then_some(root.parent).flatten();
 
         let mut flags = StyleFlags::empty();
-        let mut current = self.nodes[box_id].parent;
+        let mut current = self.nodes[box_id].flat_parent();
         while let Some(id) = current {
             if id == root_id || Some(id) == root_parent {
                 return flags;
@@ -358,9 +358,106 @@ impl LayoutPassState<'_> {
                     }
                 }
             }
-            current = ancestor.parent;
+            current = ancestor.flat_parent();
         }
         StyleFlags::empty()
+    }
+
+    /// Lay out an atomic inline to find how much space it takes up in its line.
+    fn measure_inline_box(
+        &mut self,
+        box_id: u64,
+        margin_basis: Size<Option<f32>>,
+        child_inputs: LayoutInput,
+        scale: f32,
+    ) -> InlineBoxMetrics {
+        let style = self.child_layout_style(&self.nodes[NodeId::from_u64(box_id)]);
+        let margin = style
+            .margin()
+            .resolve_or_zero(margin_basis, resolve_calc_value);
+
+        // `baseline-source: auto` selects the last baseline for inline-blocks and the first
+        // for other atomic inlines. A block-axis scroll-container inline-block (except buttons)
+        // instead uses its bottom margin edge, but only with `auto` (css-align-3 §9.1).
+        // `overflow: clip` is not a scroll container. Exported scroll-container baselines
+        // are clamped to the border box.
+        // A layout-contained box is treated as having no baseline (css-contain-1 §3.3).
+        let overflow = style.overflow();
+        let box_style = style.style.get_box();
+        let is_flow = matches!(
+            style.effective_display().inside(),
+            DisplayInside::Flow | DisplayInside::FlowRoot
+        );
+        let baseline_source = box_style.slow_clone_baseline_source();
+        let uses_last_baseline = match baseline_source {
+            BaselineSource::Auto => is_flow,
+            BaselineSource::First => false,
+            BaselineSource::Last => true,
+        };
+        let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
+        let is_block_axis_scroll_container = is_flow
+            && is_scroll_container
+            && !style
+                .flags
+                .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
+        let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
+        let exports_baseline = !(contain_layout
+            || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
+        let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
+        drop(style);
+
+        let output = self.compute_child_layout(taffy::NodeId::from(box_id), box_inputs);
+        let width = (margin.left + margin.right + output.size.width) * scale;
+        let baseline = if exports_baseline {
+            let baseline = if uses_last_baseline {
+                output.baselines.last.or(output.baselines.first)
+            } else {
+                output.baselines.first.or(output.baselines.last)
+            };
+            baseline.map(|baseline| {
+                let baseline = if is_scroll_container {
+                    baseline.clamp(0.0, output.size.height)
+                } else {
+                    baseline
+                };
+                (margin.top + baseline) * scale
+            })
+        } else {
+            None
+        };
+        // Vertical margins adjust the space the box reserves in the line. A box with a
+        // baseline splits that space into ascent (`margin.top + baseline`) and descent
+        // (`margin.bottom + height - baseline`), either of which may be negative. A box
+        // without a baseline sits on the baseline and cannot reserve negative space.
+        // Kept finite: huge author lengths can sum to infinity, which is taller than
+        // the line breaker's `f32::MAX` height limit, and it then yields
+        // `MaxHeightExceeded` for this box forever without advancing.
+        let margin_box_height = margin.top + margin.bottom + output.size.height;
+        let height = if baseline.is_some() {
+            (margin_box_height * scale).min(f32::MAX)
+        } else {
+            (margin_box_height.max(0.0) * scale).min(f32::MAX)
+        };
+        InlineBoxMetrics {
+            width,
+            height,
+            baseline,
+        }
+    }
+
+    /// Whether the width of an atomic inline depends on that of its container
+    fn has_relative_width(&self, box_id: u64) -> bool {
+        let style = self.child_layout_style(&self.nodes[NodeId::from_u64(box_id)]);
+        let (min_size, max_size, padding) = (style.min_size(), style.max_size(), style.padding());
+        [
+            style.size().width.into_raw(),
+            min_size.width.into_raw(),
+            max_size.width.into_raw(),
+            padding.left.into_raw(),
+            padding.right.into_raw(),
+        ]
+        .iter()
+        .any(|length| length.uses_percentage())
     }
 
     fn compute_inline_layout_inner(
@@ -517,7 +614,7 @@ impl LayoutPassState<'_> {
         };
 
         // Compute size of inline boxes
-        let child_inputs = taffy::tree::LayoutInput {
+        let mut child_inputs = taffy::tree::LayoutInput {
             known_dimensions: Size::NONE,
             available_space,
             sizing_mode: SizingMode::InherentSize,
@@ -565,75 +662,18 @@ impl LayoutPassState<'_> {
             } else {
                 SmallVec::new()
             };
+        // The width of a box that is shrunk to fit its content isn't known yet, so percentages
+        // of it count as `auto` at first.
+        let is_shrunk_to_fit = known_dimensions.width.is_none() && node_size.width.is_none();
+        if is_shrunk_to_fit {
+            child_inputs.parent_size.width = None;
+        }
         for index in 0..inline_box_count {
             inline_layout.layout.edit_inline_box(index, |ibox| {
-                let style = self.child_layout_style(&self.nodes[NodeId::from_u64(ibox.id)]);
-                let margin = style
-                    .margin()
-                    .resolve_or_zero(inputs.parent_size, resolve_calc_value);
-
-                // `baseline-source: auto` selects the last baseline for inline-blocks and the first
-                // for other atomic inlines. A block-axis scroll-container inline-block (except buttons)
-                // instead uses its bottom margin edge, but only with `auto` (css-align-3 §9.1).
-                // `overflow: clip` is not a scroll container. Exported scroll-container baselines
-                // are clamped to the border box.
-                // A layout-contained box is treated as having no baseline (css-contain-1 §3.3).
-                let overflow = style.overflow();
-                let box_style = style.style.get_box();
-                let is_flow = matches!(
-                    style.effective_display().inside(),
-                    DisplayInside::Flow | DisplayInside::FlowRoot
-                );
-                let baseline_source = box_style.slow_clone_baseline_source();
-                let uses_last_baseline = match baseline_source {
-                    BaselineSource::Auto => is_flow,
-                    BaselineSource::First => false,
-                    BaselineSource::Last => true,
-                };
-                let is_scroll_container = !matches!(overflow.y, Overflow::Visible | Overflow::Clip);
-                let is_block_axis_scroll_container = is_flow
-                    && is_scroll_container
-                    && !style
-                        .flags
-                        .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
-                let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
-                let exports_baseline = !(contain_layout
-                    || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
-                let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
-                drop(style);
-
-                let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
-                ibox.width = (margin.left + margin.right + output.size.width) * scale;
-                ibox.baseline = if exports_baseline {
-                    let baseline = if uses_last_baseline {
-                        output.baselines.last.or(output.baselines.first)
-                    } else {
-                        output.baselines.first.or(output.baselines.last)
-                    };
-                    baseline.map(|baseline| {
-                        let baseline = if is_scroll_container {
-                            baseline.clamp(0.0, output.size.height)
-                        } else {
-                            baseline
-                        };
-                        (margin.top + baseline) * scale
-                    })
-                } else {
-                    None
-                };
-                // Vertical margins adjust the space the box reserves in the line. A box with a
-                // baseline splits that space into ascent (`margin.top + baseline`) and descent
-                // (`margin.bottom + height - baseline`), either of which may be negative. A box
-                // without a baseline sits on the baseline and cannot reserve negative space.
-                // Kept finite: huge author lengths can sum to infinity, which is taller than
-                // the line breaker's `f32::MAX` height limit, and it then yields
-                // `MaxHeightExceeded` for this box forever without advancing.
-                let margin_box_height = margin.top + margin.bottom + output.size.height;
-                ibox.height = if ibox.baseline.is_some() {
-                    (margin_box_height * scale).min(f32::MAX)
-                } else {
-                    (margin_box_height.max(0.0) * scale).min(f32::MAX)
-                };
+                let metrics =
+                    self.measure_inline_box(ibox.id, inputs.parent_size, child_inputs, scale);
+                (ibox.width, ibox.height) = (metrics.width, metrics.height);
+                ibox.baseline = metrics.baseline;
             });
         }
 
@@ -814,6 +854,21 @@ impl LayoutPassState<'_> {
             return LayoutOutput::from_outer_size(clamped_size);
         }
 
+        if is_shrunk_to_fit {
+            child_inputs.parent_size.width = Some(width);
+            for index in 0..inline_box_count {
+                inline_layout.layout.edit_inline_box(index, |ibox| {
+                    if !self.has_relative_width(ibox.id) {
+                        return;
+                    }
+                    let metrics =
+                        self.measure_inline_box(ibox.id, inputs.parent_size, child_inputs, scale);
+                    (ibox.width, ibox.height) = (metrics.width, metrics.height);
+                    ibox.baseline = metrics.baseline;
+                });
+            }
+        }
+
         let resolved_text_indent = text_indent
             .length
             .resolve(CSSPixelLength::new(width.max(0.0)))
@@ -825,12 +880,13 @@ impl LayoutPassState<'_> {
         // Content sized to fit exactly (e.g. shrink-to-fit) can end up a few ulps wider than
         // `width`: the width goes through round trips in CSS px, and the line breaker sums
         // advances in a different order to `calculate_content_widths`. Give the line breaker a
-        // few ulps of slack in that case so that the content doesn't wrap.
+        // little slack in that case so that the content doesn't wrap.
         let device_width = width * scale;
         let max_advance = {
             let max_content_width = inline_layout.layout.calculate_content_widths().max;
             let fit_width = device_width.max(max_content_width);
             let rounding_error = (fit_width + pbw * scale).abs() * 8.0 * f32::EPSILON;
+            let rounding_error = rounding_error.max(FIT_TOLERANCE * scale);
             if (max_content_width - device_width).abs() <= rounding_error {
                 fit_width + rounding_error
             } else {

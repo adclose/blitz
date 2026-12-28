@@ -86,7 +86,7 @@ fn inline_opacity(doc: &BaseDocument, node_id: NodeId, inline_root_id: NodeId) -
         if let Some(styles) = node.primary_styles() {
             opacity *= styles.get_effects().opacity;
         }
-        walk_id = node.parent;
+        walk_id = node.flat_parent();
     }
     opacity
 }
@@ -185,7 +185,7 @@ pub(crate) fn stroke_text<'a>(
                 if node_id == inline_root_id {
                     break;
                 }
-                walk_id = doc.get_node(node_id).and_then(|node| node.parent);
+                walk_id = doc.get_node(node_id).and_then(|node| node.flat_parent());
             }
             path_scratch.reverse();
 

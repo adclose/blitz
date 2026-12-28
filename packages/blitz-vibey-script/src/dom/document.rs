@@ -288,8 +288,17 @@ fn active_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     if other_document(&ctx.doc.borrow(), this)?.is_some() {
         return body(this, &[], context);
     }
-    let focus_id = ctx.doc.borrow().get_focussed_node_id();
-    Ok(node_or_null(&ctx, focus_id, context))
+    let focus_id = {
+        let doc = ctx.doc.borrow();
+        let focused = doc.get_focussed_node_id();
+        // The root element stands for no focus at all.
+        let focused = focused.filter(|id| *id != doc.root_element().id);
+        focused.map(|id| doc.retarget(id, doc.root_node().id))
+    };
+    match focus_id {
+        Some(_) => Ok(node_or_null(&ctx, focus_id, context)),
+        None => body(this, &[], context),
+    }
 }
 
 fn default_view(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -530,22 +539,35 @@ fn point_args(args: &[JsValue], context: &mut Context) -> JsResult<(f32, f32)> {
     Ok((x, y))
 }
 
+/// The elements at a point as seen from the tree at `root`, which only sees the hosts of the shadow
+/// trees that it isn't in
+fn elements_at(ctx: &DomCtx, root: NodeId, x: f32, y: f32, context: &mut Context) -> Vec<JsValue> {
+    let mut element_ids: Vec<NodeId> = {
+        let mut doc = ctx.doc.borrow_mut();
+        // Hit testing consults layout, so make sure it is up to date
+        doc.resolve_at_frame_time();
+        let ids = doc.elements_from_point(x, y).into_iter();
+        let ids = ids.map(|id| doc.retarget(id, root));
+        ids.filter(|id| doc.get_node(*id).is_some_and(|node| node.is_element()))
+            .collect()
+    };
+    element_ids.dedup();
+    element_ids
+        .into_iter()
+        .map(|node_id| node_wrapper(ctx, node_id, context).into())
+        .collect()
+}
+
 fn element_from_point(
     this: &JsValue,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let root_id = this_node_id(this)?;
     let (x, y) = point_args(args, context)?;
-
-    let element_id = {
-        let mut doc = ctx.doc.borrow_mut();
-        // Hit testing consults layout, so make sure it is up to date
-        doc.resolve_at_frame_time();
-        doc.element_from_point(x, y)
-    };
-    Ok(node_or_null(&ctx, element_id, context))
+    let elements = elements_at(&ctx, root_id, x, y, context);
+    Ok(elements.into_iter().next().unwrap_or(JsValue::null()))
 }
 
 fn elements_from_point(
@@ -554,20 +576,20 @@ fn elements_from_point(
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
+    let root_id = this_node_id(this)?;
     let (x, y) = point_args(args, context)?;
+    let elements = elements_at(&ctx, root_id, x, y, context);
+    Ok(JsArray::from_iter(elements, context).into())
+}
 
-    let element_ids: Vec<NodeId> = {
-        let mut doc = ctx.doc.borrow_mut();
-        doc.resolve_at_frame_time();
-        doc.elements_from_point(x, y)
-    };
-
-    let wrappers: Vec<JsValue> = element_ids
-        .into_iter()
-        .map(|node_id| node_wrapper(&ctx, node_id, context).into())
-        .collect();
-    Ok(JsArray::from_iter(wrappers, context).into())
+/// `__blitz_elements_from_point(root, x, y)`
+pub(crate) fn elements_from_point_in(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let point = args.get(1..).unwrap_or_default();
+    elements_from_point(args.get_or_undefined(0), point, context)
 }
 
 /// A `DOMException` for an unparseable selector, per the spec for

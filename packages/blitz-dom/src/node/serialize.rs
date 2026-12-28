@@ -217,7 +217,7 @@ impl Node {
             .map(|color| color.into_srgb_legacy().to_css_string());
 
         match &self.data {
-            NodeData::Document(_) => {}
+            NodeData::Document(_) | NodeData::ShadowRoot(_) => {}
             // Images don't need them.
             NodeData::Comment { .. } if opts.xml_namespaces => {}
             NodeData::Comment { contents } => {

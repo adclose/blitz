@@ -401,6 +401,7 @@ impl ScriptDocument {
             };
             scripts.extend(ScriptElement::new(&doc, node_id));
             stack.extend(node.children.iter().rev().copied());
+            stack.extend(node.shadow_root().map(|root| root.id));
         }
 
         scripts
@@ -517,7 +518,9 @@ impl Document for ScriptDocument {
         ran |= self.flush_pending_dom_events();
         let has_changed = {
             let doc = self.inner.borrow();
-            doc.has_pending_mutation_observers() || doc.has_custom_element_reactions()
+            doc.has_pending_mutation_observers()
+                || doc.has_custom_element_reactions()
+                || doc.has_slot_changes()
         };
         if has_changed {
             // No script has made the change.

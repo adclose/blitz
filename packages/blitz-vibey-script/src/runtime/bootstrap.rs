@@ -46,6 +46,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/stylesheets.js"),
     "\n",
+    include_str!("bootstrap/shadow.js"),
+    "\n",
     include_str!("bootstrap/fonts.js"),
     "\n",
     include_str!("bootstrap/node_constants.js"),
@@ -172,17 +174,31 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // Element interfaces, custom elements, and other documents
     let interfaces = interfaces(ctx, context);
     register_global(context, "__blitz_interfaces", interfaces);
-    let functions: Vec<JsValue> = crate::dom::custom_elements::FUNCTIONS
-        .iter()
-        .map(|function| {
-            let function = crate::dom::observed_function(*function);
-            FunctionObjectBuilder::new(context.realm(), function)
-                .build()
-                .into()
-        })
-        .collect();
-    let functions = JsArray::from_iter(functions, context);
-    register_global(context, "__blitz_custom_elements", functions.into());
+    for (name, functions) in [
+        (
+            "__blitz_custom_elements",
+            crate::dom::custom_elements::FUNCTIONS,
+        ),
+        ("__blitz_shadow", crate::dom::shadow::FUNCTIONS),
+    ] {
+        let functions: Vec<JsValue> = functions
+            .iter()
+            .map(|function| {
+                let function = crate::dom::observed_function(*function);
+                FunctionObjectBuilder::new(context.realm(), function)
+                    .build()
+                    .into()
+            })
+            .collect();
+        let functions = JsArray::from_iter(functions, context);
+        register_global(context, name, functions.into());
+    }
+    register_global_fn(
+        context,
+        "__blitz_elements_from_point",
+        3,
+        crate::dom::document::elements_from_point_in,
+    );
     use crate::dom::document;
     register_global_fn(context, "__blitz_parse_document", 2, document::parse);
     register_global_fn(context, "__blitz_create_document", 1, document::create);
@@ -300,17 +316,23 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     register_global(context, "CSS", css_namespace.into());
 }
 
-/// `[name, prototype, parentName]` of each interface that elements have, and of `DocumentFragment`
+/// `[name, prototype, parentName]` of each interface that nodes have, except `Node` and `Document`
 fn interfaces(ctx: &DomCtx, context: &mut Context) -> JsValue {
     let state = ctx.state.borrow();
     let protos = state.protos();
-    let fragment = ("DocumentFragment", protos.fragment.clone(), "Node");
+    let fragments = [
+        ("DocumentFragment", protos.fragment.clone(), "Node"),
+        ("ShadowRoot", protos.shadow_root.clone(), "DocumentFragment"),
+        ("CharacterData", protos.character_data.clone(), "Node"),
+        ("Text", protos.text.clone(), "CharacterData"),
+        ("Comment", protos.comment.clone(), "CharacterData"),
+    ];
     let interfaces: Vec<JsValue> = protos
         .interfaces
         .all
         .iter()
         .cloned()
-        .chain([fragment])
+        .chain(fragments)
         .map(|(name, proto, parent)| {
             let fields: [JsValue; 3] = [
                 JsString::from(name).into(),

@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 
 use blitz_dom::node::Attribute;
-use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId};
+use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, ShadowRootOptions};
 use html5ever::{
     QualName,
     tendril::{StrTendril, TendrilSink},
@@ -55,6 +55,10 @@ pub struct DocumentHtmlParser<'m, 'doc> {
     /// The document's quirks mode.
     pub quirks_mode: Cell<QuirksMode>,
     pub is_xml: bool,
+    /// Whether `<template shadowrootmode>` creates a shadow root
+    allows_shadow_roots: bool,
+    /// The templates that did, which don't get into the document
+    shadow_templates: RefCell<Vec<NodeId>>,
 }
 
 impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
@@ -81,6 +85,8 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
             errors: RefCell::new(Vec::new()),
             quirks_mode: Cell::new(QuirksMode::NoQuirks),
             is_xml: false,
+            allows_shadow_roots: false,
+            shadow_templates: RefCell::new(Vec::new()),
         }
     }
 
@@ -108,6 +114,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
     pub fn parse_into_mutator<'a, 'd>(mutr: &'a mut DocumentMutator<'d>, html: &str) {
         let mut sink = DocumentHtmlParser::new(mutr);
         sink.is_xml = false;
+        sink.allows_shadow_roots = true;
         let opts = ParseOpts {
             tokenizer: TokenizerOpts::default(),
             tree_builder: TreeBuilderOpts {
@@ -240,6 +247,9 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         for error in self.errors.borrow().iter() {
             tracing::error!("{error}");
         }
+        for template in self.shadow_templates.take() {
+            self.mutr().remove_and_drop_node(template);
+        }
         self.errors.into_inner()
     }
 
@@ -345,6 +355,44 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         // Parse a template element's children into its (detached, inert)
         // "template contents" fragment node rather than into the element itself
         self.mutr().template_contents(*target)
+    }
+
+    fn allow_declarative_shadow_roots(&self, _intended_parent: &Self::Handle) -> bool {
+        self.allows_shadow_roots
+    }
+
+    fn attach_declarative_shadow(
+        &self,
+        host: &Self::Handle,
+        template: &Self::Handle,
+        attrs: &[html5ever::Attribute],
+    ) -> bool {
+        let attr = |name: &str| {
+            let attr = attrs.iter().find(|attr| &*attr.name.local == name);
+            attr.map(|attr| &*attr.value)
+        };
+        let options = ShadowRootOptions {
+            is_open: attr("shadowrootmode").is_some_and(|mode| mode.eq_ignore_ascii_case("open")),
+            delegates_focus: attr("shadowrootdelegatesfocus").is_some(),
+            has_manual_slots: attr("shadowrootslotassignment")
+                .is_some_and(|value| value.eq_ignore_ascii_case("manual")),
+        };
+        let mut mutr = self.mutr();
+        let can_have_root = mutr.doc.get_node(*host).is_some_and(|node| {
+            node.shadow_root().is_none()
+                && node
+                    .element_data()
+                    .is_some_and(|element| element.can_have_shadow_root())
+        });
+        if !can_have_root {
+            return false;
+        }
+        // What the parser puts into the template gets into the shadow root.
+        let root = mutr.doc.attach_shadow(*host, options);
+        mutr.doc.set_shadow_root_is_declarative(root, true);
+        mutr.set_template_contents(*template, root);
+        self.shadow_templates.borrow_mut().push(*template);
+        true
     }
 
     fn same_node(&self, x: &Self::Handle, y: &Self::Handle) -> bool {

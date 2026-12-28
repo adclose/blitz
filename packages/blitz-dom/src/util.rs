@@ -92,6 +92,7 @@ pub fn walk_tree(indent: usize, node: &Node) {
     let id = node.id;
     match &node.data {
         NodeData::Document(_) => println!("#Document {id}"),
+        NodeData::ShadowRoot(_) => println!("#ShadowRoot {id}"),
 
         NodeData::Text(data) => {
             if data.content.chars().all(|c| c.is_ascii_whitespace()) {

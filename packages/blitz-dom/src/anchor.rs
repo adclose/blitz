@@ -107,15 +107,21 @@ pub(crate) struct AnchorOrder(RefCell<HashMap<NodeId, usize>>);
 impl AnchorOrder {
     fn compare(&self, doc: &BaseDocument, a: NodeId, b: NodeId) -> Ordering {
         doc.compare_document_order_by(a, b, |parent, a, b| {
-            if parent.children.first() == Some(&a) {
+            if parent.flat_children().first() == Some(&a) {
                 return Ordering::Less;
             }
-            if parent.children.first() == Some(&b) {
+            if parent.flat_children().first() == Some(&b) {
                 return Ordering::Greater;
             }
             let mut ranks = self.0.borrow_mut();
             if !ranks.contains_key(&a) {
-                ranks.extend(parent.children.iter().enumerate().map(|(i, &id)| (id, i)));
+                ranks.extend(
+                    parent
+                        .flat_children()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &id)| (id, i)),
+                );
             }
             ranks.get(&a).cmp(&ranks.get(&b))
         })
@@ -142,7 +148,7 @@ impl GeometryResolver<'_> {
             }) {
                 return Some(id);
             }
-            current = node.parent;
+            current = node.flat_parent();
         }
         None
     }
@@ -210,7 +216,7 @@ impl GeometryResolver<'_> {
             if key == self.query || n.display_style().is_some_and(|d| d.is_none()) {
                 return None;
             }
-            ancestor = n.parent;
+            ancestor = n.flat_parent();
         }
         let (mut current, rect) = if let Some(fragments) = node.inline_fragment_boxes() {
             let bounds = fragments
@@ -255,7 +261,7 @@ impl GeometryResolver<'_> {
 
     fn positioned_owner(&self, node: &crate::Node) -> Option<NodeId> {
         use style::properties::generated::longhands::position::computed_value::T as Position;
-        let mut id = node.parent;
+        let mut id = node.flat_parent();
         while let Some(parent) = id {
             let n = self.document.get_node(parent)?;
             if n.is_root_element() {
@@ -267,7 +273,7 @@ impl GeometryResolver<'_> {
                     return Some(parent);
                 }
             }
-            id = n.parent;
+            id = n.flat_parent();
         }
         None
     }

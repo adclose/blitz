@@ -8,7 +8,7 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
 
 use super::{dom_ctx, dom_list, js_str, node_id_of_value, node_wrapper, to_rust_string};
-use crate::runtime::report_js_error;
+use crate::runtime::{dispatch_slotchange, report_js_error};
 use crate::state::DomCtx;
 
 /// Queue a microtask that notifies the observers, if there is something to tell them.
@@ -19,7 +19,8 @@ pub(crate) fn queue_notification(context: &mut Context) {
     };
     // The document may be in use if a script runs while the engine changes it. The records aren't
     // lost then: `ScriptRuntime::run_jobs` looks for them.
-    if !matches!(ctx.doc.try_borrow(), Ok(doc) if doc.has_pending_mutation_observers()) {
+    if !matches!(ctx.doc.try_borrow(), Ok(doc) if doc.has_pending_mutation_observers() || doc.has_slot_changes())
+    {
         return;
     }
     let was_queued = std::mem::replace(
@@ -47,16 +48,17 @@ pub(crate) fn notify(ctx: &DomCtx, context: &mut Context) -> bool {
         state.mutation_callback.clone()
     };
     let observers = ctx.doc.borrow_mut().take_pending_mutation_observers();
-    let Some(callback) = callback.filter(|_| !observers.is_empty()) else {
-        return false;
-    };
+    let has_observers = !observers.is_empty() && callback.is_some();
     for observer in observers {
+        let Some(callback) = &callback else { break };
         let args = [JsValue::from(observer as f64)];
         if let Err(error) = callback.call(&JsValue::undefined(), &args, context) {
             report_js_error(ctx, context, "mutation observer", &error);
         }
     }
-    true
+    let has_slot_changes = ctx.doc.borrow().has_slot_changes();
+    let has_told_slots = has_slot_changes && dispatch_slotchange(ctx, context);
+    has_observers || has_told_slots
 }
 
 fn observer_id(args: &[JsValue]) -> u64 {

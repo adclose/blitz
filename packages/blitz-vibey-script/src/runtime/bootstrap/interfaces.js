@@ -1,8 +1,11 @@
     // DOM interface objects (`Node`, `Element`, ...) wired up to the native
     // wrapper prototypes so that constants and `instanceof` checks work.
-    const makeInterface = (name, proto) => {
-        const iface = function () {
-            throw new TypeError("Illegal constructor");
+    const makeInterface = (name, proto, construct) => {
+        const iface = function (...args) {
+            if (!construct || !new.target) throw new TypeError("Illegal constructor");
+            const node = construct(...args);
+            if (new.target !== iface) Object.setPrototypeOf(node, new.target.prototype);
+            return node;
         };
         Object.defineProperty(iface, "name", { value: name, configurable: true });
         iface.prototype = proto;
@@ -29,26 +32,23 @@
         globalThis.Window = makeInterface("Window", windowProto);
     }
 
-    for (const name of ["CharacterData", "Text", "Comment", "DataTransfer"]) {
-        if (typeof globalThis[name] === "undefined") {
-            globalThis[name] = makeInterface(name, {});
-        }
-    }
-    // These share a prototype, but can be told apart.
-    for (const [name, types] of Object.entries({ CharacterData: [3, 8], Text: [3], Comment: [8] })) {
-        Object.defineProperty(globalThis[name], Symbol.hasInstance, {
-            value: (node) => node instanceof Node && types.includes(node.nodeType),
-        });
+    if (typeof globalThis.DataTransfer === "undefined") {
+        globalThis.DataTransfer = makeInterface("DataTransfer", {});
     }
 
     // The interfaces of elements. Those of HTML elements are what the classes of custom elements
     // extend: see `custom_elements.js`.
     let constructElement;
+    const nodeConstructors = {
+        DocumentFragment: () => document.createDocumentFragment(),
+        Text: (data = "") => document.createTextNode(data),
+        Comment: (data = "") => document.createComment(data),
+    };
     for (const [name, proto, parent] of __blitz_interfaces) {
         const isHtml = name.startsWith("HTML");
         const iface = isHtml
             ? function () { return constructElement(new.target, iface); }
-            : makeInterface(name, proto);
+            : makeInterface(name, proto, nodeConstructors[name]);
         if (isHtml) {
             Object.defineProperty(iface, "name", { value: name, configurable: true });
             Object.defineProperty(proto, "constructor", {
@@ -70,87 +70,97 @@
             for (const name of names) Object.defineProperties(globalThis[name].prototype, descriptors);
         };
 
-        // `classList` (DOMTokenList), backed by the `class` attribute
-        Object.defineProperty(elementProto, "classList", {
-            configurable: true,
-            get() {
-                const el = this;
-                const classes = () =>
-                    (el.getAttribute("class") || "").split(/\s+/).filter(Boolean);
-                const write = (list) => {
-                    if (list.length > 0 || el.hasAttribute("class")) el.setAttribute("class", list.join(" "));
-                };
-                const check = (names) => names.map((name) => {
-                    name = String(name);
-                    if (name === "") throw new DOMException("The class must not be empty", "SyntaxError");
-                    if (/[\t\n\f\r ]/.test(name)) {
-                        throw new DOMException("The class must not contain spaces", "InvalidCharacterError");
+        // Lists of the tokens in an attribute (`classList` and `part`)
+        class DOMTokenList {
+            #element;
+            #attribute;
+            constructor(element, attribute) {
+                if (element?.nodeType !== 1 || !attribute) throw new TypeError("Illegal constructor");
+                this.#element = element;
+                this.#attribute = attribute;
+            }
+            #tokens() {
+                const value = this.#element.getAttribute(this.#attribute);
+                return value ? [...new Set(value.split(/[\t\n\f\r ]+/).filter(Boolean))] : [];
+            }
+            #write(list) {
+                if (list.length > 0 || this.#element.hasAttribute(this.#attribute)) {
+                    this.#element.setAttribute(this.#attribute, list.join(" "));
+                }
+            }
+            #check(tokens) {
+                return tokens.map((token) => {
+                    token = String(token);
+                    if (token === "") throw new DOMException("The token must not be empty", "SyntaxError");
+                    if (/[\t\n\f\r ]/.test(token)) {
+                        throw new DOMException("The token must not contain spaces", "InvalidCharacterError");
                     }
-                    return name;
+                    return token;
                 });
-                return {
-                    add(...names) {
-                        names = check(names);
-                        const list = classes();
-                        for (const name of names) {
-                            if (!list.includes(name)) list.push(name);
-                        }
-                        write(list);
-                    },
-                    remove(...names) {
-                        const removed = check(names);
-                        write(classes().filter((name) => !removed.includes(name)));
-                    },
-                    toggle(name, force) {
-                        [name] = check([name]);
-                        const list = classes();
-                        const has = list.includes(name);
-                        const shouldHave = force !== undefined ? Boolean(force) : !has;
-                        if (has === shouldHave) return has;
-                        if (shouldHave && !has) list.push(name);
-                        if (!shouldHave && has) list.splice(list.indexOf(name), 1);
-                        write(list);
-                        return shouldHave;
-                    },
-                    replace(token, newToken) {
-                        [token, newToken] = check([token, newToken]);
-                        const list = classes();
-                        if (!list.includes(token)) return false;
-                        const first = list.findIndex((name) => name === token || name === newToken);
-                        write(list.flatMap((name, index) => {
-                            if (index === first) return [newToken];
-                            return name === token || name === newToken ? [] : [name];
-                        }));
-                        return true;
-                    },
-                    contains(name) {
-                        return classes().includes(String(name));
-                    },
-                    item(index) {
-                        return classes()[index] ?? null;
-                    },
-                    get length() {
-                        return classes().length;
-                    },
-                    get value() {
-                        return el.getAttribute("class") || "";
-                    },
-                    set value(value) {
-                        el.setAttribute("class", value);
-                    },
-                    toString() {
-                        return el.getAttribute("class") || "";
-                    },
-                    forEach(callback, thisArg) {
-                        classes().forEach(callback, thisArg);
-                    },
-                };
+            }
+            add(...tokens) {
+                tokens = this.#check(tokens);
+                this.#write([...new Set([...this.#tokens(), ...tokens])]);
+            }
+            remove(...tokens) {
+                tokens = this.#check(tokens);
+                this.#write(this.#tokens().filter((token) => !tokens.includes(token)));
+            }
+            toggle(token, force) {
+                [token] = this.#check([token]);
+                const has = this.#tokens().includes(token);
+                const shouldHave = force !== undefined ? Boolean(force) : !has;
+                if (has !== shouldHave) this[shouldHave ? "add" : "remove"](token);
+                return shouldHave;
+            }
+            replace(token, newToken) {
+                [token, newToken] = this.#check([token, newToken]);
+                const list = this.#tokens();
+                if (!list.includes(token)) return false;
+                const first = list.findIndex((other) => other === token || other === newToken);
+                this.#write(list.flatMap((other, index) => {
+                    if (index === first) return [newToken];
+                    return other === token || other === newToken ? [] : [other];
+                }));
+                return true;
+            }
+            contains(token) { return this.#tokens().includes(String(token)); }
+            item(index) { return this.#tokens()[index] ?? null; }
+            get length() { return this.#tokens().length; }
+            get value() { return this.#element.getAttribute(this.#attribute) ?? ""; }
+            set value(value) { this.#element.setAttribute(this.#attribute, value); }
+            toString() { return this.value; }
+            forEach(callback, thisArg) {
+                this.#tokens().forEach((token, index) => callback.call(thisArg, token, index, this));
+            }
+            entries() { return this.#tokens().entries(); }
+            keys() { return this.#tokens().keys(); }
+            values() { return this.#tokens().values(); }
+            [Symbol.iterator]() { return this.#tokens().values(); }
+        }
+        Object.defineProperty(DOMTokenList.prototype, Symbol.toStringTag, {
+            value: "DOMTokenList", configurable: true,
+        });
+        // Only what isn't found in a list itself gets here, so methods stay fast.
+        const isIndex = (key) => typeof key === "string" && /^\d+$/.test(key);
+        Object.setPrototypeOf(DOMTokenList.prototype, new Proxy(Object.create(Object.prototype), {
+            get(target, key, list) {
+                return isIndex(key) ? list.item(Number(key)) ?? undefined : Reflect.get(target, key, list);
             },
-        });
-
-        Object.defineProperty(elementProto, "classList", {
-            set(value) { this.setAttribute("class", value); },
-        });
+        }));
+        globalThis.DOMTokenList = DOMTokenList;
+        for (const [property, attribute] of [["classList", "class"], ["part", "part"]]) {
+            const lists = new WeakMap();
+            Object.defineProperty(elementProto, property, {
+                configurable: true,
+                get() {
+                    let list = lists.get(this);
+                    if (!list) lists.set(this, list = new DOMTokenList(this, attribute));
+                    return list;
+                },
+                set(value) { this.setAttribute(attribute, value); },
+            });
+        }
 
         elementProto.toggleAttribute = function (name, force) {
             const has = this.hasAttribute(name);

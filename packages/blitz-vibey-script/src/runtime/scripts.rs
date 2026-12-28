@@ -520,7 +520,7 @@ impl ScriptRuntime {
 
     /// Run a classic script as `document.currentScript`.
     pub fn run_classic(&mut self, node: NodeId, code: &str, description: &str) {
-        let previous = self.ctx.state.borrow_mut().current_script.replace(node);
+        let previous = self.ctx.set_current_script(node);
         self.eval_internal(code, description);
         self.ctx.state.borrow_mut().current_script = previous;
         self.run_jobs(description);

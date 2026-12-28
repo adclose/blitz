@@ -74,6 +74,9 @@ impl BaseDocument {
             self.set_stylesheet_media(sheet, media);
             self.stylist
                 .force_stylesheet_origins_dirty(Origin::Author.into());
+            if !self.is_document_sheet(node_id) {
+                self.force_author_styles_dirty();
+            }
         }
     }
 }

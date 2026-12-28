@@ -1,4 +1,5 @@
     // https://html.spec.whatwg.org/#custom-elements
+    let hasDisabledShadow;
     {
         const [
             setCallbacks, isValidName, prototypeFor, define, create, startUpgrade, finish, fail, upgrade,
@@ -40,6 +41,9 @@
             upgrading[index] = constructed;
             return element;
         };
+
+        hasDisabledShadow = (element) =>
+            Boolean((definitionOf.get(element) ?? byName.get(element.localName))?.disabled.includes("shadow"));
 
         // For `createElement()`
         const construct = (name) => {
@@ -130,6 +134,7 @@
                 isDefining = true;
                 const callbacks = {};
                 let observed = [];
+                let disabled = [];
                 try {
                     const proto = constructor.prototype;
                     if (Object(proto) !== proto) throw new TypeError("The class has no prototype");
@@ -145,13 +150,13 @@
                     if (callbacks.attributeChangedCallback) {
                         observed = strings(constructor.observedAttributes);
                     }
-                    // These two are for shadow roots and `ElementInternals`, which don't exist yet.
-                    strings(constructor.disabledFeatures);
+                    disabled = strings(constructor.disabledFeatures);
+                    // This is for `ElementInternals`, which doesn't exist yet.
                     Boolean(constructor.formAssociated);
                 } finally {
                     isDefining = false;
                 }
-                const definition = { name, localName, constructor, callbacks, upgrading: [] };
+                const definition = { name, localName, constructor, callbacks, disabled, upgrading: [] };
                 byName.set(name, definition);
                 byClass.set(constructor, definition);
                 // This upgrades the elements in the document.

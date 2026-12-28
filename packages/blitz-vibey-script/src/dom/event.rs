@@ -1,7 +1,8 @@
 //! JS `Event` objects dispatched to script event listeners.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
+use blitz_dom::NodeId;
 use blitz_traits::events::{
     BlitzDataTransferArc, BlitzKeyEvent, BlitzPointerEvent, BlitzWheelDelta, DomEvent, DomEventData,
 };
@@ -29,6 +30,9 @@ pub(crate) struct EventRef {
     pub stopped_immediate: Cell<bool>,
     #[unsafe_ignore_trace]
     pub dispatching: Cell<bool>,
+    /// The nodes that the event goes through while it is dispatched, and whether the window follows
+    #[unsafe_ignore_trace]
+    pub path: RefCell<(Vec<NodeId>, bool)>,
 }
 
 impl EventRef {
@@ -61,6 +65,76 @@ pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
     // key/mouse event into React throws "not a callable function". Reads back
     // the event's own `ctrlKey`/`shiftKey`/`altKey`/`metaKey` fields.
     define_method(proto, "getModifierState", 1, get_modifier_state, context);
+    define_method(proto, "composedPath", 0, composed_path, context);
+}
+
+/// The path of the event, without what is hidden in closed shadow trees from where it is now.
+///
+/// See <https://dom.spec.whatwg.org/#dom-event-composedpath>
+fn composed_path(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = super::dom_ctx(context)?;
+    let Some((path, reaches_window)) = event_ref(this, |event| event.path.borrow().clone()) else {
+        return Ok(JsArray::new(context)?.into());
+    };
+    let current = match this.as_object() {
+        Some(event) => event.get(boa_engine::js_string!("currentTarget"), context)?,
+        None => JsValue::undefined(),
+    };
+    let current = super::node_id_of_value(&current);
+    let visible: Vec<NodeId> = {
+        let doc = ctx.doc.borrow();
+        let current = current.unwrap_or_else(|| doc.root_node().id);
+        let is_visible = |id: &NodeId| {
+            let mut root = doc.tree_root(*id);
+            loop {
+                let node = doc.get_node(root);
+                let Some(data) = node.and_then(|node| node.shadow_root_data()) else {
+                    return true;
+                };
+                if !data.options.is_open && !doc.is_in_tree_of(root, current) {
+                    return false;
+                }
+                root = doc.tree_root(data.host);
+            }
+        };
+        path.into_iter().filter(is_visible).collect()
+    };
+    let mut targets: Vec<JsValue> = visible
+        .into_iter()
+        .map(|id| super::node_wrapper(&ctx, id, context).into())
+        .collect();
+    if reaches_window {
+        targets.push(context.global_object().into());
+    }
+    Ok(JsArray::from_iter(targets, context).into())
+}
+
+/// Whether events that users cause go on from a shadow tree to its host
+fn is_composed(name: &str) -> bool {
+    matches!(
+        name,
+        "click"
+            | "auxclick"
+            | "dblclick"
+            | "contextmenu"
+            | "wheel"
+            | "input"
+            | "beforeinput"
+            | "focus"
+            | "blur"
+            | "focusin"
+            | "focusout"
+            | "copy"
+            | "cut"
+            | "paste"
+            | "drop"
+            | "selectstart"
+    ) || (["key", "mouse", "pointer", "touch", "drag", "composition"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        && !name.ends_with("enter")
+        && !name.ends_with("leave"))
+        || matches!(name, "dragenter" | "dragleave")
 }
 
 fn get_modifier_state(
@@ -146,6 +220,7 @@ pub(crate) fn create_event_at(
             stopped: Cell::default(),
             stopped_immediate: Cell::default(),
             dispatching: Cell::default(),
+            path: RefCell::default(),
         },
     );
     define_value(&event, "type", js_str(event_type), context);
@@ -418,6 +493,8 @@ pub(crate) fn create_event_for_dom_event(
     );
     if !dom_event.is_trusted() {
         define_value(&event, "isTrusted", JsValue::from(false), context);
+    } else if is_composed(dom_event.name()) {
+        define_value(&event, "composed", JsValue::from(true), context);
     }
 
     let interface = match dom_event.name() {

@@ -165,6 +165,7 @@ input[type="button"] {
     background-color: #EFEFEF;
     text-align: center;
     display: inline-block;
+    box-sizing: border-box;
     cursor: default;
 }
 

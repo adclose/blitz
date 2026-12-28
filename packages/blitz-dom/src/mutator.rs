@@ -12,6 +12,7 @@ use std::range::Range;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ResourceHandler, StylesheetHandler};
 use crate::node::{CanvasData, NodeFlags, SpecialElementData};
+use crate::shadow::SheetScope;
 use crate::stylo::DeviceChanges;
 use crate::util::ImageType;
 use crate::{
@@ -207,6 +208,12 @@ impl DocumentMutator<'_> {
             markup5ever::LocalName::from("#document-fragment"),
         );
         let contents_id = self.create_element(name, Vec::new());
+        self.set_template_contents(template_id, contents_id);
+        contents_id
+    }
+
+    /// Set the node that holds the contents of a `<template>`.
+    pub fn set_template_contents(&mut self, template_id: NodeId, contents_id: NodeId) {
         if let Some(element) = self
             .doc
             .get_node_mut(template_id)
@@ -214,7 +221,6 @@ impl DocumentMutator<'_> {
         {
             element.template_contents = Some(contents_id);
         }
-        contents_id
     }
 
     /// The "template contents" fragment node of a `<template>` element (if any)
@@ -333,6 +339,8 @@ impl DocumentMutator<'_> {
         self.doc.record_attribute_mutation(node_id, &name);
         self.doc
             .custom_element_attribute_changes(node_id, &name, Some(value));
+        self.doc
+            .update_shadow_tree_for_attribute(node_id, &name.local);
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         if node_is_in_document {
             self.doc.snapshot_node(node_id, &name.local);
@@ -349,7 +357,12 @@ impl DocumentMutator<'_> {
                 if let Some(old_id) = old_id {
                     self.doc.remove_from_id_map(&old_id, node_id);
                 }
-                self.doc.add_to_id_map(value, node_id);
+                if !self.doc.nodes[node_id]
+                    .flags
+                    .contains(NodeFlags::IS_IN_SHADOW_TREE)
+                {
+                    self.doc.add_to_id_map(value, node_id);
+                }
             }
         }
 
@@ -526,6 +539,8 @@ impl DocumentMutator<'_> {
             self.doc.record_attribute_mutation(node_id, &name);
             self.doc
                 .custom_element_attribute_changes(node_id, &name, None);
+            self.doc
+                .update_shadow_tree_for_attribute(node_id, &name.local);
         }
         if self.doc.nodes[node_id].is_layer_root()
             && name.ns == ns!()
@@ -749,6 +764,7 @@ impl DocumentMutator<'_> {
             if node_is_in_document {
                 self.doc.custom_elements_disconnected(node_id);
             }
+            self.doc.update_shadow_tree(parent_id, &[node_id]);
             self.maybe_record_node(parent_id);
         }
     }
@@ -879,6 +895,10 @@ impl DocumentMutator<'_> {
     /// only need restyling where its selector flags record a selector that depends on them.
     fn restyle_for_child_list_change(&mut self, parent_id: NodeId, changed: Range<usize>) {
         let parent = &self.doc.nodes[parent_id];
+        if parent.shadow_root_data().is_some() {
+            // `update_shadow_tree` restyles the host.
+            return;
+        }
         let flags = parent.selector_flags().get();
         let mut hint = RestyleHint::empty();
         if flags.intersects(
@@ -1039,6 +1059,7 @@ impl DocumentMutator<'_> {
             if child_was_in_doc {
                 self.doc.custom_elements_disconnected(child_id);
             }
+            self.doc.update_shadow_tree(old_parent_id, &[child_id]);
             self.maybe_record_node(old_parent_id);
         }
 
@@ -1064,6 +1085,9 @@ impl DocumentMutator<'_> {
             let child = &mut self.doc.nodes[child_id];
             let child_was_in_doc = child.flags.is_in_document();
             child.parent = Some(parent_id);
+            // Before it is processed, which depends on the tree that it is in
+            self.doc.update_shadow_tree(parent_id, &[child_id]);
+            let child = &mut self.doc.nodes[child_id];
             // A moved or re-attached subtree keeps its styles, but everything above it changed.
             if new_parent_is_in_document && child.primary_styles().is_some() {
                 child.set_restyle_hint(RestyleHint::restyle_subtree());
@@ -1389,8 +1413,17 @@ impl<'doc> DocumentMutator<'doc> {
             node.insert_damage(ALL_DAMAGE);
 
             // If the node has an "id" attribute, store it in the ID map.
-            if let Some(id_attr) = node.attr(local_name!("id")).map(ToString::to_string) {
+            let is_in_shadow_tree = node.flags.contains(NodeFlags::IS_IN_SHADOW_TREE);
+            if let Some(id_attr) = node
+                .attr(local_name!("id"))
+                .filter(|_| !is_in_shadow_tree)
+                .map(ToString::to_string)
+            {
                 doc.add_to_id_map(&id_attr, node_id);
+            }
+            if doc.nodes[node_id].shadow_root_data().is_some() {
+                // Stylesheets are only used in the document.
+                doc.mark_shadow_styles_dirty(SheetScope::Shadow(node_id));
             }
 
             let node = &mut doc.nodes[node_id];
@@ -1572,7 +1605,13 @@ impl<'doc> DocumentMutator<'doc> {
         };
 
         match tag_name.as_ref() {
-            "title" => self.title_node = Some(node_id),
+            "title"
+                if !self.doc.nodes[node_id]
+                    .flags
+                    .contains(NodeFlags::IS_IN_SHADOW_TREE) =>
+            {
+                self.title_node = Some(node_id)
+            }
             "style" => {
                 self.style_nodes.insert(node_id);
             }
@@ -1659,10 +1698,18 @@ impl<'doc> DocumentMutator<'doc> {
         };
 
         let guard = self.doc.guard.read();
-        self.doc.stylist.remove_stylesheet(stylesheet, &guard);
-        self.doc
-            .stylist
-            .force_stylesheet_origins_dirty(Origin::Author.into());
+        match self.doc.shadow_trees.sheet_scopes.remove(&node_id) {
+            Some(scope) => {
+                drop(guard);
+                self.doc.mark_shadow_styles_dirty(scope);
+            }
+            None => {
+                self.doc.stylist.remove_stylesheet(stylesheet, &guard);
+                self.doc
+                    .stylist
+                    .force_stylesheet_origins_dirty(Origin::Author.into());
+            }
+        }
 
         self.doc.nodes_to_stylesheet.remove(&node_id);
         self.doc.stylesheet_generation += 1;

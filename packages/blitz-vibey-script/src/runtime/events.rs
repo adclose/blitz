@@ -191,12 +191,14 @@ impl ScriptRuntime {
                 .window_listeners
                 .get(name)
                 .is_some_and(|listeners| !listeners.is_empty());
+            // The chain only has the elements on the path.
+            let may_be_elsewhere = ctx.doc.borrow().has_shadow_roots();
             // `on<event>` handlers can only exist on nodes that script has touched
             // (i.e. nodes with a cached wrapper)
             let wrapper_hit = chain
                 .iter()
                 .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit
+            registry_hit || wrapper_hit || may_be_elsewhere
         } || context
             .global_object()
             .get(JsString::from(format!("on{name}")), context)
@@ -208,7 +210,17 @@ impl ScriptRuntime {
         let target: JsValue = node_wrapper(&ctx, chain[0], context).into();
         let event_obj = make_event(&ctx, &target, context);
 
-        let any_called = dispatch(&ctx, context, chain, true, &event_obj, name, bubbles);
+        let has_shadow_roots = ctx.doc.borrow().has_shadow_roots();
+        let path = if has_shadow_roots {
+            let is_composed = event_obj
+                .get(js_string!("composed"), context)
+                .is_ok_and(|composed| composed.to_boolean());
+            EventPath::new(&ctx, chain[0], None, is_composed)
+        } else {
+            EventPath::only(chain)
+        };
+        let with_window = path.reaches_window;
+        let any_called = dispatch(&ctx, context, &path, with_window, &event_obj, name, bubbles);
 
         // Feed `preventDefault` / `stopPropagation` back into Blitz
         if let Some(event) = event_obj.downcast_ref::<EventRef>() {
@@ -265,7 +277,8 @@ impl ScriptRuntime {
 
         let global: JsValue = context.global_object().into();
         let event_obj = create_event(&ctx, name, false, false, &global, context);
-        let any_called = dispatch(&ctx, context, &[], true, &event_obj, name, false);
+        let path = EventPath::only(&[]);
+        let any_called = dispatch(&ctx, context, &path, true, &event_obj, name, false);
         if any_called {
             self.run_jobs("event microtasks");
         }
@@ -309,23 +322,119 @@ enum EventTarget {
     Window,
 }
 
-/// Dispatch an event to `chain`, which starts with the target, and to the window if
-/// `with_window` is set. The window is the target itself if `chain` is empty. Returns whether any
-/// listener was called.
+/// What an event goes through, starting with its target
+#[derive(Default)]
+pub(crate) struct EventPath {
+    nodes: Vec<PathNode>,
+    reaches_window: bool,
+    /// Whether there are shadow trees on it, so that the event has different targets
+    has_shadow_trees: bool,
+}
+
+struct PathNode {
+    id: NodeId,
+    /// What listeners there see as the target, and as the related target: nodes in shadow trees
+    /// that they are not in are replaced by the hosts of these.
+    target: NodeId,
+    related_target: Option<NodeId>,
+}
+
+impl EventPath {
+    /// The path of an event that is about a node but doesn't go anywhere else
+    fn only(ids: &[NodeId]) -> Self {
+        let target = ids.first().copied();
+        let nodes = ids.iter().map(|&id| PathNode {
+            id,
+            target: target.unwrap_or(id),
+            related_target: None,
+        });
+        Self {
+            nodes: nodes.collect(),
+            reaches_window: true,
+            has_shadow_trees: false,
+        }
+    }
+
+    /// See <https://dom.spec.whatwg.org/#concept-event-dispatch>
+    fn new(
+        ctx: &DomCtx,
+        target: NodeId,
+        related_target: Option<NodeId>,
+        is_composed: bool,
+    ) -> Self {
+        let has_shadow_trees = ctx.doc.borrow().has_shadow_roots();
+        if !has_shadow_trees {
+            let doc = ctx.doc.borrow();
+            let mut chain = vec![target];
+            while let Some(parent) = doc
+                .get_node(chain[chain.len() - 1])
+                .and_then(|node| node.parent)
+            {
+                chain.push(parent);
+            }
+            let mut path = Self::only(&chain);
+            path.reaches_window = chain.last() == Some(&doc.root_node().id);
+            for node in &mut path.nodes {
+                node.related_target = related_target;
+            }
+            return path;
+        }
+
+        let mut doc = ctx.doc.borrow_mut();
+        doc.update_slots();
+        let target_root = doc.tree_root(target);
+        let mut nodes: Vec<PathNode> = Vec::new();
+        let mut current = Some(target);
+        while let Some(id) = current {
+            let adjusted = doc.retarget(target, id);
+            let related = related_target.map(|related| doc.retarget(related, id));
+            // Moving within a shadow tree doesn't concern anything outside of it.
+            let is_new_target = nodes.last().is_none_or(|last| last.target != adjusted);
+            if is_new_target && related == Some(adjusted) && related_target != Some(target) {
+                break;
+            }
+            nodes.push(PathNode {
+                id,
+                target: adjusted,
+                related_target: related,
+            });
+            if id == target_root && !is_composed {
+                let node = doc.get_node(id);
+                if node.is_some_and(|node| node.shadow_root_data().is_some()) {
+                    break;
+                }
+            }
+            current = doc.get_node(id).and_then(|node| node.event_parent());
+        }
+        let last = nodes.last().map(|node| node.id);
+        Self {
+            nodes,
+            reaches_window: last == Some(doc.root_node().id),
+            has_shadow_trees,
+        }
+    }
+}
+
+/// Dispatch an event along `path`, and to the window if `with_window` is set. The window is the
+/// target itself if the path is empty. Returns whether any listener was called.
 ///
 /// See <https://dom.spec.whatwg.org/#concept-event-dispatch>
 pub(crate) fn dispatch(
     ctx: &DomCtx,
     context: &mut Context,
-    chain: &[NodeId],
+    path: &EventPath,
     with_window: bool,
     event: &JsObject,
     name: &str,
     bubbles: bool,
 ) -> bool {
-    let mut path: Vec<EventTarget> = chain.iter().copied().map(EventTarget::Node).collect();
+    let mut steps: Vec<EventTarget> = path
+        .nodes
+        .iter()
+        .map(|node| EventTarget::Node(node.id))
+        .collect();
     if with_window {
-        path.push(EventTarget::Window);
+        steps.push(EventTarget::Window);
     }
 
     // `window.event`: the event being dispatched is readable from the global object for the
@@ -336,36 +445,92 @@ pub(crate) fn dispatch(
         .get(js_string!("event"), context)
         .unwrap_or(JsValue::undefined());
     crate::dom::define_value(&window, "event", event.clone().into(), context);
-    set_flag(event, |event| event.dispatching.set(true));
+    set_flag(event, |event| {
+        event.dispatching.set(true);
+        let nodes = path.nodes.iter().map(|node| node.id).collect();
+        *event.path.borrow_mut() = (nodes, with_window);
+    });
 
+    // Hosts are targets too, for what is outside of their shadow trees.
+    let is_target = |depth: usize| match path.nodes.get(depth) {
+        Some(node) => node.id == node.target,
+        None => depth == 0,
+    };
     let mut any_called = false;
-    let capturing = path
+    let capturing = steps
         .iter()
         .enumerate()
         .rev()
         .map(|(depth, target)| (depth, target, true));
-    let bubbling = path
+    let bubbling = steps
         .iter()
         .enumerate()
-        .filter(|(depth, _)| bubbles || *depth == 0)
+        .filter(|(depth, _)| bubbles || is_target(*depth))
         .map(|(depth, target)| (depth, target, false));
+    let mut seen_targets = None;
     for (depth, &target, is_capturing) in capturing.chain(bubbling) {
         if has_flag(event, |event| event.stopped.get()) {
             break;
         }
-        let phase = match (depth, is_capturing) {
-            (0, _) => 2,
+        let phase = match (is_target(depth), is_capturing) {
+            (true, _) => 2,
             (_, true) => 1,
             (_, false) => 3,
         };
+        if path.has_shadow_trees {
+            // The window sees what the document does.
+            let node = path.nodes.get(depth).or(path.nodes.last());
+            let targets = node.map(|node| (node.target, node.related_target));
+            if targets != seen_targets {
+                seen_targets = targets;
+                if let Some((target, related_target)) = targets {
+                    set_targets(ctx, context, event, Some(target), related_target);
+                }
+            }
+        }
         any_called |= call_listeners(ctx, context, target, is_capturing, phase, event, name);
     }
 
+    if path.has_shadow_trees && !path.nodes.is_empty() {
+        // Afterwards, nothing in a shadow tree is exposed.
+        let last = path.nodes.last().filter(|node| {
+            let doc = ctx.doc.borrow();
+            let root = doc.tree_root(node.target);
+            !crate::dom::shadow::is_shadow_root(&doc, root)
+        });
+        let related_target = last.and_then(|node| node.related_target);
+        set_targets(
+            ctx,
+            context,
+            event,
+            last.map(|node| node.target),
+            related_target,
+        );
+    }
     crate::dom::define_value(event, "currentTarget", JsValue::null(), context);
     crate::dom::define_value(event, "eventPhase", JsValue::from(0), context);
-    set_flag(event, |event| event.dispatching.set(false));
+    set_flag(event, |event| {
+        event.dispatching.set(false);
+        event.path.take();
+    });
     crate::dom::define_value(&window, "event", previous_event, context);
     any_called
+}
+
+fn set_targets(
+    ctx: &DomCtx,
+    context: &mut Context,
+    event: &JsObject,
+    target: Option<NodeId>,
+    related_target: Option<NodeId>,
+) {
+    let target = crate::dom::node_or_null(ctx, target, context);
+    crate::dom::define_value(event, "target", target.clone(), context);
+    crate::dom::define_value(event, "srcElement", target, context);
+    if related_target.is_some() {
+        let related_target = crate::dom::node_or_null(ctx, related_target, context);
+        crate::dom::define_value(event, "relatedTarget", related_target, context);
+    }
 }
 
 fn has_flag(event: &JsObject, flag: impl FnOnce(&EventRef) -> bool) -> bool {
@@ -483,21 +648,6 @@ fn call_listeners(
     any_called
 }
 
-/// The nodes that an event dispatched to a node goes through, starting with the node itself, and
-/// whether it reaches the window.
-fn event_path(ctx: &DomCtx, target: NodeId) -> (Vec<NodeId>, bool) {
-    let doc = ctx.doc.borrow();
-    let mut chain = vec![target];
-    while let Some(parent) = doc
-        .get_node(chain[chain.len() - 1])
-        .and_then(|node| node.parent)
-    {
-        chain.push(parent);
-    }
-    let reaches_window = chain.last() == Some(&doc.root_node().id);
-    (chain, reaches_window)
-}
-
 /// `dispatchEvent()`, for nodes and for the window
 pub(crate) fn dispatch_event(
     this: &JsValue,
@@ -522,9 +672,12 @@ pub(crate) fn dispatch_event(
     let name = crate::dom::to_rust_string(&event.get(js_string!("type"), context)?, context)?;
     let bubbles = event.get(js_string!("bubbles"), context)?.to_boolean();
     let node_id = crate::dom::node_id_of_value(this);
-    let (chain, reaches_window) = match node_id {
-        Some(node_id) => event_path(&ctx, node_id),
-        None => (Vec::new(), true),
+    let is_composed = event.get(js_string!("composed"), context)?.to_boolean();
+    let related_target = event.get(js_string!("relatedTarget"), context)?;
+    let related_target = crate::dom::node_id_of_value(&related_target);
+    let path = match node_id {
+        Some(node_id) => EventPath::new(&ctx, node_id, related_target, is_composed),
+        None => EventPath::only(&[]),
     };
     let target: JsValue = match node_id {
         Some(node_id) => node_wrapper(&ctx, node_id, context).into(),
@@ -534,26 +687,54 @@ pub(crate) fn dispatch_event(
     crate::dom::define_value(&event, "srcElement", target, context);
     crate::dom::define_value(&event, "isTrusted", JsValue::from(false), context);
 
-    // The `load` event of an element doesn't reach the window.
-    let with_window = reaches_window && (name != "load" || chain.is_empty());
-    dispatch(&ctx, context, &chain, with_window, &event, &name, bubbles);
-    let prevented = has_flag(&event, |event| event.prevented.get());
-    set_flag(&event, |event| {
-        event.stopped.set(false);
-        event.stopped_immediate.set(false);
-    });
-
     // Clicks follow links, toggle checkboxes and so on, whoever they are from.
     let is_click = name == "click"
         && event
             .get(js_string!("button"), context)?
             .as_number()
             .is_some();
-    if let Some(node_id) = node_id
-        && is_click
-        && !prevented
-    {
-        ctx.doc.borrow_mut().activate_by_script(node_id);
+    let clicked = node_id.filter(|_| is_click);
+    let click_state = clicked.and_then(|node_id| ctx.doc.borrow_mut().begin_click(node_id));
+
+    // The `load` event of an element doesn't reach the window.
+    let with_window = path.reaches_window && (name != "load" || path.nodes.is_empty());
+    dispatch(&ctx, context, &path, with_window, &event, &name, bubbles);
+    let prevented = has_flag(&event, |event| event.prevented.get());
+    set_flag(&event, |event| {
+        event.stopped.set(false);
+        event.stopped_immediate.set(false);
+    });
+
+    if prevented {
+        if let Some(state) = click_state {
+            ctx.doc.borrow_mut().cancel_click(state);
+        }
+    } else if let Some(node_id) = clicked {
+        let control = ctx
+            .doc
+            .borrow_mut()
+            .activate_by_script(node_id, click_state);
+        if let Some(control) = control {
+            let control = node_wrapper(&ctx, control, context);
+            let click = control.get(js_string!("click"), context)?;
+            if let Some(click) = click.as_callable() {
+                click.call(&control.into(), &[], context)?;
+            }
+        }
     }
     Ok(JsValue::from(!prevented))
+}
+
+/// Tell slots that their nodes have changed.
+pub(crate) fn dispatch_slotchange(ctx: &DomCtx, context: &mut Context) -> bool {
+    let slots = ctx.doc.borrow_mut().take_changed_slots();
+    let any = !slots.is_empty();
+    for slot in slots {
+        let path = EventPath::new(ctx, slot, None, false);
+        let target: JsValue = node_wrapper(ctx, slot, context).into();
+        let event = create_event(ctx, "slotchange", true, false, &target, context);
+        let with_window = path.reaches_window;
+        dispatch(ctx, context, &path, with_window, &event, "slotchange", true);
+    }
+    any
 }

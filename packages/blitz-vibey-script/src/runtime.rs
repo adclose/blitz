@@ -23,7 +23,7 @@ use scripts::Sources;
 mod bootstrap;
 mod css;
 mod events;
-pub(crate) use events::dispatch_event;
+pub(crate) use events::{dispatch_event, dispatch_slotchange};
 mod fetch;
 pub(crate) use fetch::NetworkRequests;
 mod media;

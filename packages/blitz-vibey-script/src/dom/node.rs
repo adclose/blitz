@@ -17,7 +17,7 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "nodeType", Some(node_type), None, context);
     define_accessor(proto, "nodeName", Some(node_name), None, context);
     define_accessor(proto, "parentNode", Some(parent_node), None, context);
-    define_accessor(proto, "parentElement", Some(parent_node), None, context);
+    define_accessor(proto, "parentElement", Some(parent_element), None, context);
     define_accessor(proto, "childNodes", Some(child_nodes), None, context);
     define_accessor(proto, "firstChild", Some(first_child), None, context);
     define_accessor(proto, "lastChild", Some(last_child), None, context);
@@ -105,6 +105,7 @@ fn node_type(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
     let node_type = match doc.get_node(node_id).map(|node| &node.data) {
         Some(NodeData::Document(_)) => 9,
         Some(NodeData::Element(_)) if is_fragment(&doc, node_id) => 11,
+        Some(NodeData::ShadowRoot(_)) => 11,
         Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => 1,
         Some(NodeData::Text(_)) => 3,
         Some(NodeData::Comment { .. }) => 8,
@@ -124,6 +125,7 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         Some(NodeData::Element(data)) | Some(NodeData::AnonymousBlock(data)) => {
             tag_name(&ctx, &doc, node_id, data)
         }
+        Some(NodeData::ShadowRoot(_)) => "#document-fragment".to_string(),
         Some(NodeData::Text(_)) => "#text".to_string(),
         Some(NodeData::Comment { .. }) => "#comment".to_string(),
         None => String::new(),
@@ -143,7 +145,7 @@ pub(crate) fn tag_name(
         let others = &ctx.state.borrow().other_documents;
         !others.is_empty()
             && others
-                .get(&super::tree::root_of(doc, node_id))
+                .get(&doc.composed_tree_root(node_id))
                 .is_some_and(|content_type| content_type != "text/html")
     };
     if element.name.ns == markup5ever::ns!(html) && !is_in_xml() {
@@ -161,6 +163,19 @@ fn parent_node(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
         .borrow()
         .get_node(node_id)
         .and_then(|node| node.parent);
+    Ok(node_or_null(&ctx, parent_id, context))
+}
+
+fn parent_element(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = this_node_id(this)?;
+    let parent_id = {
+        let doc = ctx.doc.borrow();
+        let parent_id = doc.get_node(node_id).and_then(|node| node.parent);
+        parent_id.filter(|id| {
+            doc.get_node(*id).is_some_and(|node| node.is_element()) && !is_fragment(&doc, *id)
+        })
+    };
     Ok(node_or_null(&ctx, parent_id, context))
 }
 
@@ -242,7 +257,7 @@ fn is_connected(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResul
     let node_id = this_node_id(this)?;
     let connected = ctx.doc.borrow().get_node(node_id).is_some_and(|node| {
         node.flags.is_in_document()
-            || is_other_document(&ctx, super::tree::root_of(&ctx.doc.borrow(), node_id))
+            || is_other_document(&ctx, ctx.doc.borrow().composed_tree_root(node_id))
     });
     Ok(JsValue::from(connected))
 }
@@ -254,7 +269,7 @@ fn is_other_document(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
 
 /// Whether custom elements in the same tree as `node_id` stay as they are
 fn is_inert(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
-    let root_id = super::tree::root_of(&ctx.doc.borrow(), node_id);
+    let root_id = ctx.doc.borrow().composed_tree_root(node_id);
     let state = ctx.state.borrow();
     state.template_contents.contains(&root_id)
         || state.other_documents.contains_key(&root_id)
@@ -266,7 +281,7 @@ fn owner_document(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     let node_id = this_node_id(this)?;
     let (main_id, root_id) = {
         let doc = ctx.doc.borrow();
-        (doc.root_node().id, super::tree::root_of(&doc, node_id))
+        (doc.root_node().id, doc.composed_tree_root(node_id))
     };
     // That of a document is `null`.
     if root_id == node_id && (node_id == main_id || is_other_document(&ctx, node_id)) {
@@ -408,6 +423,7 @@ pub(crate) fn run_inserted_scripts(
                     continue;
                 }
                 stack.extend(node.children.iter().rev().copied());
+                stack.extend(node.shadow_root().map(|root| root.id));
             }
         }
         found
@@ -417,21 +433,8 @@ pub(crate) fn run_inserted_scripts(
         // attributes and text it has now.
         let script = {
             let doc = ctx.doc.borrow();
-            let document_id = doc.root_node().id;
-            let mut seen = std::collections::HashSet::new();
-            let mut at = id;
-            let connected = loop {
-                if at == document_id {
-                    break true;
-                }
-                if !seen.insert(at) {
-                    break false;
-                }
-                match doc.get_node(at).and_then(|node| node.parent) {
-                    Some(parent) => at = parent,
-                    None => break false,
-                }
-            };
+            let node = doc.get_node(id);
+            let connected = node.is_some_and(|node| node.flags.is_in_document());
             ScriptElement::new(&doc, id).filter(|_| connected)
         };
         let Some(script) = script else { continue };
@@ -454,7 +457,7 @@ pub(crate) fn run_inserted_scripts(
             ctx.queue_script(script, order);
             continue;
         }
-        let previous = ctx.state.borrow_mut().current_script.replace(id);
+        let previous = ctx.set_current_script(id);
         let result = context.eval(Source::from_bytes(&script.text));
         ctx.state.borrow_mut().current_script = previous;
         if let Err(error) = result {
@@ -506,6 +509,7 @@ pub(super) fn check_insertion(
         };
         doc.character_data(parent_id).is_none()
             && !is_document(node_id)
+            && !super::shadow::is_shadow_root(&doc, node_id)
             && !doc.is_inclusive_ancestor(node_id, parent_id)
     };
     if is_valid {
@@ -706,17 +710,23 @@ pub(super) fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -
 // (strings are converted to text nodes).
 
 /// Convert the arguments of a ParentNode/ChildNode mutation method into node
-/// ids, creating (detached) text nodes for string arguments and expanding
+/// ids that can be inserted into `parent_id`, creating (detached) text nodes for string arguments and expanding
 /// DocumentFragments into their children
 fn arg_node_ids(
     ctx: &crate::state::DomCtx,
+    parent_id: Option<NodeId>,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<Vec<NodeId>> {
     let mut node_ids = Vec::with_capacity(args.len());
     for arg in args {
         match node_id_of_value(arg) {
-            Some(node_id) => node_ids.extend(insertable_node_ids(ctx, node_id)),
+            Some(node_id) => {
+                if let Some(parent_id) = parent_id {
+                    check_insertion(ctx, parent_id, node_id, context)?;
+                }
+                node_ids.extend(insertable_node_ids(ctx, node_id))
+            }
             None => {
                 let text = to_rust_string(arg, context)?;
                 node_ids.push(ctx.doc.borrow_mut().mutate().create_text_node(&text));
@@ -739,7 +749,7 @@ fn detach_all(mutr: &mut blitz_dom::DocumentMutator<'_>, node_ids: &[NodeId]) {
 pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, args, context)?;
+    let node_ids = arg_node_ids(&ctx, Some(parent_id), args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -755,7 +765,7 @@ pub(crate) fn prepend(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, args, context)?;
+    let node_ids = arg_node_ids(&ctx, Some(parent_id), args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -771,7 +781,7 @@ pub(crate) fn replace_children(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, args, context)?;
+    let node_ids = arg_node_ids(&ctx, Some(parent_id), args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -783,7 +793,8 @@ pub(crate) fn replace_children(
 fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, args, context)?;
+    let parent_id = ctx.doc.borrow().get_node(anchor_id).and_then(|n| n.parent);
+    let node_ids = arg_node_ids(&ctx, parent_id, args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -795,7 +806,8 @@ fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
 fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, args, context)?;
+    let parent_id = ctx.doc.borrow().get_node(anchor_id).and_then(|n| n.parent);
+    let node_ids = arg_node_ids(&ctx, parent_id, args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -807,7 +819,8 @@ fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
 fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, args, context)?;
+    let parent_id = ctx.doc.borrow().get_node(anchor_id).and_then(|n| n.parent);
+    let node_ids = arg_node_ids(&ctx, parent_id, args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -850,6 +863,11 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let deep = args.first().map(JsValue::to_boolean).unwrap_or(false);
+    let is_shadow_root = super::shadow::is_shadow_root(&ctx.doc.borrow(), node_id);
+    if is_shadow_root {
+        let message = "a shadow root can't be cloned";
+        return Err(super::dom_exception(context, "NotSupportedError", message));
+    }
 
     enum CloneSrc {
         Element(blitz_dom::QualName, Vec<blitz_dom::Attribute>),

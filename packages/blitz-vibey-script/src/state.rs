@@ -25,7 +25,10 @@ pub(crate) struct DomProtos {
     pub element: JsObject,
     pub interfaces: crate::dom::element::Interfaces,
     pub fragment: JsObject,
+    pub shadow_root: JsObject,
     pub character_data: JsObject,
+    pub text: JsObject,
+    pub comment: JsObject,
     pub document: JsObject,
     pub event: JsObject,
     pub style: JsObject,
@@ -229,6 +232,17 @@ pub(crate) struct DomCtx {
 }
 
 impl DomCtx {
+    /// Set `document.currentScript`, which isn't available to scripts in shadow trees, and return
+    /// what it was before.
+    pub fn set_current_script(&self, node_id: NodeId) -> Option<NodeId> {
+        let doc = self.doc.borrow();
+        let is_in_shadow_tree = doc
+            .get_node(node_id)
+            .is_some_and(|node| node.containing_shadow_root().is_some());
+        let script = (!is_in_shadow_tree).then_some(node_id);
+        std::mem::replace(&mut self.state.borrow_mut().current_script, script)
+    }
+
     pub fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
         // Start the script clock at the document's frame time, so that timers and `Date`
         // run on the same timeline as the document's animations

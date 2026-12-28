@@ -71,6 +71,7 @@ fn are_equal(doc: &BaseDocument, a: NodeId, b: NodeId) -> bool {
         };
         let is_equal = match (&a.data, &b.data) {
             (NodeData::Document(_), NodeData::Document(_)) => true,
+            (NodeData::ShadowRoot(_), NodeData::ShadowRoot(_)) => true,
             (NodeData::Text(a), NodeData::Text(b)) => a.content == b.content,
             (NodeData::Comment { contents: a }, NodeData::Comment { contents: b }) => a == b,
             (NodeData::Element(a), NodeData::Element(b)) => {
@@ -93,17 +94,23 @@ fn are_equal(doc: &BaseDocument, a: NodeId, b: NodeId) -> bool {
     true
 }
 
-pub(super) fn root_of(doc: &BaseDocument, mut node_id: NodeId) -> NodeId {
-    while let Some(parent_id) = doc.get_node(node_id).and_then(|node| node.parent) {
-        node_id = parent_id;
-    }
-    node_id
-}
-
-fn get_root_node(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+fn get_root_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    let root_id = root_of(&ctx.doc.borrow(), node_id);
+    let is_composed = match args.get_or_undefined(0).as_object() {
+        Some(options) => options
+            .get(boa_engine::js_string!("composed"), context)?
+            .to_boolean(),
+        None => false,
+    };
+    let root_id = {
+        let doc = ctx.doc.borrow();
+        if is_composed {
+            doc.composed_tree_root(node_id)
+        } else {
+            doc.tree_root(node_id)
+        }
+    };
     Ok(node_wrapper(&ctx, root_id, context).into())
 }
 
@@ -136,7 +143,7 @@ fn compare_document_position(
             Some(_) => FOLLOWING,
             // The order only has to be consistent.
             None => {
-                let (root, other_root) = (root_of(&doc, node_id), root_of(&doc, other_id));
+                let (root, other_root) = (doc.tree_root(node_id), doc.tree_root(other_id));
                 let order = if other_root < root {
                     PRECEDING
                 } else {

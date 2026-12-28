@@ -3,6 +3,7 @@ use std::cmp::Ordering;
 
 use crate::{BaseDocument, Node};
 
+/// Go through the children of a node in the flat tree.
 macro_rules! iter_children_and_pseudos {
     ($node_expr:expr, $cb:expr) => {{
         // Load node
@@ -11,12 +12,12 @@ macro_rules! iter_children_and_pseudos {
         // Copy before, after, and take children
         let before = node.before();
         let after = node.after();
-        let children = core::mem::take(&mut node.children);
+        let children = node.take_flat_children();
 
         if let Some(before) = before {
             $cb(before)
         }
-        for child_id in children.iter().copied() {
+        for child_id in children.ids.iter().copied() {
             $cb(child_id)
         }
         if let Some(after) = after {
@@ -24,7 +25,7 @@ macro_rules! iter_children_and_pseudos {
         }
 
         // Reload node and put children back
-        $node_expr.children = children;
+        $node_expr.restore_flat_children(children);
     }};
 }
 pub(crate) use iter_children_and_pseudos;
@@ -85,13 +86,45 @@ impl Iterator for AncestorTraverser<'_> {
     }
 }
 
+/// Like [`TreeTraverser`], for the flat tree
+pub(crate) struct FlatTreeTraverser<'a> {
+    doc: &'a BaseDocument,
+    stack: Vec<NodeId>,
+}
+
+impl<'a> FlatTreeTraverser<'a> {
+    pub(crate) fn new(doc: &'a BaseDocument, root: NodeId) -> Self {
+        let stack = vec![root];
+        Self { doc, stack }
+    }
+}
+
+impl Iterator for FlatTreeTraverser<'_> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let id = self.stack.pop()?;
+        let node = self.doc.get_node(id)?;
+        self.stack.extend(node.flat_children().iter().rev());
+        Some(id)
+    }
+}
+
 impl BaseDocument {
-    /// Collect the nodes into a chain by traversing upwards
+    /// The ancestors of a node, across the borders of shadow trees and through the slots that
+    /// nodes are assigned to
+    pub(crate) fn composed_ancestors(&self, node_id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let parent = |id: NodeId| self.get_node(id)?.flat_parent();
+        std::iter::successors(parent(node_id), move |id| parent(*id))
+    }
+
+    /// Collect the elements into a chain by traversing upwards
     pub fn node_chain(&self, node_id: NodeId) -> Vec<NodeId> {
         let mut chain = Vec::with_capacity(16);
         chain.push(node_id);
         chain.extend(
-            AncestorTraverser::new(self, node_id).filter(|id| self.nodes[*id].is_element()),
+            self.composed_ancestors(node_id)
+                .filter(|id| self.nodes[*id].is_element()),
         );
         chain
     }
@@ -100,7 +133,8 @@ impl BaseDocument {
     where
         F: FnMut(NodeId, &Node),
     {
-        TreeTraverser::new(self).for_each(|node_id| visit(node_id, &self.nodes[node_id]));
+        FlatTreeTraverser::new(self, self.root_node_id)
+            .for_each(|node_id| visit(node_id, &self.nodes[node_id]));
     }
 
     /// If the node is non-anonymous then returns the node's id
@@ -123,18 +157,20 @@ impl BaseDocument {
         }
     }
 
+    /// Go through the children of a node in the flat tree.
     pub fn iter_children_mut(
         &mut self,
         node_id: NodeId,
         mut cb: impl FnMut(NodeId, &mut BaseDocument),
     ) {
-        let children = std::mem::take(&mut self.nodes[node_id].children);
-        for child_id in children.iter().cloned() {
+        let children = self.nodes[node_id].take_flat_children();
+        for child_id in children.ids.iter().copied() {
             cb(child_id, self);
         }
-        self.nodes[node_id].children = children;
+        self.nodes[node_id].restore_flat_children(children);
     }
 
+    /// Go through a node and its descendants, including those in shadow trees.
     pub fn iter_subtree_mut(
         &mut self,
         node_id: NodeId,
@@ -147,6 +183,11 @@ impl BaseDocument {
             node_id: NodeId,
             cb: &mut impl FnMut(NodeId, &mut BaseDocument),
         ) {
+            let root = doc.nodes[node_id].shadow_root().map(|root| root.id);
+            if let Some(root) = root {
+                cb(root, doc);
+                iter_subtree_mut_inner(doc, root, cb);
+            }
             let children = std::mem::take(&mut doc.nodes[node_id].children);
             for child_id in children.iter().cloned() {
                 cb(child_id, doc);
@@ -184,19 +225,19 @@ impl BaseDocument {
         let mut look_in_children = true;
         loop {
             // Next is first child
-            let next = if look_in_children && !node.children.is_empty() {
-                let node_id = node.children[0];
+            let next = if look_in_children && !node.flat_children().is_empty() {
+                let node_id = node.flat_children()[0];
                 &self.nodes[node_id]
             }
             // Next is next sibling or parent
-            else if let Some(parent) = node.parent_node() {
+            else if let Some(parent) = node.flat_parent_node() {
                 let self_idx = parent
-                    .children
+                    .flat_children()
                     .iter()
                     .position(|id| *id == node.id)
-                    .unwrap();
+                    .unwrap_or(0);
                 // Next is next sibling
-                if let Some(sibling_id) = parent.children.get(self_idx + 1) {
+                if let Some(sibling_id) = parent.flat_children().get(self_idx + 1) {
                     look_in_children = true;
                     &self.nodes[*sibling_id]
                 }
@@ -226,7 +267,7 @@ impl BaseDocument {
     /// The node that comes last within `node`'s subtree in document order,
     /// which is what precedes `node`'s successor in reverse order.
     fn deepest_last_descendant<'a>(&'a self, mut node: &'a Node) -> &'a Node {
-        while let Some(last_child_id) = node.children.last() {
+        while let Some(last_child_id) = node.flat_children().last() {
             node = &self.nodes[*last_child_id];
         }
         node
@@ -238,16 +279,16 @@ impl BaseDocument {
         let start_id = start.id;
         let mut node = start;
         loop {
-            let prev = if let Some(parent) = node.parent_node() {
+            let prev = if let Some(parent) = node.flat_parent_node() {
                 let self_idx = parent
-                    .children
+                    .flat_children()
                     .iter()
                     .position(|id| *id == node.id)
-                    .unwrap();
+                    .unwrap_or(0);
                 // Previous is the deepest last descendant of the previous
                 // sibling, or the parent when there is no previous sibling
                 if self_idx > 0 {
-                    self.deepest_last_descendant(&self.nodes[parent.children[self_idx - 1]])
+                    self.deepest_last_descendant(&self.nodes[parent.flat_children()[self_idx - 1]])
                 } else {
                     parent
                 }
@@ -278,7 +319,7 @@ impl BaseDocument {
                 break;
             }
             ancestors.push(id);
-            maybe_id = node.parent;
+            maybe_id = node.flat_parent();
         }
         ancestors.reverse();
         ancestors
@@ -296,7 +337,7 @@ impl BaseDocument {
     /// Returns Ordering::Equal if they are the same node.
     pub fn compare_document_order(&self, node_a: NodeId, node_b: NodeId) -> Ordering {
         self.compare_document_order_by(node_a, node_b, |parent, a, b| {
-            for &child_id in &parent.children {
+            for &child_id in parent.flat_children() {
                 if child_id == a {
                     return Ordering::Less;
                 }
@@ -373,9 +414,11 @@ impl BaseDocument {
     pub(crate) fn tree_path(&self, node_id: NodeId) -> Vec<usize> {
         let mut path = Vec::with_capacity(16);
         let mut node = &self.nodes[node_id];
-        while let Some(parent_id) = node.parent {
+        while let Some(parent_id) = node.flat_parent() {
             let parent = &self.nodes[parent_id];
-            path.push(parent.index_of_child(node.id).unwrap_or(usize::MAX));
+            let siblings = parent.flat_children();
+            let index = siblings.iter().position(|id| *id == node.id);
+            path.push(index.unwrap_or(usize::MAX));
             node = parent;
         }
         path.reverse();
@@ -388,7 +431,7 @@ impl BaseDocument {
         let mut current = Some(node_id);
         while let Some(id) = current {
             ancestors.push(id);
-            current = self.nodes[id].parent;
+            current = self.nodes[id].flat_parent();
         }
         ancestors.reverse();
         ancestors
@@ -423,7 +466,7 @@ impl BaseDocument {
         let mut found_first = false;
 
         // Traverse tree in document order
-        for node_id in TreeTraverser::new(self) {
+        for node_id in FlatTreeTraverser::new(self, self.root_node_id) {
             if !found_first {
                 if node_id == first_anchor {
                     found_first = true;
@@ -610,7 +653,7 @@ impl BaseDocument {
     /// Check if `ancestor_id` is an ancestor of `descendant_id`
     pub(crate) fn is_ancestor_of(&self, ancestor_id: NodeId, descendant_id: NodeId) -> bool {
         let mut current = descendant_id;
-        while let Some(parent) = self.nodes[current].parent {
+        while let Some(parent) = self.nodes[current].flat_parent() {
             if parent == ancestor_id {
                 return true;
             }

@@ -13,6 +13,7 @@ use blitz_traits::events::{
 pub use driver::{EventDriver, EventHandler, NoopEventHandler};
 pub(crate) use ime::ImeComposition;
 use keyboard::{KeyboardOrTextInputEvent, handle_before_input_event, handle_key_or_input_event};
+pub use pointer::ClickState;
 pub(crate) use pointer::DragMode;
 use pointer::{
     handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
@@ -316,7 +317,12 @@ pub(crate) fn handle_dom_event(
             // Do nothing (active state is reset in the event driver)
         }
         DomEventData::Click(event) => {
-            handle_click(doc, target_node_id, event, timestamp);
+            let state = doc.click_state.take();
+            let control = handle_click(doc, target_node_id, event, state, timestamp);
+            if let Some(control) = control {
+                let click = doc.nodes[control].synthetic_click_event(event.mods);
+                doc.queue_ua_event(control, click, timestamp);
+            }
         }
         DomEventData::KeyDown(event) => {
             handle_key_or_input_event(

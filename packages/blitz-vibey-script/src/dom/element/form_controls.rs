@@ -470,15 +470,31 @@ pub(super) fn focus(this: &JsValue, args: &[JsValue], context: &mut Context) -> 
         let focus_visible = object.get(js_string!("focusVisible"), context)?;
         options.focus_visible = (!focus_visible.is_undefined()).then(|| focus_visible.to_boolean());
     }
-    ctx.doc
-        .borrow_mut()
-        .set_focus_to_with_options(node_id, FocusSource::Script, options);
+    let mut doc = ctx.doc.borrow_mut();
+    let target = if doc.delegates_focus(node_id) {
+        if doc.has_focus_in_shadow_tree(node_id) {
+            return Ok(JsValue::undefined());
+        }
+        doc.focus_delegate(node_id)
+    } else {
+        let accepts_focus = doc
+            .get_node(node_id)
+            .is_some_and(|node| node.accepts_focus());
+        accepts_focus.then_some(node_id)
+    };
+    if let Some(target) = target {
+        doc.set_focus_to_with_options(target, FocusSource::Script, options);
+    }
     Ok(JsValue::undefined())
 }
 
 pub(super) fn blur(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let _ = this_node_id(this)?;
-    ctx.doc.borrow_mut().clear_focus();
+    let node_id = this_node_id(this)?;
+    let mut doc = ctx.doc.borrow_mut();
+    let delegates = doc.delegates_focus(node_id) && doc.has_focus_in_shadow_tree(node_id);
+    if delegates || doc.get_focussed_node_id() == Some(node_id) {
+        doc.clear_focus();
+    }
     Ok(JsValue::undefined())
 }

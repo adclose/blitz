@@ -53,15 +53,6 @@
         const phases = { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 };
         Object.assign(eventProto, phases);
         Object.assign(event.constructor, phases);
-        eventProto.composedPath = function () {
-            if (this.eventPhase === 0 || !this.target) return [];
-            const path = [];
-            for (let node = this.target; node && node !== window; node = node.parentNode) {
-                path.push(node);
-            }
-            if (path.length === 0 || path.at(-1) === document) path.push(window);
-            return path;
-        };
         eventProto.initEvent = function (type, bubbles = false, cancelable = false) {
             if (!resetEvent(this, !!cancelable)) return;
             set(this, "type", String(type));

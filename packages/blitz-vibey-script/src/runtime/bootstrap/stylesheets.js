@@ -2,6 +2,7 @@
     // `CSSStyleSheet`, `CSSRuleList`, `CSSRule` subclasses), backed by the
     // `__blitz_sheet_*` natives. Stylesheets are keyed by their owner node and
     // rules by a path of indices through nested rule lists.
+    let constructStyleSheet, replaceStyleSheet, makeStyleSheetList, ownerOfSheet, isConstructedSheet;
     {
         const illegal = () => {
             throw new TypeError("Illegal constructor");
@@ -99,17 +100,17 @@
                 return "text/css";
             }
             get ownerNode() {
-                return data(this).owner;
+                return data(this).isConstructed ? null : data(this).owner;
             }
             get href() {
                 const owner = data(this).owner;
                 return owner.localName === "link" ? owner.getAttribute("href") : null;
             }
             get title() {
-                return data(this).owner.getAttribute("title");
+                return data(this).owner.getAttribute("title") || null;
             }
             get media() {
-                return makeMediaList(data(this).owner.getAttribute("media") || "");
+                return makeMediaList(data(this).media ?? data(this).owner.getAttribute("media") ?? "");
             }
             get parentStyleSheet() {
                 return null;
@@ -474,8 +475,32 @@
         };
 
         class CSSStyleSheet extends StyleSheet {
-            constructor() {
-                super();
+            constructor(init) {
+                const isInternal = constructing;
+                constructing = true;
+                try {
+                    super();
+                } finally {
+                    constructing = isInternal;
+                }
+                if (isInternal) return;
+                const [owner, isDisabled] = constructStyleSheet(init);
+                const media = String(init?.media?.mediaText ?? init?.media ?? "");
+                internals.set(this, { owner, media, isConstructed: true });
+                sheets.set(owner, this);
+                this.disabled = isDisabled;
+            }
+            replaceSync(css) {
+                const d = data(this);
+                if (!d.isConstructed) {
+                    throw new DOMException("Only constructed stylesheets can be replaced", "NotAllowedError");
+                }
+                replaceStyleSheet(d.owner, String(css));
+                invalidateRules(this);
+            }
+            async replace(css) {
+                this.replaceSync(css);
+                return this;
             }
             get cssRules() {
                 const d = data(this);
@@ -532,9 +557,15 @@
             return sheet;
         };
         globalThis.__blitz_style_sheets = () => {
-            const list = __blitz_stylesheet_owner_nodes().map(__blitz_sheet_for_node);
+            return makeStyleSheetList(__blitz_stylesheet_owner_nodes());
+        };
+        const sheetForNode = globalThis.__blitz_sheet_for_node;
+        makeStyleSheetList = (owners) => {
+            const list = owners.map(sheetForNode);
             return indexedProxy(construct(StyleSheetList, (l) => internals.set(l, { sheets: list })));
         };
+        ownerOfSheet = (sheet) => data(sheet).owner;
+        isConstructedSheet = (sheet) => Boolean(internals.get(sheet)?.isConstructed);
 
         globalThis.StyleSheet = StyleSheet;
         globalThis.CSSStyleSheet = CSSStyleSheet;

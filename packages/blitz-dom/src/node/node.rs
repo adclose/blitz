@@ -1,5 +1,6 @@
 use super::SpecialElementData;
 use crate::Document;
+use crate::ShadowRootData;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::layout::paint_tree::{HoistedPaintChild, StackingContext};
 use bitflags::bitflags;
@@ -64,6 +65,8 @@ bitflags! {
         const IS_INLINE_WITH_ONLY_BLOCK_CHILDREN = 0b00001000;
         /// Laid out as a separate root until removed from the top layer.
         const TOP_LAYER = 0b00010000;
+        /// Whether the node is the root of a shadow tree or a descendant of one, in the document or not
+        const IS_IN_SHADOW_TREE = 0b00100000;
     }
 }
 
@@ -176,6 +179,7 @@ macro_rules! universal_accessors {
                     match &self.data {
                         NodeData::Element(data) | NodeData::AnonymousBlock(data) => &data.$field,
                         NodeData::Document(data) => &data.$field,
+                        NodeData::ShadowRoot(data) => &data.common.$field,
                         _ => panic!(concat!("`", stringify!($field), "` is not available on this node kind")),
                     }
                 }
@@ -186,6 +190,7 @@ macro_rules! universal_accessors {
                     match &mut self.data {
                         NodeData::Element(data) | NodeData::AnonymousBlock(data) => &mut data.$field,
                         NodeData::Document(data) => &mut data.$field,
+                        NodeData::ShadowRoot(data) => &mut data.common.$field,
                         _ => panic!(concat!("`", stringify!($field), "` is not available on this node kind")),
                     }
                 }
@@ -417,6 +422,7 @@ impl Node {
         let guard = match &self.data {
             NodeData::Element(data) | NodeData::AnonymousBlock(data) => data.guard.as_ref(),
             NodeData::Document(data) => data.guard.as_ref(),
+            NodeData::ShadowRoot(data) => data.common.guard.as_ref(),
             _ => None,
         };
         guard.expect("`guard` is not available on this node kind")
@@ -614,7 +620,7 @@ impl Node {
     }
 
     fn any_child_is_or_contains_block(&self) -> bool {
-        self.children
+        self.flat_children()
             .iter()
             .any(|&child_id| self.tree()[child_id].is_or_contains_block())
     }
@@ -647,7 +653,7 @@ impl Node {
             return false;
         }
         let white_space_collapse = self
-            .parent
+            .flat_parent()
             .and_then(|parent_id| self.with(parent_id).primary_styles())
             .map(|style| style.clone_white_space_collapse());
         match white_space_collapse {
@@ -666,6 +672,24 @@ impl Node {
             .downcast_element()
             .map(|el| el.is_focussable)
             .unwrap_or(false)
+    }
+
+    /// Whether the node can get the focus at all, even if not from the keyboard
+    pub fn accepts_focus(&self) -> bool {
+        self.element_data().is_some_and(|el| {
+            let has_tabindex = || el.attr_parsed::<i32>(local_name!("tabindex")).is_some();
+            el.is_focussable || (has_tabindex() && !(el.can_be_disabled() && el.is_disabled()))
+        })
+    }
+
+    /// Whether the user can scroll the node, if there is something to scroll
+    pub fn is_user_scrollable(&self) -> bool {
+        use style::values::computed::Overflow;
+        self.primary_styles().is_some_and(|style| {
+            let style = style.get_box();
+            let is_scrollable = |overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+            is_scrollable(style.overflow_x) || is_scrollable(style.overflow_y)
+        })
     }
 
     pub fn set_restyle_hint(&mut self, hint: RestyleHint) {
@@ -703,7 +727,7 @@ impl Node {
     /// This propagates the dirty flag up the tree so that the style traversal
     /// knows to visit the subtree containing this node.
     pub fn mark_ancestors_dirty(&self) {
-        let mut current_id = self.parent;
+        let mut current_id = self.flat_parent();
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
             // If this ancestor already has dirty_descendants set, we can stop
@@ -713,7 +737,7 @@ impl Node {
                     break;
                 }
             }
-            current_id = parent.parent;
+            current_id = parent.flat_parent();
         }
     }
 
@@ -742,7 +766,7 @@ impl Node {
                 return;
             }
         }
-        let mut current_id = self.parent;
+        let mut current_id = self.flat_parent();
         while let Some(parent_id) = current_id {
             let parent = &self.tree()[parent_id];
             // If this ancestor already has damaged_descendants set, we can stop
@@ -752,7 +776,7 @@ impl Node {
                     break;
                 }
             }
-            current_id = parent.parent;
+            current_id = parent.flat_parent();
         }
     }
 
@@ -839,6 +863,14 @@ impl Node {
     pub fn remove_focus_within(&mut self) {
         if let Some(data) = self.element_data_mut() {
             data.element_state.remove(ElementState::FOCUS_WITHIN);
+        }
+        self.mark_ancestors_dirty();
+    }
+
+    /// Whether `:focus` matches this host, as something in its shadow tree has the focus.
+    pub(crate) fn set_host_focus(&mut self, has_focus: bool) {
+        if let Some(data) = self.element_data_mut() {
+            data.element_state.set(ElementState::FOCUS, has_focus);
         }
         self.mark_ancestors_dirty();
     }
@@ -960,10 +992,11 @@ pub enum NodeKind {
     AnonymousBlock,
     Text,
     Comment,
+    ShadowRoot,
 }
 
 /// The different kinds of nodes in the DOM.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum NodeData {
     /// The `Document` itself - the root node of a HTML document.
     Document(Box<DocumentData>),
@@ -973,6 +1006,9 @@ pub enum NodeData {
 
     /// An anonymous block box
     AnonymousBlock(Box<ElementData>),
+
+    /// The root of a shadow tree
+    ShadowRoot(Box<ShadowRootData>),
 
     /// A text node.
     Text(TextNodeData),
@@ -988,6 +1024,24 @@ pub enum NodeData {
 
     // /// A Processing instruction.
     // ProcessingInstruction { target: String, contents: String },
+}
+
+impl Clone for NodeData {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Document(data) => Self::Document(data.clone()),
+            Self::Element(data) => Self::Element(data.clone()),
+            Self::AnonymousBlock(data) => Self::AnonymousBlock(data.clone()),
+            Self::Text(data) => Self::Text(data.clone()),
+            Self::Comment { contents } => Self::Comment {
+                contents: contents.clone(),
+            },
+            // There can only be one for each host. This is never part of what is cloned.
+            Self::ShadowRoot(_) => Self::Comment {
+                contents: String::new(),
+            },
+        }
+    }
 }
 
 impl NodeData {
@@ -1034,6 +1088,7 @@ impl NodeData {
             NodeData::AnonymousBlock(_) => NodeKind::AnonymousBlock,
             NodeData::Text(_) => NodeKind::Text,
             NodeData::Comment { .. } => NodeKind::Comment,
+            NodeData::ShadowRoot(_) => NodeKind::ShadowRoot,
         }
     }
 }
@@ -1234,6 +1289,7 @@ impl Node {
 
         match &self.data {
             NodeData::Document(_) => write!(s, "DOCUMENT"),
+            NodeData::ShadowRoot(_) => write!(s, "SHADOW ROOT"),
             // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {
                 let bytes = data.content.as_bytes();
@@ -1417,7 +1473,7 @@ impl Node {
             NodeData::Text(data) => {
                 out.push_str(&data.content);
             }
-            NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
+            NodeData::Element(..) | NodeData::AnonymousBlock(..) | NodeData::ShadowRoot(_) => {
                 for child_id in self.children.iter() {
                     self.with(*child_id).write_text_content(out);
                 }
@@ -1964,7 +2020,7 @@ impl Node {
                 if id == inline_root_id {
                     return false;
                 }
-                match self.with(id).parent {
+                match self.with(id).flat_parent() {
                     Some(parent) => id = parent,
                     None => return false,
                 }
@@ -2234,6 +2290,8 @@ impl Node {
     /// detached elements)
     pub fn has_boxes(&self) -> bool {
         self.flags.is_in_document()
+            // Elements that aren't rendered at all aren't styled.
+            && (!self.is_element() || self.primary_styles().is_some())
             && !self.display_style().is_some_and(|display| {
                 matches!(
                     display.inside(),

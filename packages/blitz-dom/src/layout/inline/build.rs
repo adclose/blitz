@@ -37,7 +37,7 @@ pub(crate) fn build_inline_layout_into(
     let root_node = &nodes[inline_context_root_node_id];
     let root_node_style = root_node.primary_styles().or_else(|| {
         root_node
-            .parent
+            .flat_parent()
             .and_then(|parent_id| nodes[parent_id].primary_styles())
     });
 
@@ -116,7 +116,7 @@ pub(crate) fn build_inline_layout_into(
         if let Some(before_id) = node.before() {
             build_inline_layout_recursive(builder, boxes, nodes, before_id);
         }
-        for &child_id in node.children.iter() {
+        for &child_id in node.flat_children() {
             build_inline_layout_recursive(builder, boxes, nodes, child_id);
         }
         if let Some(after_id) = node.after() {
@@ -183,7 +183,7 @@ pub(crate) fn build_inline_layout_into(
                             // TODO: update span id for br spans
                             builder.push_line_break(node_id.as_u64());
                         } else if node.before().is_some()
-                            || !node.children.is_empty()
+                            || !node.flat_children().is_empty()
                             || node.after().is_some()
                         {
                             let style = style
@@ -242,7 +242,7 @@ pub(crate) fn build_inline_layout_into(
             NodeData::Comment { .. } => {
                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             }
-            NodeData::Document(_) => unreachable!(),
+            NodeData::Document(_) | NodeData::ShadowRoot(_) => unreachable!(),
         }
     }
 }

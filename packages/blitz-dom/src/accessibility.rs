@@ -16,7 +16,7 @@ impl BaseDocument {
         self.visit(|node_id, node| {
             if node.is_hidden_from_accessibility_tree()
                 || node
-                    .parent
+                    .flat_parent()
                     .map(|p| hidden_nodes.contains(&p))
                     .unwrap_or(false)
             {
@@ -24,7 +24,7 @@ impl BaseDocument {
                 return;
             }
             let parent = node
-                .parent
+                .flat_parent()
                 .and_then(|parent_id| nodes.get_mut(&parent_id))
                 .map(|(_, parent)| parent)
                 .unwrap_or(&mut window);
@@ -234,7 +234,7 @@ impl BlitzDomNode {
         match &self.data {
             NodeData::Text(data) => out.push(&data.content),
             NodeData::Element(..) | NodeData::AnonymousBlock(..) => {
-                for &child_id in &self.children {
+                for &child_id in self.flat_children() {
                     self.with(child_id).write_flat_text_content(out);
                 }
             }

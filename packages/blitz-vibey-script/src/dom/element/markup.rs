@@ -96,6 +96,19 @@ pub(super) fn set_inner_html(
         return Ok(JsValue::undefined());
     }
 
+    let host = {
+        let doc = ctx.doc.borrow();
+        let root = doc.get_node(node_id).and_then(|n| n.shadow_root_data());
+        root.map(|root| root.host)
+    };
+    if let Some(host) = host {
+        let new_ids = parse_fragment(&ctx, Some(host), &html, true);
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate()
+            .replace_all_children(node_id, |mutr| mutr.append_children(node_id, &new_ids));
+        return Ok(JsValue::undefined());
+    }
+
     let mut doc = ctx.doc.borrow_mut();
     let mut mutr = doc.mutate();
     // Detach (rather than drop) any existing children so that JS wrappers

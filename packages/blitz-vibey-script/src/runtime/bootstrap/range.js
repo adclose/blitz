@@ -448,6 +448,7 @@
         documentProto.adoptNode = (node) => {
             if (!(node instanceof Node)) throw new TypeError("The argument is not a node");
             if (node.nodeType === 9) fail("NotSupportedError", "A document can't be adopted");
+            if (node instanceof ShadowRoot) fail("HierarchyRequestError", "A shadow root can't be adopted");
             node.remove();
             return node;
         };

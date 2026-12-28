@@ -16,7 +16,7 @@ use stylo_taffy::CopyStyleGetters;
 use crate::document::TopLayerEntry;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::node::{ElementData, NodeFlags};
-use crate::traversal::{AncestorTraverser, TreeTraverser};
+use crate::traversal::{AncestorTraverser, FlatTreeTraverser};
 use crate::{BaseDocument, FocusSource, NodeId, qual_name};
 
 /// Whether a popover closes when the user clicks elsewhere or opens another one. `None` if the
@@ -62,7 +62,7 @@ impl BaseDocument {
             node.mark_ancestors_dirty();
             node.insert_damage(ALL_DAMAGE);
         });
-        if let Some(parent) = self.nodes[id].parent {
+        if let Some(parent) = self.nodes[id].flat_parent() {
             self.nodes[parent].insert_damage(ALL_DAMAGE);
         }
         self.shell_provider.request_redraw();
@@ -86,7 +86,7 @@ impl BaseDocument {
             let Some(start) = current else {
                 return false;
             };
-            let mut ancestors = std::iter::once(start).chain(AncestorTraverser::new(self, start));
+            let mut ancestors = std::iter::once(start).chain(self.composed_ancestors(start));
             let Some(containing) = ancestors.find(|&id| self.is_popover_open(id)) else {
                 return false;
             };
@@ -95,7 +95,7 @@ impl BaseDocument {
             }
             current = self
                 .popover_invoker(containing)
-                .or_else(|| self.nodes[containing].parent);
+                .or_else(|| self.nodes[containing].flat_parent());
         }
         false
     }
@@ -109,7 +109,7 @@ impl BaseDocument {
             return;
         }
         if is_auto {
-            let origin = invoker.or(self.nodes[id].parent);
+            let origin = invoker.or(self.nodes[id].flat_parent());
             self.hide_auto_popovers_except(origin, timestamp);
         }
         let entry = TopLayerEntry {
@@ -139,7 +139,7 @@ impl BaseDocument {
             .filter(|&other| other != id && self.is_popover_open(other))
             .filter(|&other| {
                 self.popover_invoker(other)
-                    .or(self.nodes[other].parent)
+                    .or(self.nodes[other].flat_parent())
                     .is_some_and(|origin| self.is_in_popover(origin, id))
             })
             .collect();
@@ -166,7 +166,7 @@ impl BaseDocument {
     }
 
     fn contains(&self, ancestor: NodeId, id: NodeId) -> bool {
-        id == ancestor || AncestorTraverser::new(self, id).any(|parent| parent == ancestor)
+        id == ancestor || self.composed_ancestors(id).any(|parent| parent == ancestor)
     }
 
     /// Close the popovers that `origin` isn't in, unless a script has to close them.
@@ -251,8 +251,7 @@ impl BaseDocument {
             self.set_in_top_layer(id, Some(entry), ElementState::MODAL);
         }
         if !self.focus_autofocus_in(id, timestamp) {
-            let first =
-                TreeTraverser::new_with_root(self, id).find(|&id| self.nodes[id].is_focussable());
+            let first = FlatTreeTraverser::new(self, id).find(|&id| self.nodes[id].is_focussable());
             match first {
                 Some(first) => {
                     self.set_focus_to_with_source_at(first, FocusSource::Script, timestamp);
@@ -292,7 +291,7 @@ impl BaseDocument {
     }
 
     fn focus_autofocus_in(&mut self, id: NodeId, timestamp: Timestamp) -> bool {
-        let target = TreeTraverser::new_with_root(self, id).find(|&id| {
+        let target = FlatTreeTraverser::new(self, id).find(|&id| {
             self.nodes[id].is_focussable()
                 && self
                     .element(id)

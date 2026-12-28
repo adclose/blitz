@@ -751,7 +751,7 @@ pub(crate) fn build_table_context(
     let wm = table_wm(doc, table_root_node_id);
     let root_node = &mut doc.nodes[table_root_node_id];
 
-    let children = std::mem::take(&mut root_node.children);
+    let children = root_node.take_flat_children();
 
     let Some(stylo_styles) = root_node.primary_styles() else {
         panic!("Ignoring table because it has no styles");
@@ -781,7 +781,7 @@ pub(crate) fn build_table_context(
 
     let mut columns: Vec<TableColumn> = Vec::new();
     let mut column_sizes: Vec<taffy::TrackSizingFunction> = Vec::new();
-    for child_id in children.iter().copied() {
+    for child_id in children.ids.iter().copied() {
         collect_columns(doc, child_id, wm, &mut columns, &mut column_sizes);
     }
     // Percentage column widths only take effect in the fixed table layout algorithm
@@ -808,7 +808,7 @@ pub(crate) fn build_table_context(
         }
     };
     for order in 0..3 {
-        for child_id in children.iter().copied() {
+        for child_id in children.ids.iter().copied() {
             if row_group_order(doc, child_id) != order {
                 continue;
             }
@@ -958,7 +958,7 @@ pub(crate) fn build_table_context(
         .chain(oof_children.iter().map(|(node_id, _)| *node_id))
         .collect();
     let root_node = &mut doc.nodes[table_root_node_id];
-    root_node.children = children;
+    root_node.restore_flat_children(children);
 
     (
         TableContext {
@@ -1046,11 +1046,11 @@ fn collect_columns(
     let is_group = inside == DisplayInside::TableColumnGroup;
     if is_group {
         let first_column = columns.len();
-        let children = std::mem::take(&mut doc.nodes[node_id].children);
-        for child_id in children.iter().copied() {
+        let children = doc.nodes[node_id].take_flat_children();
+        for child_id in children.ids.iter().copied() {
             collect_columns(doc, child_id, wm, columns, column_sizes);
         }
-        doc.nodes[node_id].children = children;
+        doc.nodes[node_id].restore_flat_children(children);
         if columns.len() > first_column {
             for column in &mut columns[first_column..] {
                 column.group.get_or_insert(node_id);
@@ -1159,8 +1159,8 @@ fn collect_table_cells(
         | DisplayInside::TableFooterGroup
         | DisplayInside::Contents => {
             let first_row = rows.len();
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
+            let children = doc.nodes[node_id].take_flat_children();
+            for child_id in children.ids.iter().copied() {
                 doc.nodes[child_id]
                     .remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                 collect_table_cells(
@@ -1179,7 +1179,7 @@ fn collect_table_cells(
                     percent_columns,
                 );
             }
-            doc.nodes[node_id].children = children;
+            doc.nodes[node_id].restore_flat_children(children);
             if display.inside() != DisplayInside::Contents {
                 for row in &mut rows[first_row..] {
                     row.group.get_or_insert(node_id);
@@ -1202,8 +1202,8 @@ fn collect_table_cells(
                 is_constrained: height.is_some(),
             });
 
-            let children = std::mem::take(&mut doc.nodes[node_id].children);
-            for child_id in children.iter().copied() {
+            let children = doc.nodes[node_id].take_flat_children();
+            for child_id in children.ids.iter().copied() {
                 collect_table_cells(
                     doc,
                     child_id,
@@ -1220,7 +1220,7 @@ fn collect_table_cells(
                     percent_columns,
                 );
             }
-            doc.nodes[node_id].children = children;
+            doc.nodes[node_id].restore_flat_children(children);
         }
         DisplayInside::TableCell => {
             // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);

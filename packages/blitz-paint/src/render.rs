@@ -816,7 +816,8 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                 // (they should always be rendered as part of an inline layout)
                 // unreachable!()
             }
-            NodeData::Document(_) => {}
+            // The children of a shadow root are painted as those of its host.
+            NodeData::Document(_) | NodeData::ShadowRoot(_) => {}
             // NodeData::Doctype => {}
             NodeData::Comment { .. } => {} // NodeData::ProcessingInstruction { .. } => {}
         }

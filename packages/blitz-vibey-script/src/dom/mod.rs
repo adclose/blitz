@@ -15,6 +15,7 @@ pub(crate) mod mutation_observer;
 pub(crate) mod node;
 pub(crate) mod range;
 pub(crate) mod selection;
+pub(crate) mod shadow;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
 mod tree;
@@ -103,9 +104,9 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
                 proto.unwrap_or(&protos.element).clone()
             }
             Some(NodeData::AnonymousBlock(_)) => protos.element.clone(),
-            Some(NodeData::Text(_)) | Some(NodeData::Comment { .. }) => {
-                protos.character_data.clone()
-            }
+            Some(NodeData::ShadowRoot(_)) => protos.shadow_root.clone(),
+            Some(NodeData::Text(_)) => protos.text.clone(),
+            Some(NodeData::Comment { .. }) => protos.comment.clone(),
             None => protos.node.clone(),
         };
         let is_body = matches!(
@@ -429,9 +430,18 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     fragment_proto.set_prototype(Some(node_proto.clone()));
     element::init_fragment_proto(&fragment_proto, context);
 
+    let shadow_root_proto = JsObject::with_object_proto(context.intrinsics());
+    shadow_root_proto.set_prototype(Some(fragment_proto.clone()));
+    element::init_shadow_root_proto(&shadow_root_proto, context);
+
     let character_data_proto = JsObject::with_object_proto(context.intrinsics());
     character_data_proto.set_prototype(Some(node_proto.clone()));
     node::init_character_data_proto(&character_data_proto, context);
+    let [text_proto, comment_proto] = [(); 2].map(|_| {
+        let proto = JsObject::with_object_proto(context.intrinsics());
+        proto.set_prototype(Some(character_data_proto.clone()));
+        proto
+    });
 
     let document_proto = JsObject::with_object_proto(context.intrinsics());
     document_proto.set_prototype(Some(node_proto.clone()));
@@ -453,7 +463,10 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         element: element_proto,
         interfaces,
         fragment: fragment_proto,
+        shadow_root: shadow_root_proto,
         character_data: character_data_proto,
+        text: text_proto,
+        comment: comment_proto,
         document: document_proto,
         event: event_proto,
         style: style_proto,
