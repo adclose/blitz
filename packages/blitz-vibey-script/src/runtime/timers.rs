@@ -1,6 +1,5 @@
 //! Timer bindings and delivery of due callbacks.
 
-use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsResult, JsValue};
 use web_time::Duration;
@@ -13,11 +12,6 @@ use crate::dom::{dom_ctx, intersection_observer, resize_observer};
 pub(crate) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 impl ScriptRuntime {
-    /// The deadline of the soonest pending timer (if any)
-    pub fn next_timer_deadline(&self) -> Option<Timestamp> {
-        self.ctx.state.borrow().timers.next_deadline()
-    }
-
     /// Run all timers that are currently due. Returns `true` if any JavaScript was run.
     pub fn run_due_timers(&mut self) -> bool {
         let due = {
@@ -130,6 +124,18 @@ pub(super) fn now(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult
 }
 
 impl ScriptRuntime {
+    /// Pass on the messages that have arrived. Returns whether there were any.
+    pub fn deliver_messages(&mut self) -> bool {
+        // Those that are sent in the meantime have to wait.
+        let count = self.ctx.state.borrow().messages.len();
+        for _ in 0..count {
+            let ctx = self.ctx.clone();
+            ctx.deliver_message(&mut self.context);
+            self.run_jobs("message");
+        }
+        count > 0
+    }
+
     /// Whether scripts have to be told something about the last frame
     pub fn has_frame_reports(&self) -> bool {
         let doc = self.ctx.doc.borrow();

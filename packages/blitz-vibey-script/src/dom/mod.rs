@@ -11,6 +11,7 @@ pub(crate) mod custom_elements;
 pub(crate) mod document;
 pub(crate) mod element;
 pub(crate) mod event;
+pub(crate) mod frames;
 pub(crate) mod hyperlink;
 pub(crate) mod intersection_observer;
 pub(crate) mod mutation_observer;
@@ -22,6 +23,8 @@ pub(crate) mod shadow;
 pub(crate) mod style;
 pub(crate) mod stylesheet;
 mod tree;
+
+use std::cell::Cell;
 
 use blitz_dom::node::NodeData;
 use blitz_dom::{LocalName, Namespace, NodeId, QualName};
@@ -38,7 +41,10 @@ use crate::state::{DomCtx, DomProtos};
 #[derive(Trace, Finalize, JsData)]
 pub(crate) struct NodeRef {
     #[unsafe_ignore_trace]
-    pub node_id: NodeId,
+    pub node_id: Cell<NodeId>,
+    /// The document that it is in. Nodes can move to that of another frame.
+    #[unsafe_ignore_trace]
+    pub doc_id: Cell<usize>,
 }
 
 /// Generated boxes may be replaced on restyle. Keep their owner instead.
@@ -57,11 +63,16 @@ pub(crate) enum StyleTarget {
     After,
 }
 
-/// Fetch the [`DomCtx`] from the Boa context's host-defined data
+/// The document that the current realm belongs to, if that is still there
+pub(crate) fn current_ctx(context: &Context) -> Option<DomCtx> {
+    context.realm().host_defined().get::<DomCtx>().cloned()
+}
+
+/// The document that the current realm belongs to. Native functions run in their own realm.
 pub(crate) fn dom_ctx(context: &mut Context) -> JsResult<DomCtx> {
-    context.get_data::<DomCtx>().cloned().ok_or_else(|| {
+    current_ctx(context).ok_or_else(|| {
         JsNativeError::typ()
-            .with_message("DOM context missing")
+            .with_message("the document is gone")
             .into()
     })
 }
@@ -70,7 +81,7 @@ pub(crate) fn dom_ctx(context: &mut Context) -> JsResult<DomCtx> {
 pub(crate) fn node_id_of_value(value: &JsValue) -> Option<NodeId> {
     value.as_object().and_then(|obj| {
         obj.downcast_ref::<NodeRef>()
-            .map(|node_ref| node_ref.node_id)
+            .map(|node_ref| node_ref.node_id.get())
     })
 }
 
@@ -121,7 +132,7 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
         (proto, is_body)
     };
 
-    let wrapper = JsObject::from_proto_and_data(Some(proto), NodeRef { node_id });
+    let wrapper = JsObject::from_proto_and_data(Some(proto), ctx.node_ref(node_id));
     if is_body {
         define_window_forwarding_handlers(&wrapper, context);
     }
@@ -136,7 +147,7 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
 /// aliases for the corresponding window event handlers, per the HTML spec
 /// ("window-reflecting body element event handler set" plus the
 /// `WindowEventHandlers` mixin).
-const WINDOW_REFLECTING_BODY_EVENTS: &[&str] = &[
+pub(crate) const WINDOW_REFLECTING_BODY_EVENTS: &[&str] = &[
     "afterprint",
     "beforeprint",
     "beforeunload",
@@ -245,13 +256,41 @@ pub(crate) type NativeFnPtr = fn(&JsValue, &[JsValue], &mut Context) -> JsResult
 /// queued by the first change, so that it runs before those that the script queues afterwards.
 /// The classes of custom elements hear of changes before the function returns to the script.
 pub(crate) fn observed_function(body: NativeFnPtr) -> NativeFunction {
+    observed_function_with(body, ForeignNodes::Hide)
+}
+
+fn observed_function_with(body: NativeFnPtr, foreign_nodes: ForeignNodes) -> NativeFunction {
     NativeFunction::from_copy_closure(move |this, args, context| {
-        let result = body(this, args, context);
+        let result = frames::call_in_document(body, this, args, foreign_nodes, context);
         mutation_observer::queue_notification(context);
         custom_elements::run_reactions(context);
+        frames::report_blank_frames(context);
         result
     })
 }
+
+/// What to do with arguments that are nodes of a document in another frame
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum ForeignNodes {
+    /// Move them to this document.
+    Adopt,
+    /// Pass `null` instead.
+    Hide,
+}
+
+/// The methods that insert nodes, wherever these come from
+const INSERTING_METHODS: &[&str] = &[
+    "after",
+    "append",
+    "appendChild",
+    "before",
+    "insertAdjacentElement",
+    "insertBefore",
+    "prepend",
+    "replaceChild",
+    "replaceChildren",
+    "replaceWith",
+];
 
 /// Define a method on a prototype object
 pub(crate) fn define_method(
@@ -261,7 +300,12 @@ pub(crate) fn define_method(
     body: NativeFnPtr,
     context: &mut Context,
 ) {
-    let function = FunctionObjectBuilder::new(context.realm(), observed_function(body))
+    let foreign_nodes = match INSERTING_METHODS.contains(&name) {
+        true => ForeignNodes::Adopt,
+        false => ForeignNodes::Hide,
+    };
+    let native = observed_function_with(body, foreign_nodes);
+    let function = FunctionObjectBuilder::new(context.realm(), native)
         .name(JsString::from(name))
         .length(length)
         .build();
@@ -287,7 +331,10 @@ pub(crate) fn define_accessor(
     context: &mut Context,
 ) {
     let getter = getter.map(|g| {
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(g))
+        let native = NativeFunction::from_copy_closure(move |this, args, context| {
+            frames::call_in_document(g, this, args, ForeignNodes::Hide, context)
+        });
+        FunctionObjectBuilder::new(context.realm(), native)
             .name(JsString::from(format!("get {name}")))
             .length(0)
             .build()

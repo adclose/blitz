@@ -72,7 +72,7 @@ pub(crate) fn create(_: &JsValue, args: &[JsValue], context: &mut Context) -> Js
 /// `__blitz_parse_document(markup, contentType)`: a document whose scripts never run
 pub(crate) fn parse(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let markup = to_rust_string(args.get_or_undefined(0), context)?;
-    let document = create(this, &args[1..], context)?;
+    let document = create(this, &args[1..2], context)?;
     let ctx = dom_ctx(context)?;
     let document_id = this_node_id(&document)?;
     let is_html = args[1].to_string(context)? == boa_engine::js_string!("text/html");
@@ -97,7 +97,10 @@ pub(crate) fn parse(this: &JsValue, args: &[JsValue], context: &mut Context) -> 
             }
         }
     }
-    super::node::mark_scripts_started(&ctx, document_id);
+    let has_active_scripts = args.get_or_undefined(2).to_boolean();
+    if !has_active_scripts {
+        super::node::mark_scripts_started(&ctx, document_id);
+    }
     Ok(document)
 }
 
@@ -116,11 +119,7 @@ pub(super) fn url(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     let ctx = dom_ctx(context)?;
     let _ = this_node_id(this)?;
     let state = ctx.state.borrow();
-    let url = state
-        .base_url
-        .as_ref()
-        .map_or("about:blank", url::Url::as_str);
-    Ok(super::js_str(url))
+    Ok(super::js_str(&state.url))
 }
 
 fn character_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -326,14 +325,39 @@ fn title(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVal
     Ok(super::js_str(&title))
 }
 
+/// Sandboxed documents may not even ask for cookies.
+fn check_cookie_access(ctx: &DomCtx, context: &mut Context) -> JsResult<()> {
+    let url = ctx.frame.base_url.as_ref();
+    let has_site = url.is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+    if has_site && !ctx.frame.origin.is_tuple() {
+        let message = "The document is sandboxed";
+        return Err(super::dom_exception(context, "SecurityError", message));
+    }
+    Ok(())
+}
+
 /// The URL whose cookies the document can access. Documents that were not loaded
-/// over HTTP(S) are "cookie-averse": they read an empty string and ignore writes.
+/// over HTTP(S) are "cookie-averse": they read an empty string and ignore writes. So are those with
+/// an origin of their own, and those in frames of other sites, which could be used to track users.
 fn cookie_url(ctx: &DomCtx) -> Option<url::Url> {
-    let state = ctx.state.borrow();
-    state
-        .base_url
-        .clone()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
+    let url = ctx.frame.base_url.clone()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let doc = ctx.doc.borrow();
+    let is_own = |origin: &url::Origin| match origin {
+        url::Origin::Tuple(scheme, host, _) if scheme == url.scheme() => {
+            let (a, b) = (host.to_string(), url.host_str().unwrap_or_default());
+            let is_within = |a: &str, b: &str| {
+                a.strip_suffix(b)
+                    .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+            };
+            is_within(&a, b) || is_within(b, &a)
+        }
+        _ => false,
+    };
+    let is_first_party = is_own(&ctx.frame.origin) && doc.ancestor_origins().iter().all(is_own);
+    is_first_party.then_some(url)
 }
 
 fn cookie(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -341,9 +365,11 @@ fn cookie(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsVa
     if other_document(&ctx.doc.borrow(), this)?.is_some() {
         return Ok(super::js_str(""));
     }
+    check_cookie_access(&ctx, context)?;
     let cookies = cookie_url(&ctx).and_then(|url| {
-        let state = ctx.state.borrow();
-        Some(state.cookies.as_ref()?.cookies(&url))
+        let page = ctx.frame.page.upgrade()?;
+        let cookies = page.cookies.borrow().cookies(&url);
+        Some(cookies)
     });
     Ok(super::js_str(&cookies.unwrap_or_default()))
 }
@@ -354,10 +380,11 @@ fn set_cookie(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
         return Ok(JsValue::undefined());
     }
     let cookie = super::to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
+    check_cookie_access(&ctx, context)?;
     if let Some(url) = cookie_url(&ctx)
-        && let Some(provider) = ctx.state.borrow_mut().cookies.as_mut()
+        && let Some(page) = ctx.frame.page.upgrade()
     {
-        provider.set_cookie(&url, &cookie);
+        page.cookies.borrow_mut().set_cookie(&url, &cookie);
     }
     Ok(JsValue::undefined())
 }

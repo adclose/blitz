@@ -69,6 +69,8 @@ pub struct DocumentConfig {
     /// The origins of the documents that this one is embedded in. If one of them belongs to another
     /// site, requests don't get `SameSite` cookies.
     pub ancestor_origins: Vec<Origin>,
+    /// What is special about this document because it is in an `<iframe>`
+    pub frame: Option<crate::iframe::FrameConfig>,
     /// How deeply this document is nested within other documents
     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
     pub subdocument_depth: usize,
@@ -96,6 +98,7 @@ impl Default for DocumentConfig {
             incremental: None,
             abort_signal: None,
             ancestor_origins: Vec::new(),
+            frame: None,
             subdocument_depth: 0,
             time_origin: Timestamp::ZERO,
             #[cfg(feature = "devtools")]

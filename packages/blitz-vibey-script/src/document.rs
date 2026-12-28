@@ -6,18 +6,24 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Waker};
 
-use blitz_dom::{BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver};
+use blitz_dom::{
+    BaseDocument, DocGuard, DocGuardMut, Document, DocumentConfig, EventDriver, NodeId,
+};
 use blitz_html::{DocumentHtmlParser, HtmlProvider};
-use blitz_traits::events::{DomEvent, UiEvent};
+use blitz_traits::events::{DomEvent, UiEvent, UiEventData};
 use blitz_traits::time::Timestamp;
+use boa_engine::Context;
 use url::Url;
 use web_time::Instant;
 
+use crate::clock::ScriptClock;
 use crate::cookies::CookieProvider;
 use crate::event_handler::ScriptEventHandler;
-use crate::fetch::{DefaultScriptFetcher, FetchError, ScriptFetcher, document_may_load};
+use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
+use crate::frames::{Frame, Page};
 use crate::runtime::scripts::{Order, Phase, ScriptElement};
-use crate::runtime::{FRAME_INTERVAL, NetworkRequests, ScriptRuntime};
+use crate::runtime::{FRAME_INTERVAL, ScriptRuntime};
+use crate::state::DomCtx;
 
 /// A [`Document`] which executes the JavaScript contained in the document's
 /// `<script>` tags, exposing DOM APIs backed by `blitz-dom` to the scripts.
@@ -27,19 +33,20 @@ use crate::runtime::{FRAME_INTERVAL, NetworkRequests, ScriptRuntime};
 /// automatically on the first [`poll`](Document::poll)). UI events pushed via
 /// [`handle_ui_event`](Document::handle_ui_event) are dispatched to JavaScript
 /// event listeners before Blitz's default actions run.
+///
+/// Scripts in the `<iframe>` elements of the document run too, as long as it is polled.
 pub struct ScriptDocument {
     inner: Rc<RefCell<BaseDocument>>,
     runtime: ScriptRuntime,
-    base_url: Option<Url>,
-    /// Shared with the module loader registered on the Boa context
-    fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
+    /// Has the documents in `<iframe>` elements too
+    page: Rc<Page>,
+    frame: Rc<Frame>,
     scripts_executed: bool,
     /// The scripts in the markup that run in order before all others, once they have been found
     blocking_scripts: Option<Vec<ScriptElement>>,
 
     // Timer wakeups: a background thread which wakes the event loop (via the
     // `Waker` passed to `poll`) when the next JS timer is due.
-    waker: Arc<Mutex<Option<Waker>>>,
     timer_thread: Option<Sender<Instant>>,
     timer_thread_enabled: bool,
 }
@@ -95,36 +102,61 @@ impl ScriptDocument {
     /// an HTML parser provider (e.g. `blitz_html::HtmlProvider`) set in its
     /// [`DocumentConfig`].
     pub fn from_base_document(doc: BaseDocument) -> Self {
-        // The default base url (set when `DocumentConfig.base_url` is `None`) is a
-        // meaningless data url. Treat it as "no base url".
-        let base_url = Some(doc.base_url().clone()).filter(|url| url.scheme() != "data");
-
+        // Start the script clock at the document's frame time, so that timers and `Date`
+        // run on the same timeline as the document's animations
+        let page = Page::new(ScriptClock::new(doc.frame_time()));
         let inner = Rc::new(RefCell::new(doc));
-        let fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>> =
-            Rc::new(RefCell::new(Box::new(DefaultScriptFetcher)));
-        let runtime = ScriptRuntime::new(Rc::clone(&inner), base_url.as_ref(), Rc::clone(&fetcher));
+        let frame = page.add(Rc::clone(&inner), None);
+        let runtime = ScriptRuntime::new(Rc::clone(&frame), &page);
+        Self::with_runtime(page, frame, runtime)
+    }
 
-        let waker = Arc::new(Mutex::new(None));
-        {
-            let mut state = runtime.ctx.state.borrow_mut();
-            state.network_requests = NetworkRequests::new(Arc::clone(&waker));
-            if let Some(sources) = &state.sources {
-                sources.set_waker(Arc::clone(&waker));
-            }
-            state.waker = Arc::clone(&waker);
-        }
+    /// The scripts of a document in an `<iframe>`, for which the current realm is set up. It only
+    /// has a JavaScript context while it is running.
+    pub(crate) fn in_frame(frame: Rc<Frame>, context: &mut Context) -> Self {
+        let page = frame.page.upgrade().expect("it is part of a page");
+        let runtime = ScriptRuntime::in_realm(Rc::clone(&frame), &page, context);
+        Self::with_runtime(page, frame, runtime).without_timer_thread()
+    }
 
+    fn with_runtime(page: Rc<Page>, frame: Rc<Frame>, runtime: ScriptRuntime) -> Self {
         Self {
-            inner,
+            inner: Rc::clone(&frame.doc),
             runtime,
-            base_url,
-            fetcher,
+            page,
+            frame,
             scripts_executed: false,
             blocking_scripts: None,
-            waker,
             timer_thread: None,
             timer_thread_enabled: true,
         }
+    }
+
+    pub(crate) fn page(&self) -> &Rc<Page> {
+        &self.page
+    }
+
+    pub(crate) fn ctx(&self) -> &DomCtx {
+        &self.runtime.ctx
+    }
+
+    pub(crate) fn run_jobs(&mut self) {
+        self.runtime.run_jobs("microtasks");
+    }
+
+    pub(crate) fn context(&mut self) -> &mut Context {
+        &mut self.runtime.context
+    }
+
+    pub(crate) fn borrow_context_of(&mut self, other: &mut Self) {
+        self.runtime.context.take_from(&mut other.runtime.context);
+    }
+
+    /// Tell the `<iframe>` at `element` that its document has been loaded.
+    pub(crate) fn report_loaded_frame(&mut self, element: NodeId) {
+        self.runtime.dispatch_script_event(element, "load");
+        // The document may have waited for this.
+        self.runtime.run_loaded_scripts();
     }
 
     /// Disable the background timer thread which wakes the event loop (via the
@@ -170,7 +202,7 @@ impl ScriptDocument {
     /// Override the [`ScriptFetcher`] used to load external (`src="..."`) scripts
     /// and ES module imports. The default fetcher supports `file:` and `data:` URLs.
     pub fn with_fetcher(self, fetcher: impl ScriptFetcher) -> Self {
-        *self.fetcher.borrow_mut() = Box::new(fetcher);
+        *self.page.fetcher.borrow_mut() = Box::new(fetcher);
         self
     }
 
@@ -206,7 +238,7 @@ impl ScriptDocument {
     /// Override the [`CookieProvider`] behind `document.cookie`. The default keeps
     /// cookies in memory for this document only.
     pub fn with_cookie_provider(self, provider: impl CookieProvider) -> Self {
-        self.runtime.ctx.state.borrow_mut().cookies = Some(Box::new(provider));
+        *self.page.cookies.borrow_mut() = Box::new(provider);
         self
     }
 
@@ -235,8 +267,8 @@ impl ScriptDocument {
             let (description, result) = match self.runtime.ctx.resolve_url(src) {
                 None => (src.clone(), Err("the URL is invalid".to_string())),
                 Some(url) => {
-                    let result = if document_may_load(self.base_url.as_ref(), &url) {
-                        self.fetcher.borrow().fetch(&url)
+                    let result = if document_may_load(self.frame.base_url.as_ref(), &url) {
+                        self.page.fetcher.borrow().fetch(&url)
                     } else {
                         Err(FetchError::Forbidden(url.clone()))
                     };
@@ -260,9 +292,31 @@ impl ScriptDocument {
             .set_ready_state(crate::state::ReadyState::Interactive);
         self.runtime.set_phase(Phase::Deferred);
         self.runtime.run_loaded_scripts();
+        self.poll_frames();
 
         self.request_redraw();
         self.arm_timer_thread();
+    }
+
+    /// Start to load the scripts of a document in a frame. Nothing waits for these, unlike for
+    /// those of the page itself.
+    fn start_scripts_in_frame(&mut self) {
+        self.scripts_executed = true;
+        if !self.frame.allows_scripts {
+            return;
+        }
+        let ctx = &self.runtime.ctx;
+        for script in self.collect_scripts() {
+            if !ctx.state.borrow_mut().started_scripts.insert(script.node) {
+                continue;
+            }
+            let order = match () {
+                _ if script.is_async => Order::Async,
+                _ if script.is_deferred => Order::Deferred,
+                _ => Order::Blocking,
+            };
+            ctx.queue_script(script, order);
+        }
     }
 
     /// The resolved URLs of the external (`<script src="...">`) scripts that
@@ -284,7 +338,7 @@ impl ScriptDocument {
             .iter()
             .filter(|script| script.is_blocking() || !has_network)
             .filter_map(|script| self.runtime.ctx.resolve_url(script.src.as_deref()?))
-            .filter(|url| document_may_load(self.base_url.as_ref(), url))
+            .filter(|url| document_may_load(self.frame.base_url.as_ref(), url))
             .collect()
     }
 
@@ -314,7 +368,13 @@ impl ScriptDocument {
     /// `tracing` feature is enabled errors are additionally logged via
     /// `tracing::error!`.
     pub fn take_js_errors(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.runtime.ctx.state.borrow_mut().uncaught_errors)
+        let take = |document: &Self| {
+            let mut state = document.runtime.ctx.state.borrow_mut();
+            std::mem::take(&mut state.uncaught_errors)
+        };
+        let mut errors = take(self);
+        errors.extend(self.in_frames(|it| Some(take(it))).into_iter().flatten());
+        errors
     }
 
     /// Boa's runtime limits for this document's JavaScript: loop iterations,
@@ -336,13 +396,30 @@ impl ScriptDocument {
     /// event loop `Waker`) can sleep until this deadline and then call
     /// [`poll`](Document::poll) to run due timers.
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
-        self.runtime.next_timer_deadline()
+        let next = |document: &Self| {
+            let state = document.runtime.ctx.state.borrow();
+            match state.messages.is_empty() {
+                true => state.timers.next_deadline(),
+                false => Some(state.clock.now()),
+            }
+        };
+        let in_frames = self.in_frames(next).into_iter();
+        next(self).into_iter().chain(in_frames).min()
     }
 
     /// When the document next needs a frame (a [`poll`](Document::poll) and a style
     /// resolve) for something other than a timer, if it does: now if it has queued events
     /// to dispatch or scripts to run, and a frame interval from now if it is animating.
     pub fn next_frame_deadline(&self) -> Option<Timestamp> {
+        if self.has_frame_work() {
+            return Some(self.clock_now());
+        }
+        let in_frames = self.in_frames(Self::next_frame_in_document).into_iter();
+        let own = self.next_frame_in_document().into_iter();
+        own.chain(in_frames).min()
+    }
+
+    fn next_frame_in_document(&self) -> Option<Timestamp> {
         let inner = self.inner.borrow();
         if inner.has_pending_events()
             || self.runtime.has_frame_reports()
@@ -387,6 +464,7 @@ impl ScriptDocument {
         };
         let mut driver = EventDriver::new(&mut self.inner, handler);
         driver.handle_dom_event(event);
+        self.handle_frame_events();
 
         self.request_redraw();
         self.arm_timer_thread();
@@ -410,6 +488,68 @@ impl ScriptDocument {
         scripts
     }
 
+    /// Handle an event in this document only, not in those of frames.
+    pub(crate) fn handle_event_in_document(&mut self, event: UiEvent) {
+        let handler = ScriptEventHandler {
+            runtime: &mut self.runtime,
+        };
+        let state = Rc::clone(&handler.runtime.ctx.state);
+        state.borrow_mut().has_user_activation = matches!(
+            event.data,
+            UiEventData::PointerDown(_) | UiEventData::PointerUp(_) | UiEventData::KeyDown(_)
+        );
+        EventDriver::new(&mut self.inner, handler).handle_ui_event(event);
+        state.borrow_mut().has_user_activation = false;
+    }
+
+    /// Do what this document has to do, without those of frames.
+    pub(crate) fn poll_document(&mut self) -> bool {
+        let mut ran = false;
+        if !self.scripts_executed {
+            // They haven't been run explicitly.
+            match self.frame.is_in_frame() {
+                true => self.start_scripts_in_frame(),
+                false => self.execute_scripts(),
+            }
+            ran = true;
+        }
+
+        ran |= self.flush_pending_dom_events();
+        ran |= self.runtime.report_frame();
+        let has_changed = {
+            let doc = self.inner.borrow();
+            doc.has_pending_mutation_observers()
+                || doc.has_custom_element_reactions()
+                || doc.has_slot_changes()
+        };
+        if has_changed {
+            // No script has made the change.
+            self.runtime.run_jobs("mutation observers");
+            ran = true;
+        }
+        if self.runtime.report_media_query_changes() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.run_due_timers() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.run_loaded_scripts() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.deliver_responses() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.deliver_messages() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        ran
+    }
+
     fn request_redraw(&self) {
         self.inner.borrow().shell_provider.request_redraw();
     }
@@ -420,14 +560,14 @@ impl ScriptDocument {
         if !self.timer_thread_enabled {
             return;
         }
-        let Some(deadline) = self.runtime.next_timer_deadline() else {
+        let Some(deadline) = self.next_timer_deadline() else {
             return;
         };
         let deadline = Instant::now() + (deadline - self.clock_now());
 
         let sender = self.timer_thread.get_or_insert_with(|| {
             let (tx, rx) = channel::<Instant>();
-            let waker = Arc::clone(&self.waker);
+            let waker = Arc::clone(&self.page.waker);
             std::thread::Builder::new()
                 .name("blitz-vibey-script-timers".to_string())
                 .spawn(move || timer_thread_main(rx, waker))
@@ -477,6 +617,15 @@ fn timer_thread_main(rx: Receiver<Instant>, waker: Arc<Mutex<Option<Waker>>>) {
     }
 }
 
+impl Drop for ScriptDocument {
+    fn drop(&mut self) {
+        // Nothing refers to the page itself any more. Those in frames are dropped by it.
+        if !self.frame.is_in_frame() {
+            self.page.close();
+        }
+    }
+}
+
 impl Document for ScriptDocument {
     fn inner(&self) -> DocGuard<'_> {
         DocGuard::RefCell(self.inner.borrow())
@@ -487,11 +636,8 @@ impl Document for ScriptDocument {
     }
 
     fn handle_ui_event(&mut self, event: UiEvent) {
-        let handler = ScriptEventHandler {
-            runtime: &mut self.runtime,
-        };
-        let mut driver = EventDriver::new(&mut self.inner, handler);
-        driver.handle_ui_event(event);
+        self.handle_event_in_document(event);
+        self.handle_frame_events();
 
         // JS may have mutated the DOM or scheduled timers
         self.request_redraw();
@@ -501,7 +647,7 @@ impl Document for ScriptDocument {
     fn poll(&mut self, task_context: Option<TaskContext>) -> bool {
         // Store the waker so the timer thread can wake the event loop
         if let Some(cx) = &task_context {
-            let mut waker = self.waker.lock().unwrap();
+            let mut waker = self.page.waker.lock().unwrap();
             let stale = waker
                 .as_ref()
                 .map(|old| !old.will_wake(cx.waker()))
@@ -511,43 +657,8 @@ impl Document for ScriptDocument {
             }
         }
 
-        // Execute scripts on first poll if they haven't been run explicitly
-        let mut ran = false;
-        if !self.scripts_executed {
-            self.execute_scripts();
-            ran = true;
-        }
-
-        ran |= self.flush_pending_dom_events();
-        ran |= self.runtime.report_frame();
-        let has_changed = {
-            let doc = self.inner.borrow();
-            doc.has_pending_mutation_observers()
-                || doc.has_custom_element_reactions()
-                || doc.has_slot_changes()
-        };
-        if has_changed {
-            // No script has made the change.
-            self.runtime.run_jobs("mutation observers");
-            ran = true;
-        }
-        if self.runtime.report_media_query_changes() {
-            ran = true;
-            ran |= self.flush_pending_dom_events();
-        }
-        if self.runtime.run_due_timers() {
-            ran = true;
-            ran |= self.flush_pending_dom_events();
-        }
-        if self.runtime.run_loaded_scripts() {
-            ran = true;
-            ran |= self.flush_pending_dom_events();
-        }
-        if self.runtime.deliver_responses() {
-            ran = true;
-            ran |= self.flush_pending_dom_events();
-        }
-
+        let mut ran = self.poll_document();
+        ran |= self.poll_frames();
         self.arm_timer_thread();
         ran
     }

@@ -29,7 +29,7 @@ enum Entry {
 /// as URLs (relative to the importing module, or to the document base URL).
 ///
 /// Everything that a module imports is loaded at the same time, before the module runs.
-pub(super) struct BlitzModuleLoader {
+pub(crate) struct BlitzModuleLoader {
     sources: Rc<Sources>,
     base_url: Option<Url>,
     /// All modules by their URL, each of which exists once
@@ -229,6 +229,61 @@ impl BlitzModuleLoader {
         Err(JsNativeError::typ()
             .with_message(format!("failed to fetch module {url}: {reason}"))
             .into())
+    }
+}
+
+/// Each document has a [`BlitzModuleLoader`] of its own. This asks the one of the current realm.
+pub(super) struct PageModuleLoader;
+
+impl PageModuleLoader {
+    fn current(context: &Context) -> Option<Rc<BlitzModuleLoader>> {
+        let ctx = crate::dom::current_ctx(context)?;
+        ctx.state.borrow().module_loader.clone()
+    }
+}
+
+impl ModuleLoader for PageModuleLoader {
+    async fn load_imported_module(
+        self: Rc<Self>,
+        referrer: Referrer,
+        request: ModuleRequest,
+        context: &RefCell<&mut Context>,
+    ) -> JsResult<Module> {
+        let loader = Self::current(&context.borrow());
+        match loader {
+            Some(loader) => {
+                loader
+                    .load_imported_module(referrer, request, context)
+                    .await
+            }
+            None => Err(JsNativeError::typ()
+                .with_message("the document is gone")
+                .into()),
+        }
+    }
+
+    fn start_dynamic_import(
+        self: Rc<Self>,
+        referrer: &Referrer,
+        request: &ModuleRequest,
+        job: NativeAsyncJob,
+        context: &mut Context,
+    ) -> Option<NativeAsyncJob> {
+        match Self::current(context) {
+            Some(loader) => loader.start_dynamic_import(referrer, request, job, context),
+            None => Some(job),
+        }
+    }
+
+    fn init_import_meta(
+        self: Rc<Self>,
+        import_meta: &JsObject,
+        module: &Module,
+        context: &mut Context,
+    ) {
+        if let Some(loader) = Self::current(context) {
+            loader.init_import_meta(import_meta, module, context);
+        }
     }
 }
 

@@ -14,7 +14,7 @@ use crate::state::DomCtx;
 /// Queue a microtask that notifies the observers, if there is something to tell them.
 pub(crate) fn queue_notification(context: &mut Context) {
     // This runs after every call into the DOM, so it doesn't clone the `DomCtx`.
-    let Some(ctx) = context.get_data::<DomCtx>() else {
+    let Some(ctx) = super::current_ctx(context) else {
         return;
     };
     // The document may be in use if a script runs while the engine changes it. The records aren't

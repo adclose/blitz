@@ -35,6 +35,7 @@ mod document;
 mod dom;
 mod event_handler;
 mod fetch;
+mod frames;
 mod inner_text;
 mod runtime;
 mod script_type;

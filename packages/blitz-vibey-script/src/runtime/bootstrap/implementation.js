@@ -68,9 +68,4 @@
         });
         expose("Document", Document);
         expose("HTMLDocument", Document);
-        Object.defineProperty(documentProto, "location", {
-            get() { return this === document ? location : null; },
-            set(url) { if (this === document) location.href = url; },
-            configurable: true,
-        });
     }

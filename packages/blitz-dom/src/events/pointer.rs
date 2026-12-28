@@ -908,16 +908,20 @@ pub(crate) fn handle_click(
                 }
                 local_name!("a") => {
                     if let Some(href) = el.attr(local_name!("href")).map(str::to_string) {
-                        let target = el
-                            .attr(local_name!("target"))
-                            .map(NavigationTarget::from_attr)
-                            .unwrap_or_default();
+                        let target = el.attr(local_name!("target")).map(str::to_string);
+                        let target = target.as_deref();
+                        let iframe = target.and_then(|name| doc.iframe_with_name(name));
+                        let target = target.map(NavigationTarget::from_attr).unwrap_or_default();
                         if let Some(url) = doc.url.resolve_relative(&href) {
                             // If the link only differs from the current document URL by its
                             // fragment (this includes links whose href is just `#fragment`),
                             // perform in-page fragment navigation (scrolling) instead of a
                             // full navigation.
-                            if target == NavigationTarget::Self_
+                            if let Some(iframe) = iframe {
+                                let options = NavigationOptions::new(url, None, doc.id())
+                                    .with_source(doc.navigation_source());
+                                doc.navigate_iframe(iframe, options);
+                            } else if target == NavigationTarget::Self_
                                 && url.fragment().is_some()
                                 && doc.url.is_same_document(&url)
                             {

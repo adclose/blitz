@@ -75,10 +75,15 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
                     .strip_prefix('/')
                     .unwrap_or(request.url.path());
                 let path = self.base_path.join(relative_path);
-                let file_content = std::fs::read(&path).inspect_err(|err| {
-                    warn!("Error loading {}: {}", path.display(), err);
-                    callback.queue.record_failure(request_id);
-                })?;
+                let file_content = match std::fs::read(&path) {
+                    Ok(content) => substitute(&path, content),
+                    Err(err) => {
+                        warn!("Error loading {}: {}", path.display(), err);
+                        callback.queue.record_failure(request_id);
+                        handler.error(request.url.to_string(), err.to_string());
+                        return Err(err.into());
+                    }
+                };
                 catch_unwind(AssertUnwindSafe(|| {
                     handler.bytes(request.url.to_string(), Bytes::from(file_content))
                 }))
@@ -111,6 +116,43 @@ impl<D: Send + Sync + 'static> NetProvider for WptNetProvider<D> {
             // }
         }
     }
+}
+
+/// Fill in what wptserve does in files with `.sub.` in their name, as far as the names of hosts are
+/// concerned. All hosts serve the same files.
+/// <https://web-platform-tests.org/writing-tests/server-pipes.html#sub>
+pub fn substitute(path: &Path, content: Vec<u8>) -> Vec<u8> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    if !name.is_some_and(|name| name.contains(".sub.")) {
+        return content;
+    }
+    let Ok(mut text) = String::from_utf8(content.clone()) else {
+        return content;
+    };
+    for (template, value) in [
+        ("{{host}}", "dummy.local"),
+        ("{{hosts[][]}}", "dummy.local"),
+        ("{{hosts[][www]}}", "www.dummy.local"),
+        ("{{hosts[][www1]}}", "www1.dummy.local"),
+        ("{{hosts[][www2]}}", "www2.dummy.local"),
+        ("{{hosts[alt][]}}", "alt.test"),
+        ("{{hosts[alt][www]}}", "www.alt.test"),
+        ("{{domains[]}}", "dummy.local"),
+        ("{{domains[www]}}", "www.dummy.local"),
+        ("{{domains[www1]}}", "www1.dummy.local"),
+        ("{{domains[www2]}}", "www2.dummy.local"),
+        ("{{ports[http][0]}}", "80"),
+        ("{{ports[http][1]}}", "8001"),
+        ("{{ports[https][0]}}", "8443"),
+        ("{{location[scheme]}}", "http"),
+        ("{{location[server]}}", "http://dummy.local"),
+        ("{{location[host]}}", "dummy.local"),
+        ("{{location[hostname]}}", "dummy.local"),
+        ("{{location[port]}}", ""),
+    ] {
+        text = text.replace(template, value);
+    }
+    text.into_bytes()
 }
 
 #[derive(Debug)]

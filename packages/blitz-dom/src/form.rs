@@ -226,6 +226,10 @@ impl BaseDocument {
             return;
         };
 
+        if self.frame().is_some_and(|it| !it.sandbox.allows_forms) {
+            return;
+        }
+
         let entry = construct_entry_list(self, node_id, submitter_id);
 
         let method = get_form_attr(
@@ -322,7 +326,26 @@ impl BaseDocument {
                 .with_document_resource(post_resource)
                 .with_method(method);
 
-        self.navigation_provider.navigate_to(navigation_options)
+        let target = get_form_attr(
+            self,
+            element,
+            local_name!("target"),
+            submitter_id,
+            local_name!("formtarget"),
+        );
+        if let Some(iframe) = target.and_then(|name| self.iframe_with_name(name)) {
+            let _ = self
+                .tx
+                .send(crate::document::DocumentEvent::NavigateIframe {
+                    node_id: iframe,
+                    options: Box::new(navigation_options),
+                });
+            self.shell_provider.request_redraw();
+            return;
+        }
+        let target = target.map(blitz_traits::navigation::NavigationTarget::from_attr);
+        self.navigation_provider
+            .navigate_to(navigation_options.with_target(target.unwrap_or_default()))
     }
 }
 

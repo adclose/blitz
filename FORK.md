@@ -57,6 +57,12 @@ anything else, use upstream. The licenses are unchanged.
 - `ResizeObserver`. Elements within an SVG image and line fragments have no sizes.
 - `IntersectionObserver`, with root elements, margins and thresholds. Elements within an SVG image
   have no positions, `clip-path` isn't taken into account, and neither are frames.
+- Scripts in `<iframe>` elements. Each document has its own globals, documents of the same origin can
+  use each other, and all others can only exchange messages with `postMessage()`. `sandbox`,
+  `X-Frame-Options` and `frame-ancestors` are respected. Frames of one page share a process.
+  `document.domain`, `loading=lazy` and scripts in `javascript:` URLs aren't supported.
+- `document.write()`, `location` that opens pages, `window.open()` in response to the user, message
+  channels between windows, and handlers in attributes like `onclick`.
 - Very deeply nested pages don't overflow the stack. The parser nests at most 512 elements, like
   other browsers, and elements that scripts nest deeper than 600 levels aren't rendered.
 - `performance.now()` has fractions of milliseconds, and `requestAnimationFrame` passes the real time.

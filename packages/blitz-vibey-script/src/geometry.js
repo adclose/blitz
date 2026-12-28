@@ -1115,7 +1115,7 @@
     // so geometry objects are swapped for tagged plain-object placeholders
     // before cloning, and swapped back afterwards (recursing into arrays and
     // plain objects, the only containers geometry objects commonly appear in).
-    // The same clone is used by `MessagePort.postMessage()`.
+    // Messages are cloned like this too.
 
     const GEOMETRY_TAG = "__blitz_geometry__";
     const GEOMETRY_CLASSES = {
@@ -1185,11 +1185,12 @@
         const proto = Object.getPrototypeOf(value);
         return proto === Object.prototype || proto === null;
     };
-    const replaceGeometry = (value, memo) => {
+    const replaceGeometry = (value, memo, isPort) => {
         if (value === null || (typeof value !== "object" && typeof value !== "function")) {
             return value;
         }
         if (memo.has(value)) return memo.get(value);
+        if (isPort?.(value)) throw dataCloneError("A port that isn't transferred");
         if (rectLists.has(value)) throw dataCloneError("DOMRectList object");
         const name = geometryClassName(value);
         if (name !== null) {
@@ -1200,33 +1201,34 @@
         if (Array.isArray(value)) {
             const out = new Array(value.length);
             memo.set(value, out);
-            for (const key of Object.keys(value)) out[key] = replaceGeometry(value[key], memo);
+            for (const key of Object.keys(value)) out[key] = replaceGeometry(value[key], memo, isPort);
             return out;
         }
         if (isPlainObject(value)) {
             const out = {};
             memo.set(value, out);
-            for (const key of Object.keys(value)) out[key] = replaceGeometry(value[key], memo);
+            for (const key of Object.keys(value)) out[key] = replaceGeometry(value[key], memo, isPort);
             return out;
         }
         return value;
     };
-    const restoreGeometry = (value, memo) => {
+    const restoreGeometry = (value, memo, ports) => {
         if (value === null || typeof value !== "object") return value;
         if (memo.has(value)) return memo.get(value);
         if (Array.isArray(value)) {
             memo.set(value, value);
-            for (const key of Object.keys(value)) value[key] = restoreGeometry(value[key], memo);
+            for (const key of Object.keys(value)) value[key] = restoreGeometry(value[key], memo, ports);
             return value;
         }
         if (isPlainObject(value)) {
+            if (value[GEOMETRY_TAG] === "port" && ports?.[value.value]) return ports[value.value];
             if (typeof value[GEOMETRY_TAG] === "string" && value[GEOMETRY_TAG] in GEOMETRY_CLASSES) {
                 const restored = deserializeGeometry(value[GEOMETRY_TAG], value.value);
                 memo.set(value, restored);
                 return restored;
             }
             memo.set(value, value);
-            for (const key of Object.keys(value)) value[key] = restoreGeometry(value[key], memo);
+            for (const key of Object.keys(value)) value[key] = restoreGeometry(value[key], memo, ports);
             return value;
         }
         return value;
@@ -1246,82 +1248,17 @@
     };
     exposeGlobal("structuredClone", structuredClone);
 
-    // === MessageChannel / MessagePort ===
-    //
-    // An in-process channel: messages posted on one port are structured-cloned
-    // and delivered asynchronously (as a task) to the entangled port.
-
-    class MessagePort {
-        constructor() {
-            if (!allocating) throw new TypeError("Illegal constructor");
-            internals.set(this, { other: null, onmessage: null, listeners: [], closed: false });
-        }
-        get onmessage() {
-            return data(this).onmessage;
-        }
-        set onmessage(handler) {
-            data(this).onmessage = typeof handler === "function" ? handler : null;
-        }
-        addEventListener(type, listener) {
-            if (type === "message" && typeof listener === "function") {
-                data(this).listeners.push(listener);
-            }
-        }
-        removeEventListener(type, listener) {
-            if (type !== "message") return;
-            const d = data(this);
-            d.listeners = d.listeners.filter((l) => l !== listener);
-        }
-        postMessage(message) {
-            const d = data(this);
-            const cloned = structuredClone(message);
-            const target = d.other;
-            if (target === null || d.closed) return;
-            setTimeout(() => {
-                const t = data(target);
-                if (t.closed) return;
-                const event = {
-                    type: "message",
-                    data: cloned,
-                    origin: "",
-                    lastEventId: "",
-                    source: null,
-                    ports: [],
-                    target,
-                    currentTarget: target,
-                };
-                if (t.onmessage !== null) t.onmessage.call(target, event);
-                for (const listener of t.listeners.slice()) listener.call(target, event);
-            }, 0);
-        }
-        start() {}
-        close() {
-            data(this).closed = true;
-        }
-    }
-    defineInterface(MessagePort);
-
-    class MessageChannel {
-        constructor() {
-            const port1 = allocate(MessagePort);
-            const port2 = allocate(MessagePort);
-            data(port1).other = port2;
-            data(port2).other = port1;
-            internals.set(this, { port1, port2 });
-        }
-        get port1() {
-            return data(this).port1;
-        }
-        get port2() {
-            return data(this).port2;
-        }
-    }
-    defineInterface(MessageChannel);
-
-    if (typeof globalThis.MessageChannel === "undefined") {
-        exposeGlobal("MessagePort", MessagePort);
-        exposeGlobal("MessageChannel", MessageChannel);
-    }
+    // For messages, see `messaging.js`. `ports` go with the message, and other ones can't be sent.
+    Object.defineProperty(globalThis, "__blitz_clone", {
+        value: {
+            prepare(value, ports, isPort) {
+                const memo = new Map(ports.map((port, index) => [port, { [GEOMETRY_TAG]: "port", value: index }]));
+                return replaceGeometry(value, memo, isPort);
+            },
+            restore: (value, ports) => restoreGeometry(value, new Map(), ports),
+        },
+        configurable: true,
+    });
 
     // `Element.getBoundingClientRect()` / `getClientRects()`: wrap the plain
     // rect objects produced by the natives in `DOMRect` / `DOMRectList`

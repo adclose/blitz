@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 use std::{fs, sync::Arc, time::Instant};
@@ -14,6 +15,7 @@ use regex::Regex;
 use harness_test::WptScriptFetcher;
 
 use crate::manifest::{TestType, is_xml};
+use crate::net_provider::substitute;
 use crate::{SubtestCounts, TestFlags, TestKind, TestStatus, ThreadCtx};
 
 mod attr_test;
@@ -231,6 +233,9 @@ pub fn process_test_file(
         }
         Err(err) => panic!("Failed to read {relative_path}: {err}"),
     };
+
+    let file_contents = substitute(Path::new(relative_path), file_contents.into_bytes());
+    let file_contents = String::from_utf8(file_contents).expect("this was text before");
 
     // Compute flags
     let mut flags = TestFlags::empty();

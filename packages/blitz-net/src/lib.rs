@@ -19,6 +19,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 #[cfg(feature = "cookies")]
 mod cookies;
+mod framing;
 #[cfg(feature = "cookies")]
 pub use cookies::CookieJar;
 mod redirect;
@@ -319,6 +320,10 @@ impl Provider {
         let status = response.status();
         let final_url = response.url().to_string();
 
+        if !framing::is_allowed(&request, response.headers()) {
+            let reason = "the page can't be shown in a frame".to_string();
+            return Err(ProviderError::Blocked(reason));
+        }
         if status.is_success() {
             return Ok((final_url, limit_body(response).bytes().await?));
         }

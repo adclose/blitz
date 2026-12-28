@@ -9,6 +9,12 @@ pub trait HtmlParserProvider {
         html: &str,
     );
 
+    /// Whether an `<iframe>` has a document even if there is nothing to show in it, or not yet.
+    /// Scripts can put something there.
+    fn needs_blank_documents(&self) -> bool {
+        false
+    }
+
     /// Parse a full HTML document (e.g. the contents of an `<iframe>`).
     ///
     /// The default implementation ignores the HTML and returns an empty document.

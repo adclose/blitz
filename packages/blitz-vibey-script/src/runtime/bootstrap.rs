@@ -4,11 +4,20 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, js_string};
-use url::Url;
 
 use super::{css, events, fetch, media, timers, window};
 use crate::dom::node_wrapper;
 use crate::state::DomCtx;
+
+pub(super) const FRAMES_JS: &str = concat!(
+    "(function () {\n",
+    include_str!("bootstrap/frames.js"),
+    "\n",
+    include_str!("bootstrap/messaging.js"),
+    "\n",
+    include_str!("bootstrap/document_write.js"),
+    "})();\n",
+);
 
 pub(super) const GEOMETRY_JS: &str = include_str!("../geometry.js");
 
@@ -62,7 +71,7 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "})();\n",
 );
 
-pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &mut Context) {
+pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_global_fn(
         context,
         "__blitz_parse_search_params",
@@ -77,16 +86,9 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
     // `window` and friends (aliases for the global object)
     let global: JsValue = context.global_object().into();
     register_global(context, "window", global.clone());
-    register_global(context, "self", global.clone());
-    // There is only ever a single frame, so `parent` and `top` refer to the
-    // window itself and `opener` is null
-    register_global(context, "parent", global.clone());
-    register_global(context, "top", global);
+    register_global(context, "self", global);
+    // Other windows and `location` are defined in `bootstrap/frames.js`.
     register_global(context, "opener", JsValue::null());
-
-    // `location`
-    let location = window::build_location(base_url, context);
-    register_global(context, "location", location);
 
     // `navigator`
     let navigator = ObjectInitializer::new(context)
@@ -186,6 +188,7 @@ pub(super) fn register_globals(ctx: &DomCtx, base_url: Option<&Url>, context: &m
             crate::dom::custom_elements::FUNCTIONS,
         ),
         ("__blitz_shadow", crate::dom::shadow::FUNCTIONS),
+        ("__blitz_frames", crate::dom::frames::FUNCTIONS),
     ] {
         let functions: Vec<JsValue> = functions
             .iter()

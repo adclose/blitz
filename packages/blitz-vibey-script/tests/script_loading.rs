@@ -200,7 +200,7 @@ fn modules_are_loaded_with_their_imports() {
             import { b } from "./b.js";
             log("inline " + b + " " + import.meta.url);
         </script>
-        <script type="module" src="dir/a.js" onload="log('unused')"></script>
+        <script type="module" src="dir/a.js" onload="log('loaded')"></script>
         <script defer src="last.js"></script>
         "#,
     );
@@ -221,6 +221,7 @@ fn modules_are_loaded_with_their_imports() {
         "running b",
         "inline B http://a.test/",
         "aBChttp://a.test/dir/a.js",
+        "loaded",
         "last",
         "dom interactive",
         "load complete",

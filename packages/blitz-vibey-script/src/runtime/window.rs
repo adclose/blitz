@@ -1,10 +1,7 @@
 //! Window location, named elements, viewport, scrolling, and embedder messages.
 
 use blitz_dom::NodeId;
-use boa_engine::object::ObjectInitializer;
-use boa_engine::property::Attribute;
-use boa_engine::{Context, JsResult, JsString, JsValue, js_string};
-use url::Url;
+use boa_engine::{Context, JsResult, JsString, JsValue};
 
 use super::ScriptRuntime;
 use crate::dom::{dom_ctx, node_wrapper};
@@ -38,6 +35,12 @@ impl ScriptRuntime {
             ids
         };
 
+        // Frames with a name come first.
+        if !self.ctx.doc.borrow().sub_document_node_ids().is_empty() {
+            let name = "__blitz_define_frames";
+            let _ = crate::dom::call_js_helper(name, &[], &mut self.context);
+        }
+
         let global = self.context.global_object();
         for (id, node_id) in ids {
             let key = PropertyKey::from(JsString::from(id));
@@ -60,68 +63,6 @@ impl ScriptRuntime {
             );
         }
     }
-}
-
-pub(super) fn build_location(base_url: Option<&Url>, context: &mut Context) -> JsValue {
-    let (href, protocol, hostname, port, pathname, search, hash, origin) = match base_url {
-        Some(url) => (
-            url.to_string(),
-            format!("{}:", url.scheme()),
-            url.host_str().unwrap_or_default().to_string(),
-            url.port().map(|port| port.to_string()).unwrap_or_default(),
-            url.path().to_string(),
-            url.query().map(|q| format!("?{q}")).unwrap_or_default(),
-            url.fragment().map(|f| format!("#{f}")).unwrap_or_default(),
-            url.origin().ascii_serialization(),
-        ),
-        None => (
-            "about:blank".to_string(),
-            "about:".to_string(),
-            String::new(),
-            String::new(),
-            "blank".to_string(),
-            String::new(),
-            String::new(),
-            "null".to_string(),
-        ),
-    };
-    let host = if port.is_empty() {
-        hostname.clone()
-    } else {
-        format!("{hostname}:{port}")
-    };
-    ObjectInitializer::new(context)
-        .property(js_string!("href"), JsString::from(href), Attribute::all())
-        .property(
-            js_string!("protocol"),
-            JsString::from(protocol),
-            Attribute::all(),
-        )
-        .property(js_string!("host"), JsString::from(host), Attribute::all())
-        .property(
-            js_string!("hostname"),
-            JsString::from(hostname),
-            Attribute::all(),
-        )
-        .property(js_string!("port"), JsString::from(port), Attribute::all())
-        .property(
-            js_string!("pathname"),
-            JsString::from(pathname),
-            Attribute::all(),
-        )
-        .property(
-            js_string!("search"),
-            JsString::from(search),
-            Attribute::all(),
-        )
-        .property(js_string!("hash"), JsString::from(hash), Attribute::all())
-        .property(
-            js_string!("origin"),
-            JsString::from(origin),
-            Attribute::all(),
-        )
-        .build()
-        .into()
 }
 
 // === Viewport dimensions ===

@@ -20,6 +20,7 @@ use url::Url;
 use super::modules::ModuleError;
 use super::{ScriptRuntime, events::report_js_error};
 use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
+use crate::frames::Frame;
 use crate::state::{DomCtx, ReadyState};
 
 /// How long the page may be blocked if a module is missing that should have been loaded
@@ -72,6 +73,7 @@ impl NetHandler for SourceHandler {
 pub(crate) struct Sources {
     doc: Rc<RefCell<BaseDocument>>,
     base_url: Option<Url>,
+    origin: url::Origin,
     fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
     shared: Arc<Shared>,
     next_id: Cell<u64>,
@@ -79,14 +81,11 @@ pub(crate) struct Sources {
 }
 
 impl Sources {
-    pub fn new(
-        doc: Rc<RefCell<BaseDocument>>,
-        base_url: Option<Url>,
-        fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
-    ) -> Self {
+    pub fn new(frame: &Frame, fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>) -> Self {
         Self {
-            doc,
-            base_url,
+            doc: Rc::clone(&frame.doc),
+            base_url: frame.base_url.clone(),
+            origin: frame.origin.clone(),
             fetcher,
             shared: Arc::default(),
             next_id: Cell::new(0),
@@ -120,10 +119,7 @@ impl Sources {
         if needs_cors {
             let request = ScriptRequest {
                 request,
-                origin: self
-                    .base_url
-                    .as_ref()
-                    .map_or_else(url::Origin::new_opaque, Url::origin),
+                origin: self.origin.clone(),
                 mode: RequestMode::Cors,
                 credentials: CredentialsMode::SameOrigin,
                 redirect: RedirectMode::Follow,
@@ -175,6 +171,9 @@ impl Sources {
 /// When a script runs that doesn't do so right away
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Order {
+    /// Before anything else in the markup that follows it. In the document that is shown, the
+    /// embedder loads these up front, so this is only for those in frames.
+    Blocking,
     /// As soon as it has been loaded
     Async,
     /// After the scripts like this that were inserted before it
@@ -269,6 +268,13 @@ impl ScriptElement {
     }
 }
 
+impl ScriptQueue {
+    /// Whether the document has been loaded, with all scripts that this waits for
+    pub fn is_complete(&self) -> bool {
+        self.phase == Phase::Complete
+    }
+}
+
 impl DomCtx {
     fn sources(&self) -> Rc<Sources> {
         let state = self.state.borrow();
@@ -286,6 +292,7 @@ impl DomCtx {
     pub(crate) fn queue_script(&self, script: ScriptElement, order: Order) {
         let url = script.src.as_ref().map(|src| self.resolve_url(src));
         let source = match &url {
+            None if !script.is_module => JobSource::Classic(Ok(script.text)),
             None => JobSource::InlineModule(script.text),
             Some(None) => JobSource::Classic(Err("the URL is invalid".to_string())),
             Some(Some(_)) if script.is_module => JobSource::Module,
@@ -336,8 +343,12 @@ impl ScriptRuntime {
                 let state = self.ctx.state.borrow();
                 let mut jobs = state.scripts.jobs.iter();
                 let is_waiting = match state.scripts.phase {
+                    // Otherwise, `execute_scripts` ends this phase.
+                    Phase::Parsing if self.ctx.frame.is_in_frame() => {
+                        jobs.any(|job| job.order == Order::Blocking)
+                    }
                     Phase::Deferred => jobs.any(|job| job.order == Order::Deferred),
-                    Phase::Loading => jobs.next().is_some(),
+                    Phase::Loading => jobs.next().is_some() || self.ctx.frame.has_loading_frames(),
                     Phase::Parsing | Phase::Complete => true,
                 };
                 (state.scripts.phase, is_waiting)
@@ -346,7 +357,10 @@ impl ScriptRuntime {
                 return ran;
             }
             ran = true;
-            if phase == Phase::Deferred {
+            if phase == Phase::Parsing {
+                self.set_ready_state(ReadyState::Interactive);
+                self.set_phase(Phase::Deferred);
+            } else if phase == Phase::Deferred {
                 self.set_phase(Phase::Loading);
                 self.dispatch_document_event("DOMContentLoaded");
             } else {
@@ -432,6 +446,7 @@ impl ScriptRuntime {
         let mut state = self.ctx.state.borrow_mut();
         let queue = &mut state.scripts;
         let mut must_wait = [
+            (Order::Blocking, false),
             (Order::Async, false),
             (Order::Inserted, false),
             (Order::Deferred, queue.phase == Phase::Parsing),
@@ -467,7 +482,11 @@ impl ScriptRuntime {
             node, url, source, ..
         } = job;
         let is_external = url.is_some();
-        let description = url.as_ref().map_or("<inline module>", Url::as_str);
+        let kind = match source {
+            JobSource::Classic(_) => "<inline script>",
+            _ => "<inline module>",
+        };
+        let description = url.as_ref().map_or(kind, Url::as_str);
         let description = description.to_string();
         // HTML named element access: elements with ids are exposed as globals
         self.sync_named_element_globals();

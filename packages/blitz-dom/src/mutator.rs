@@ -1777,7 +1777,7 @@ impl<'doc> DocumentMutator<'doc> {
         self.doc.fetch_image(src, target_id, ImageType::Image);
     }
 
-    fn load_iframe(&mut self, target_id: NodeId) {
+    pub(crate) fn load_iframe(&mut self, target_id: NodeId) {
         if self.doc.subdocument_depth >= crate::iframe::MAX_SUBDOCUMENT_DEPTH {
             #[cfg(feature = "tracing")]
             tracing::warn!(
@@ -1799,18 +1799,27 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         }
 
-        let Some(raw_src) = element.attr(local_name!("src")) else {
-            return;
+        let raw_src = element.attr(local_name!("src")).unwrap_or_default();
+        let url = match raw_src {
+            "" => None,
+            _ => self.doc.url.resolve_relative(raw_src),
         };
-        if raw_src.is_empty() {
-            return;
-        }
-        let Some(url) = self.doc.url.resolve_relative(raw_src) else {
-            #[cfg(feature = "tracing")]
+        #[cfg(feature = "tracing")]
+        if url.is_none() && !raw_src.is_empty() {
             tracing::warn!("Not loading iframe: could not resolve url {raw_src}");
-            return;
-        };
-        self.doc.start_iframe_load(target_id, url, None);
+        }
+        // Scripts in `javascript:` URLs aren't supported.
+        let url = url.filter(|url| !matches!(url.scheme(), "about" | "javascript"));
+        let is_embedding_itself = url.as_ref().is_some_and(|url| self.doc.is_embedded_in(url));
+        let may_load =
+            |url: &blitz_traits::net::Url| !is_embedding_itself && self.doc.may_show_in_frame(url);
+        match url.filter(may_load) {
+            Some(url) => {
+                self.doc.show_blank_iframe(target_id, true);
+                self.doc.start_iframe_load(target_id, url, None);
+            }
+            None => self.doc.show_blank_iframe(target_id, false),
+        }
     }
 
     fn load_custom_paint_src(&mut self, target_id: NodeId) {

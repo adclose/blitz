@@ -149,9 +149,13 @@
             },
         }));
         globalThis.DOMTokenList = DOMTokenList;
-        for (const [property, attribute] of [["classList", "class"], ["part", "part"]]) {
+        for (const [proto, property, attribute] of [
+            [elementProto, "classList", "class"],
+            [elementProto, "part", "part"],
+            [HTMLIFrameElement.prototype, "sandbox", "sandbox"],
+        ]) {
             const lists = new WeakMap();
-            Object.defineProperty(elementProto, property, {
+            Object.defineProperty(proto, property, {
                 configurable: true,
                 get() {
                     let list = lists.get(this);
@@ -188,6 +192,11 @@
             "HTMLFormElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement",
             "HTMLButtonElement", "HTMLOutputElement", "HTMLFieldSetElement", "HTMLObjectElement",
         ], {
+            get form() {
+                const id = this.localName === "form" ? null : this.getAttribute("form");
+                const form = id === null ? this.parentNode?.closest?.("form") : document.getElementById(id);
+                return form?.localName === "form" ? form : null;
+            },
             checkValidity() {
                 return checkValidity(this);
             },

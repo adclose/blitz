@@ -316,10 +316,9 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 
     let is_http = matches!(url.scheme(), "http" | "https");
     let may_use_fetcher = if is_http {
-        let origin = base_url.as_ref().map(Url::origin);
-        matches!(method.as_str(), "GET" | "HEAD") && origin == Some(url.origin())
+        matches!(method.as_str(), "GET" | "HEAD") && ctx.frame.origin == url.origin()
     } else {
-        document_may_load(base_url.as_ref(), &url)
+        ctx.frame.may_read_files && document_may_load(base_url.as_ref(), &url)
     };
     let result = match fetcher {
         Some(fetcher) if may_use_fetcher => fetcher.borrow().fetch_bytes(&url),
@@ -366,8 +365,7 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     request.body = body;
     let request = ScriptRequest {
         request,
-        // A document without a URL has an origin that no other has.
-        origin: base_url.map_or_else(url::Origin::new_opaque, |url| url.origin()),
+        origin: ctx.frame.origin.clone(),
         mode,
         credentials,
         redirect,

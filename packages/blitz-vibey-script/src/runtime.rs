@@ -3,27 +3,26 @@
 //! API installation lives in `bootstrap`; event dispatch, timers, module
 //! loading, and window/CSS/fetch bindings have separate implementations.
 
-use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use blitz_dom::BaseDocument;
 use boa_engine::object::builtins::JsPromise;
-use boa_engine::{Context, Finalize, JsResult, Source, Trace};
+use boa_engine::{Context, Finalize, JsNativeError, JsResult, Script, Source, Trace};
 use boa_runtime::Console;
 use boa_runtime::console::{ConsoleState, Logger};
-use url::Url;
 
-use crate::fetch::ScriptFetcher;
+use crate::frames::{Frame, Page};
 use crate::state::{DomCtx, ReadyState};
-use bootstrap::{BOOTSTRAP_JS, GEOMETRY_JS};
+use bootstrap::{BOOTSTRAP_JS, FRAMES_JS, GEOMETRY_JS};
 pub(crate) use events::report_js_error;
-use modules::BlitzModuleLoader;
+pub(crate) use modules::BlitzModuleLoader;
+use modules::PageModuleLoader;
 use scripts::Sources;
 
 mod bootstrap;
 mod css;
 mod events;
-pub(crate) use events::{dispatch_event, dispatch_slotchange};
+pub(crate) use events::{dispatch_event, dispatch_event_with, dispatch_load, dispatch_slotchange};
 mod fetch;
 pub(crate) use fetch::NetworkRequests;
 mod media;
@@ -32,6 +31,21 @@ pub(crate) mod scripts;
 mod timers;
 pub(crate) use timers::FRAME_INTERVAL;
 mod window;
+
+thread_local! {
+    /// The scripts that set up a realm. Compiling them takes most of the time of that, so this
+    /// happens only once.
+    static BOOTSTRAP_SCRIPTS: Vec<Script> = {
+        let mut context = Context::default();
+        let scripts = [BOOTSTRAP_JS, GEOMETRY_JS, FRAMES_JS].map(|code| {
+            let script = Script::parse(Source::from_bytes(code), None, &mut context)?;
+            script.codeblock(&mut context)?;
+            Ok(script)
+        });
+        let scripts: JsResult<Vec<Script>> = scripts.into_iter().collect();
+        scripts.expect("the bootstrap scripts are valid")
+    };
+}
 
 /// Console logger which routes all console output to the `log` crate at
 /// `debug` level (target `js_console`), keeping stdout/stderr clean.
@@ -57,8 +71,33 @@ impl Logger for LogCrateLogger {
     }
 }
 
+/// The [`Context`] of a page. Only the document whose scripts are running has it.
+#[derive(Default)]
+pub(crate) struct ContextSlot(Option<Box<Context>>);
+
+impl ContextSlot {
+    /// Take the context that `other` has.
+    pub fn take_from(&mut self, other: &mut Self) {
+        self.0 = other.0.take();
+    }
+}
+
+impl std::ops::Deref for ContextSlot {
+    type Target = Context;
+
+    fn deref(&self) -> &Context {
+        self.0.as_ref().expect("another document is running")
+    }
+}
+
+impl std::ops::DerefMut for ContextSlot {
+    fn deref_mut(&mut self) -> &mut Context {
+        self.0.as_mut().expect("another document is running")
+    }
+}
+
 pub(crate) struct ScriptRuntime {
-    pub context: Context,
+    pub context: ContextSlot,
     pub ctx: DomCtx,
     module_loader: Rc<BlitzModuleLoader>,
     /// The modules that haven't finished, and what they are called
@@ -66,40 +105,39 @@ pub(crate) struct ScriptRuntime {
 }
 
 impl ScriptRuntime {
-    pub fn new(
-        doc: Rc<RefCell<BaseDocument>>,
-        base_url: Option<&Url>,
-        fetcher: Rc<RefCell<Box<dyn ScriptFetcher>>>,
-    ) -> Self {
-        let sources = Rc::new(Sources::new(
-            Rc::clone(&doc),
-            base_url.cloned(),
-            Rc::clone(&fetcher),
-        ));
-        let module_loader = Rc::new(BlitzModuleLoader::new(
-            Rc::clone(&sources),
-            base_url.cloned(),
-        ));
-        let ctx = DomCtx::new(doc);
-        {
-            let mut state = ctx.state.borrow_mut();
-            state.base_url = base_url.cloned();
-            state.fetcher = Some(fetcher);
-            state.sources = Some(sources);
-            state.cookies = Some(Box::new(crate::cookies::MemoryCookieProvider::default()));
-        }
-        // Share the runtime's clock with boa so that `Date` observes the same
+    /// The runtime of a page, with a new context
+    pub fn new(frame: Rc<Frame>, page: &Page) -> Self {
+        // Share the page's clock with boa so that `Date` observes the same
         // (possibly virtual) time as timers
-        let clock = ctx.state.borrow().clock.clone();
+        let clock = crate::clock::BoaClockAdapter::new(page.clock.clone());
         let mut context = Context::builder()
-            .module_loader(module_loader.clone())
-            .clock(Rc::new(crate::clock::BoaClockAdapter::new(clock)))
+            .module_loader(Rc::new(PageModuleLoader))
+            .clock(Rc::new(clock))
             .build()
             .expect("failed to build JS context");
-        context.insert_data(ctx.clone());
+        let mut runtime = Self::in_realm(Rc::clone(&frame), page, &mut context);
+        frame.set_realm(context.realm().clone(), runtime.ctx.clone());
+        runtime.context = ContextSlot(Some(Box::new(context)));
+        runtime
+    }
 
-        Console::register_with_logger(LogCrateLogger, &mut context)
-            .expect("failed to register console");
+    /// The runtime of a document, for which the current realm is set up. It doesn't have a
+    /// context yet.
+    pub fn in_realm(frame: Rc<Frame>, page: &Page, context: &mut Context) -> Self {
+        let base_url = frame.base_url.clone();
+        let sources = Rc::new(Sources::new(&frame, Rc::clone(&page.fetcher)));
+        sources.set_waker(Arc::clone(&page.waker));
+        let module_loader = Rc::new(BlitzModuleLoader::new(Rc::clone(&sources), base_url));
+        let ctx = DomCtx::new(frame, page.clock.clone(), Arc::clone(&page.waker));
+        {
+            let mut state = ctx.state.borrow_mut();
+            state.fetcher = Some(Rc::clone(&page.fetcher));
+            state.sources = Some(sources);
+            state.module_loader = Some(Rc::clone(&module_loader));
+        }
+        context.realm().host_defined_mut().insert(ctx.clone());
+
+        Console::register_with_logger(LogCrateLogger, context).expect("failed to register console");
 
         // Register boa_runtime's web-API extensions: atob/btoa, TextEncoder/
         // TextDecoder, structuredClone, queueMicrotask, URL and WebAssembly.
@@ -120,26 +158,29 @@ impl ScriptRuntime {
                 boa_runtime::extensions::WebAssemblyExtension,
             ),
             None,
-            &mut context,
+            context,
         )
         .expect("failed to register boa_runtime extensions");
 
-        crate::dom::init_protos(&ctx, &mut context);
+        crate::dom::init_protos(&ctx, context);
 
-        bootstrap::register_globals(&ctx, base_url, &mut context);
+        bootstrap::register_globals(&ctx, context);
 
-        let mut runtime = Self {
-            context,
+        // Install JavaScript APIs after the native bindings.
+        let scripts = BOOTSTRAP_SCRIPTS.with(Clone::clone);
+        for script in scripts {
+            let script = script.with_realm(context.realm().clone(), context);
+            if let Err(error) = script.and_then(|script| script.evaluate(context)) {
+                report_js_error(&ctx, context, "<blitz-bootstrap>", &error);
+            }
+        }
+
+        Self {
+            context: ContextSlot::default(),
             ctx,
             module_loader,
             running_modules: Vec::new(),
-        };
-
-        // Install JavaScript APIs after the native bindings.
-        runtime.eval_internal(BOOTSTRAP_JS, "<blitz-bootstrap>");
-        runtime.eval_internal(GEOMETRY_JS, "<blitz-geometry>");
-
-        runtime
+        }
     }
 
     /// Evaluate a script, logging (but not propagating) any uncaught errors,
@@ -158,7 +199,13 @@ impl ScriptRuntime {
     /// Run pending promise jobs (microtasks), and notify mutation observers
     pub fn run_jobs(&mut self, description: &str) {
         loop {
-            if let Err(error) = self.context.run_jobs() {
+            if let Err(mut error) = self.context.run_jobs() {
+                // All documents share the queue, so this can come from another one, and it can be
+                // any object.
+                if self.ctx.frame.is_with_other_origins() {
+                    let message = "Script error.";
+                    error = JsNativeError::error().with_message(message).into();
+                }
                 report_js_error(&self.ctx, &mut self.context, description, &error);
             }
             crate::dom::custom_elements::run_reactions(&mut self.context);

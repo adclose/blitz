@@ -1,9 +1,9 @@
 //! Event dispatch, window listeners, and uncaught exception reporting.
 
-use blitz_dom::NodeId;
+use blitz_dom::{BaseDocument, NodeId};
 use blitz_traits::events::{DomEvent, EventState};
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, js_string};
+use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Source, js_string};
 
 use super::ScriptRuntime;
 use crate::dom::event::{EventRef, create_event, create_event_for_dom_event};
@@ -198,7 +198,11 @@ impl ScriptRuntime {
             let wrapper_hit = chain
                 .iter()
                 .any(|node_id| state.node_wrappers.contains_key(node_id));
-            registry_hit || wrapper_hit || may_be_elsewhere
+            let doc = ctx.doc.borrow();
+            let has_attribute = chain
+                .iter()
+                .any(|node_id| handler_attribute(&doc, *node_id, name).is_some());
+            registry_hit || wrapper_hit || may_be_elsewhere || has_attribute
         } || context
             .global_object()
             .get(JsString::from(format!("on{name}")), context)
@@ -589,7 +593,12 @@ fn call_listeners(
             let handler = object.get(JsString::from(format!("on{name}")), context);
             handler.ok()?.as_object().filter(|h| h.is_callable())
         });
-    if listeners.is_empty() && handler.is_none() {
+    // Attributes are there before scripts add listeners.
+    let first_handler = match &handler {
+        None if !is_capturing => attribute_handler(ctx, context, target, name),
+        _ => None,
+    };
+    if listeners.is_empty() && handler.is_none() && first_handler.is_none() {
         return false;
     }
 
@@ -601,7 +610,26 @@ fn call_listeners(
     crate::dom::define_value(event, "eventPhase", JsValue::from(phase), context);
 
     let arg: JsValue = event.clone().into();
+    let call_handler = |handler: JsObject, context: &mut Context| match handler.call(
+        &current_target,
+        std::slice::from_ref(&arg),
+        context,
+    ) {
+        Ok(result) => {
+            if result.as_boolean() == Some(false) {
+                set_flag(event, EventRef::prevent_default);
+            }
+        }
+        Err(error) => report_js_error(ctx, context, "event listener", &error),
+    };
     let mut any_called = false;
+    if let Some(handler) = first_handler {
+        any_called = true;
+        call_handler(handler, context);
+        if has_flag(event, |event| event.stopped_immediate.get()) {
+            return true;
+        }
+    }
     for listener in listeners {
         // Listeners can be removed by those that are called before them.
         let is_registered = with_listeners(ctx, target, name, |listeners| {
@@ -636,22 +664,96 @@ fn call_listeners(
     }
     if let Some(handler) = handler {
         any_called = true;
-        match handler.call(&current_target, &[arg], context) {
-            Ok(result) => {
-                if result.as_boolean() == Some(false) {
-                    set_flag(event, EventRef::prevent_default);
-                }
-            }
-            Err(error) => report_js_error(ctx, context, "event listener", &error),
-        }
+        call_handler(handler, context);
     }
     any_called
+}
+
+/// The code in an `on<event>` attribute of an element
+fn handler_attribute<'a>(doc: &'a BaseDocument, node_id: NodeId, name: &str) -> Option<&'a str> {
+    let element = doc.get_node(node_id)?.element_data()?;
+    let mut attributes = element.attrs().iter();
+    let attribute = attributes.find(|it| it.name.local.strip_prefix("on") == Some(name))?;
+    Some(&attribute.value)
+}
+
+/// The function that an `on<event>` attribute stands for, unless scripts aren't allowed. Handlers
+/// that scripts have set take precedence.
+/// <https://html.spec.whatwg.org/#event-handler-content-attributes>
+fn attribute_handler(
+    ctx: &DomCtx,
+    context: &mut Context,
+    target: EventTarget,
+    name: &str,
+) -> Option<JsObject> {
+    if !ctx.frame.allows_scripts {
+        return None;
+    }
+    let (node_id, code) = {
+        let doc = ctx.doc.borrow();
+        // Some attributes of `<body>` are about the window.
+        let is_for_window = crate::dom::WINDOW_REFLECTING_BODY_EVENTS.contains(&name);
+        let body = doc.find_body_node().map(|body| body.id);
+        let node_id = match target {
+            EventTarget::Node(id) if is_for_window && body == Some(id) => return None,
+            EventTarget::Node(id) => id,
+            // This has been turned into a property.
+            EventTarget::Window if is_for_window && name != "load" => body?,
+            EventTarget::Window => return None,
+        };
+        (node_id, handler_attribute(&doc, node_id, name)?.to_string())
+    };
+    let key = (node_id, name.to_string());
+    if let Some((known, handler)) = ctx.state.borrow().attribute_handlers.get(&key)
+        && *known == code
+    {
+        return handler.clone();
+    }
+
+    // The names of what is around the element can be used as they are.
+    let source = format!(
+        "(function (element, form) {{ with (document) {{ with (form ?? {{}}) {{ with (element) {{\n\
+         return function on{name}(event) {{\n{code}\n}};\n}} }} }} }})"
+    );
+    let element: JsValue = node_wrapper(ctx, node_id, context).into();
+    let handler = context.eval(Source::from_bytes(&source)).and_then(|outer| {
+        let form = match element.as_object() {
+            Some(element) if target != EventTarget::Window => {
+                element.get(js_string!("form"), context)?
+            }
+            _ => JsValue::undefined(),
+        };
+        let outer = outer.as_object().ok_or_else(|| {
+            JsNativeError::syntax().with_message("the attribute isn't a function body")
+        })?;
+        outer.call(&JsValue::undefined(), &[element, form], context)
+    });
+    let handler = match handler {
+        Ok(handler) => handler.as_object(),
+        Err(error) => {
+            report_js_error(ctx, context, &format!("on{name} attribute"), &error);
+            None
+        }
+    };
+    let mut state = ctx.state.borrow_mut();
+    let handlers = &mut state.attribute_handlers;
+    handlers.insert(key, (code, handler.clone()));
+    handler
 }
 
 /// `dispatchEvent()`, for nodes and for the window
 pub(crate) fn dispatch_event(
     this: &JsValue,
     args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    dispatch_event_with(this, args, false, context)
+}
+
+pub(crate) fn dispatch_event_with(
+    this: &JsValue,
+    args: &[JsValue],
+    is_trusted: bool,
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
@@ -685,7 +787,7 @@ pub(crate) fn dispatch_event(
     };
     crate::dom::define_value(&event, "target", target.clone(), context);
     crate::dom::define_value(&event, "srcElement", target, context);
-    crate::dom::define_value(&event, "isTrusted", JsValue::from(false), context);
+    crate::dom::define_value(&event, "isTrusted", JsValue::from(is_trusted), context);
 
     // Clicks follow links, toggle checkboxes and so on, whoever they are from.
     let is_click = name == "click"
@@ -723,6 +825,14 @@ pub(crate) fn dispatch_event(
         }
     }
     Ok(JsValue::from(!prevented))
+}
+
+/// Tell an element that what it shows has been loaded.
+pub(crate) fn dispatch_load(ctx: &DomCtx, element: NodeId, context: &mut Context) {
+    let path = EventPath::new(ctx, element, None, false);
+    let target: JsValue = node_wrapper(ctx, element, context).into();
+    let event = create_event(ctx, "load", false, false, &target, context);
+    dispatch(ctx, context, &path, false, &event, "load", false);
 }
 
 /// Tell slots that their nodes have changed.

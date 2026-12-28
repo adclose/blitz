@@ -275,9 +275,7 @@ pub enum DocumentEvent {
     /// (e.g. a link click), to be applied to the iframe identified by `node_id`.
     NavigateIframe {
         node_id: NodeId,
-        url: Url,
-        /// The one of the document in the iframe
-        source: RequestSource,
+        options: Box<blitz_traits::navigation::NavigationOptions>,
     },
 }
 
@@ -329,6 +327,10 @@ pub struct BaseDocument {
     /// How deeply this document is nested within other documents
     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
     pub(crate) subdocument_depth: usize,
+    /// The origin that decides what the document has access to
+    pub(crate) security_origin: url::Origin,
+    /// See [`DocumentConfig::frame`].
+    pub(crate) frame: Option<crate::iframe::FrameConfig>,
 
     // Events
     pub(crate) tx: Sender<DocumentEvent>,
@@ -623,6 +625,12 @@ impl BaseDocument {
             .html_parser_provider
             .unwrap_or_else(|| Arc::new(DummyHtmlParserProvider));
 
+        let security_origin = match &config.frame {
+            Some(frame) => frame.origin.clone(),
+            None if *base_url == *DocumentUrl::default() => url::Origin::new_opaque(),
+            None => base_url.origin(),
+        };
+
         let (tx, rx) = channel();
 
         let mut doc = Self {
@@ -652,6 +660,8 @@ impl BaseDocument {
             time_origin: config.time_origin,
             frame_time: config.time_origin,
             subdocument_depth: config.subdocument_depth,
+            security_origin,
+            frame: config.frame,
             devtool_settings: DevtoolSettings::default(),
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),
@@ -914,7 +924,59 @@ impl BaseDocument {
             url.scheme(),
             "http" | "https" | "file" | "data" | "blob" | "about" | "javascript"
         );
-        (is_foreign && *url != *DocumentUrl::default()).then(|| url.origin())
+        (is_foreign && *url != *DocumentUrl::default()).then(|| self.security_origin.clone())
+    }
+
+    /// The origin that decides what the document has access to. Unlike that of its URL, it stays
+    /// the same if it is opaque, and takes sandboxing into account.
+    pub fn security_origin(&self) -> &url::Origin {
+        &self.security_origin
+    }
+
+    /// The origins of the documents that this one is embedded in, starting with the closest
+    pub fn ancestor_origins(&self) -> &[url::Origin] {
+        &self.ancestor_origins
+    }
+
+    /// What is special about this document because it is in an `<iframe>`
+    pub fn frame(&self) -> Option<&crate::iframe::FrameConfig> {
+        self.frame.as_ref()
+    }
+
+    /// Whether an `<iframe>` still waits for its document
+    pub fn has_loading_iframes(&self) -> bool {
+        self.iframe_loads
+            .keys()
+            .any(|id| self.is_iframe_loading(*id))
+    }
+
+    /// Whether the `<iframe>` still waits for its document. Until then it can have another one.
+    pub fn is_iframe_loading(&self, node_id: NodeId) -> bool {
+        let load = self.iframe_loads.get(&node_id);
+        load.is_some_and(|load| load.request_id.is_some())
+    }
+
+    /// Replace the parser that `innerHTML` and the documents in frames use. The frames that are
+    /// there already load again.
+    pub fn replace_html_parser_provider(&mut self, provider: Arc<dyn HtmlParserProvider>) {
+        self.html_parser_provider = provider;
+        let mut frames = Vec::new();
+        for (id, node) in self.nodes.iter() {
+            let element = node.element_data().filter(|_| node.flags.is_in_document());
+            if element.is_some_and(|element| element.name.local == local_name!("iframe"))
+                && !self.is_iframe_loading(id)
+            {
+                frames.push(id);
+            }
+        }
+        let mut mutator = self.mutate();
+        for id in frames {
+            mutator.load_iframe(id);
+        }
+    }
+
+    pub fn html_parser_provider(&self) -> Arc<dyn HtmlParserProvider> {
+        Arc::clone(&self.html_parser_provider)
     }
 
     /// Fetch the image at `url` for `node_id`, unless it is already being fetched,
@@ -2007,11 +2069,9 @@ impl BaseDocument {
     pub fn handle_message(&mut self, msg: DocumentEvent) {
         match msg {
             DocumentEvent::ResourceLoad(resource) => self.load_resource(resource),
-            DocumentEvent::NavigateIframe {
-                node_id,
-                url,
-                source,
-            } => self.navigate_iframe(node_id, url, source),
+            DocumentEvent::NavigateIframe { node_id, options } => {
+                self.navigate_iframe(node_id, *options)
+            }
         }
     }
 
@@ -2037,6 +2097,9 @@ impl BaseDocument {
                 #[cfg(not(feature = "tracing"))]
                 let _ = err;
                 self.handle_failed_image(&res.request_url, waiting_nodes);
+                if let Some(node_id) = res.node_id {
+                    self.handle_failed_iframe(node_id, res.request_id);
+                }
                 self.queue_link_event(res.node_id, DomEventData::Error);
                 return;
             }

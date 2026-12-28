@@ -21,7 +21,7 @@ pub(crate) struct Callbacks {
 /// Tell the classes of custom elements what has happened to these since the last time.
 pub(crate) fn run_reactions(context: &mut Context) {
     // This runs after every call into the DOM, so it doesn't clone the `DomCtx`.
-    let Some(ctx) = context.get_data::<DomCtx>() else {
+    let Some(ctx) = super::current_ctx(context) else {
         return;
     };
     // The document may be in use if a script runs while the engine changes it. The reactions

@@ -2,7 +2,7 @@
 //! JavaScript side (native functions registered with the Boa `Context`).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
@@ -15,10 +15,11 @@ use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string}
 use url::Url;
 
 use crate::clock::ScriptClock;
-use crate::cookies::CookieProvider;
+use crate::dom::frames::Message;
 use crate::fetch::ScriptFetcher;
-use crate::runtime::NetworkRequests;
+use crate::frames::Frame;
 use crate::runtime::scripts::{ScriptQueue, Sources};
+use crate::runtime::{BlitzModuleLoader, NetworkRequests};
 use crate::timers::TimerQueue;
 
 /// Prototype objects for the DOM wrapper classes
@@ -127,6 +128,11 @@ pub(crate) struct RuntimeState {
     pub selection: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
     pub node_listeners: HashMap<NodeId, ListenerMap>,
+    /// The functions that `on<event>` attributes stand for, by the element and the event, with
+    /// their code
+    pub attribute_handlers: HashMap<(NodeId, String), (String, Option<JsObject>)>,
+    /// Whether the user is doing something at the moment, so that pages may open others
+    pub has_user_activation: bool,
     /// Event listeners registered on `window`.
     pub window_listeners: ListenerMap,
     /// Pending timers (`setTimeout`/`setInterval`/`requestAnimationFrame`)
@@ -194,8 +200,13 @@ pub(crate) struct RuntimeState {
     pub current_script: Option<NodeId>,
     /// Wakes the event loop, so that it polls the document
     pub waker: Arc<Mutex<Option<Waker>>>,
-    /// Storage behind `document.cookie`
-    pub cookies: Option<Box<dyn CookieProvider>>,
+    /// The URL of the document, which scripts can change to another one of the same origin
+    pub url: String,
+    pub module_loader: Option<Rc<BlitzModuleLoader>>,
+    /// What other documents and message ports have sent
+    pub messages: VecDeque<Message>,
+    /// Passes on such messages
+    pub message_callback: Option<JsObject>,
 }
 
 /// Maximum number of errors stored in [`RuntimeState::uncaught_errors`] between
@@ -248,6 +259,8 @@ pub(crate) struct DomCtx {
     pub doc: Rc<RefCell<BaseDocument>>,
     #[unsafe_ignore_trace]
     pub state: Rc<RefCell<RuntimeState>>,
+    #[unsafe_ignore_trace]
+    pub frame: Rc<Frame>,
 }
 
 impl DomCtx {
@@ -262,18 +275,20 @@ impl DomCtx {
         std::mem::replace(&mut self.state.borrow_mut().current_script, script)
     }
 
-    pub fn new(doc: Rc<RefCell<BaseDocument>>) -> Self {
-        // Start the script clock at the document's frame time, so that timers and `Date`
-        // run on the same timeline as the document's animations
-        let now = doc.borrow().frame_time();
+    pub fn new(frame: Rc<Frame>, clock: ScriptClock, waker: Arc<Mutex<Option<Waker>>>) -> Self {
         let state = RuntimeState {
-            clock: ScriptClock::new(now),
-            time_origin: now,
+            time_origin: clock.now(),
+            clock,
+            network_requests: NetworkRequests::new(Arc::clone(&waker)),
+            waker,
+            base_url: frame.base_url.clone(),
+            url: frame.url.clone(),
             ..Default::default()
         };
         Self {
-            doc,
+            doc: Rc::clone(&frame.doc),
             state: Rc::new(RefCell::new(state)),
+            frame,
         }
     }
 }
