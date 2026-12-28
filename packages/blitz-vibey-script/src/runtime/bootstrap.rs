@@ -51,6 +51,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     "\n",
     include_str!("bootstrap/forms.js"),
     "\n",
+    include_str!("bootstrap/document.js"),
+    "\n",
     include_str!("bootstrap/attributes.js"),
     "\n",
     include_str!("bootstrap/events.js"),
@@ -82,6 +84,8 @@ pub(super) const BOOTSTRAP_JS: &str = concat!(
     include_str!("bootstrap/node_constants.js"),
     "\n",
     include_str!("bootstrap/media_query_list.js"),
+    "\n",
+    include_str!("bootstrap/navigator.js"),
     "})();\n",
 );
 
@@ -103,17 +107,6 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
     register_global(context, "self", global);
     // Other windows and `location` are defined in `bootstrap/frames.js`.
     register_global(context, "opener", JsValue::null());
-
-    // `navigator`
-    let navigator = ObjectInitializer::new(context)
-        .property(
-            js_string!("userAgent"),
-            js_string!("Mozilla/5.0 (compatible; Blitz)"),
-            Attribute::all(),
-        )
-        .property(js_string!("cookieEnabled"), true, Attribute::all())
-        .build();
-    register_global(context, "navigator", navigator.into());
 
     // Timers and window event listeners
     register_global_fn(context, "setTimeout", 2, timers::set_timeout);
@@ -202,9 +195,11 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
             crate::dom::custom_elements::FUNCTIONS,
         ),
         ("__blitz_collections", crate::dom::collections::FUNCTIONS),
+        ("__blitz_environment", crate::dom::environment::FUNCTIONS),
         ("__blitz_forms", crate::dom::forms::FUNCTIONS),
         ("__blitz_shadow", crate::dom::shadow::FUNCTIONS),
         ("__blitz_frames", crate::dom::frames::FUNCTIONS),
+        ("__blitz_history", crate::dom::history::FUNCTIONS),
         ("__blitz_storage", crate::dom::storage::FUNCTIONS),
         ("__blitz_blob", crate::dom::storage::BLOB_FUNCTIONS),
     ] {

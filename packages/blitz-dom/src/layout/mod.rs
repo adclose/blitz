@@ -495,7 +495,10 @@ impl LayoutPassState<'_> {
                     let (intrinsic_sizes, default_object_size) = match &element_data.special_data {
                         SpecialElementData::Image(image_data) => match &**image_data {
                             ImageData::Raster(image) => {
-                                let (width, height) = (image.width as f32, image.height as f32);
+                                let (width, height) = (
+                                    image.width as f32 / image.density,
+                                    image.height as f32 / image.density,
+                                );
                                 (
                                     IntrinsicSizes {
                                         width: Some(width),

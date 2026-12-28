@@ -286,8 +286,14 @@ impl DomCtx {
         Rc::clone(state.sources.as_ref().expect("not initialised"))
     }
 
+    /// What URLs are relative to: the URL of the document, unless it has a `<base>` element
+    pub(crate) fn base_url(&self) -> Option<Url> {
+        self.frame.base_url.as_ref()?;
+        Some(self.doc.borrow().base_url().clone())
+    }
+
     pub(crate) fn resolve_url(&self, url: &str) -> Option<Url> {
-        match &self.state.borrow().base_url {
+        match self.base_url() {
             Some(base) => base.join(url).ok(),
             None => Url::parse(url).ok(),
         }
@@ -413,7 +419,7 @@ impl ScriptRuntime {
             let node = job.node;
             drop(state);
             // It resolves its imports against the document base URL.
-            let base_url = self.ctx.state.borrow().base_url.clone();
+            let base_url = self.ctx.base_url();
             let source = match self.parse_module(&text, base_url.as_ref()) {
                 Ok(module) => {
                     self.module_loader.request_imports(&module);

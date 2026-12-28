@@ -36,6 +36,7 @@ pub struct Sandbox {
     pub allows_popups: bool,
     pub allows_top_navigation: bool,
     pub allows_forms: bool,
+    pub allows_modals: bool,
 }
 
 impl Sandbox {
@@ -45,6 +46,7 @@ impl Sandbox {
         allows_popups: true,
         allows_top_navigation: true,
         allows_forms: true,
+        allows_modals: true,
     };
 
     /// `outer` is what applies to the document around the `<iframe>`.
@@ -67,6 +69,7 @@ impl Sandbox {
             allows_top_navigation: outer.allows_top_navigation
                 && (has("allow-top-navigation") || has("allow-top-navigation-by-user-activation")),
             allows_forms: outer.allows_forms && has("allow-forms"),
+            allows_modals: outer.allows_modals && has("allow-modals"),
         }
     }
 }
@@ -155,7 +158,7 @@ impl BaseDocument {
         let sandbox = Sandbox::new(attribute, outer);
 
         // These have the origin of the document that has made them.
-        let inherited = Some(self.url.to_string());
+        let inherited = Some(self.document_url().to_string());
         let (url, base_url, origin) = match content {
             FrameContent::Blank { .. } => (Some("about:blank"), inherited, None),
             FrameContent::Srcdoc(_) => (Some("about:srcdoc"), inherited, None),
@@ -170,7 +173,7 @@ impl BaseDocument {
             true => origin.unwrap_or_else(|| self.security_origin.clone()),
             false => Origin::new_opaque(),
         };
-        let mut ancestor_urls = vec![Url::clone(&self.url)];
+        let mut ancestor_urls = vec![self.document_url().clone()];
         if let Some(frame) = &self.frame {
             ancestor_urls.extend(frame.ancestor_urls.iter().cloned());
         }
@@ -232,7 +235,7 @@ impl BaseDocument {
 
     /// Pages from the network can't show files.
     pub(crate) fn may_show_in_frame(&self, url: &Url) -> bool {
-        url.scheme() != "file" || !matches!(self.url.scheme(), "http" | "https")
+        url.scheme() != "file" || !matches!(self.document_url().scheme(), "http" | "https")
     }
 
     /// The `<iframe>` with this name, which links can refer to

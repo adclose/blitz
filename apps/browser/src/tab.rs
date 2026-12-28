@@ -196,9 +196,17 @@ pub fn TabWebView(tabs: Store<Vec<Tab>>, tab_id: TabId, active_tab_id: Signal<Ta
         .expect("tab exists while mounted");
     let about = use_memo(move || AboutPage::from_url(&tab.nav_history().current_url().read().url));
 
+    // Scripts add entries for the document that is there already.
+    let load = use_memo(move || tab.nav_history().current_load());
+    use_effect(move || {
+        let _ = tab.nav_history().current_url().read();
+        tab.loader_rc().show_history_entry();
+    });
+
     let loader = tab.loader_rc();
     let loaded_document = use_resource(move || {
-        let req = (*tab.nav_history().current_url().read()).clone();
+        let load = load();
+        let req = tab.nav_history().peek_request();
         let _reload_generation = loader.reload_generation();
         let loader = loader.clone();
         let is_about = about().is_some();
@@ -211,7 +219,7 @@ pub fn TabWebView(tabs: Store<Vec<Tab>>, tab_id: TabId, active_tab_id: Signal<Ta
                     let handle = handle.peek();
                     page_viewport(handle.as_ref()?)
                 };
-                Some(loader.load_document(req, page_viewport).await)
+                Some(loader.load_document(req, load, page_viewport).await)
             }
         }
     });

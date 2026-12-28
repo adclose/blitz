@@ -127,8 +127,34 @@ fn character_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValu
     Ok(super::js_str("UTF-8"))
 }
 
-fn compat_mode(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(super::js_str("CSS1Compat"))
+fn compat_mode(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let is_quirky = dom_ctx(context)?.doc.borrow().is_quirky;
+    let mode = if is_quirky {
+        "BackCompat"
+    } else {
+        "CSS1Compat"
+    };
+    Ok(super::js_str(mode))
+}
+
+/// `[name, publicId, systemId]` of the document type, or `null`
+pub(crate) fn doctype(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let doctype = dom_ctx(context)?.doc.borrow().doctype.clone();
+    Ok(doctype.map_or(JsValue::null(), |fields| {
+        let fields = fields.map(|field| super::js_str(&field));
+        boa_engine::object::builtins::JsArray::from_iter(fields, context).into()
+    }))
+}
+
+pub(crate) fn base_uri(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    match dom_ctx(context)?.base_url() {
+        Some(url) => Ok(super::js_str(url.as_str())),
+        None => url(this, args, context),
+    }
 }
 
 pub(crate) fn init_document_proto(proto: &JsObject, context: &mut Context) {

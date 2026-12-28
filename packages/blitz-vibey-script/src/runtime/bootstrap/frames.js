@@ -46,7 +46,7 @@
             return Object.freeze({
                 get href() { return forbid(); },
                 set href(url) { navigate(id, String(url)); },
-                replace(url) { navigate(id, String(url)); },
+                replace(url) { navigate(id, String(url), true); },
             });
         },
         set location(url) { navigate(id, String(url)); },
@@ -227,7 +227,19 @@
     // https://html.spec.whatwg.org/#the-location-interface
     const secret = {};
     const parts = () => new URL(documentUrl());
-    const go = (url) => {
+    const scrollToFragment = (url) => {
+        const fragment = url.slice(url.indexOf("#") + 1);
+        let id = fragment;
+        try { id = decodeURIComponent(fragment); } catch {}
+        const find = (id) => document.getElementById(id) ?? document.querySelector(`a[name="${CSS.escape(id)}"]`);
+        const target = find(fragment) ?? find(id);
+        if (target) target.scrollIntoView();
+        else if (id === "" || id.toLowerCase() === "top") scrollTo(0, 0);
+    };
+    // Redirects by scripts shouldn't keep the user from going back.
+    const isLoading = () => document.readyState !== "complete";
+    // `addEntry` is defined below, with the session history.
+    const go = (url, replace = isLoading()) => {
         const next = resolveUrl(String(url));
         if (next === null) {
             throw new DOMException(`"${url}" is not a valid URL`, "SyntaxError");
@@ -235,15 +247,13 @@
         const current = documentUrl();
         const withoutHash = (url) => url.split("#", 1)[0];
         if (!next.includes("#") || withoutHash(next) !== withoutHash(current)) {
-            navigate(own, next);
+            navigate(own, next, replace);
             return;
         }
         // Go to a part of this document.
         documentUrl(next);
-        const id = decodeURIComponent(next.slice(next.indexOf("#") + 1));
-        const target = document.getElementById(id) ?? document.querySelector(`a[name="${CSS.escape(id)}"]`);
-        if (target) target.scrollIntoView();
-        else if (id === "" || id.toLowerCase() === "top") scrollTo(0, 0);
+        if (next !== current) addEntry(next, null, replace);
+        scrollToFragment(next);
         if (next === current) return;
         setTimeout(() => {
             dispatchTrusted(new HashChangeEvent("hashchange", { oldURL: current, newURL: next }));
@@ -281,8 +291,8 @@
             if (next.hash !== parts().hash) go(next.href);
         }
         assign(url) { go(url); }
-        replace(url) { go(url); }
-        reload() { navigate(own, documentUrl()); }
+        replace(url) { go(url, true); }
+        reload() { navigate(own, documentUrl(), true); }
         toString() { return this.href; }
         get [Symbol.toStringTag]() { return "Location"; }
     }
@@ -295,31 +305,93 @@
         enumerable: true, configurable: true,
     });
 
-    // An in-memory History implementation, sufficient for SPA routers (e.g. React Router): `state`,
-    // `pushState`/`replaceState` (which update `location`) and no-op `go`/`back`/`forward`. There is
-    // no real session history, so `popstate` events are never fired.
+    // https://html.spec.whatwg.org/multipage/nav-history-apis.html#the-history-interface
+    const [currentEntry, newEntry, goBy, historyLength, setHistoryCallback] = __blitz_history;
+    delete globalThis.__blitz_history;
+    let currentKey;
     let historyState = null;
-    const setState = (state, url) => {
+    let restoration = "auto";
+    // What the entries of this document hold. Others only have the state as JSON.
+    const states = new Map();
+    const positions = new Map();
+    // The history isn't there yet when this script runs.
+    const startHistory = () => {
+        if (currentKey !== undefined) return;
+        const [, state, key] = currentEntry() ?? [null, null, newEntry(documentUrl(), null, true)];
+        currentKey = key;
+        try { historyState = state === null ? null : JSON.parse(state); } catch {}
+        states.set(key, historyState);
+    };
+    const addEntry = (url, state, replace) => {
+        startHistory();
+        let text = null;
+        // Some of what can be cloned isn't kept when the document is loaded again.
+        try { text = state === null ? null : JSON.stringify(state) ?? null; } catch {}
+        positions.set(currentKey, [scrollX, scrollY]);
+        currentKey = newEntry(url, text, Boolean(replace));
+        states.set(currentKey, state);
+        historyState = state;
+    };
+    const setState = (state, url, replace) => {
+        // This throws if the state can't be cloned.
+        state = structuredClone(state);
+        let next = documentUrl();
         if (url !== undefined && url !== null) {
-            const next = resolveUrl(String(url));
+            next = resolveUrl(String(url));
             const origin = (url) => URL.canParse?.(url) === false ? null : new URL(url).origin;
             if (next === null || origin(next) !== origin(documentUrl())) {
                 throw new DOMException("The URL is of another origin", "SecurityError");
             }
             documentUrl(next);
         }
-        historyState = state;
+        addEntry(next, state, replace);
     };
-    globalThis.history = {
-        length: 1,
-        scrollRestoration: "auto",
-        get state() { return historyState; },
-        pushState(state, _unused, url) { setState(state, url); },
-        replaceState(state, _unused, url) { setState(state, url); },
-        go() {},
-        back() {},
-        forward() {},
-    };
+    setHistoryCallback(([url, text, key]) => {
+        const previous = documentUrl();
+        if (currentKey !== undefined) positions.set(currentKey, [scrollX, scrollY]);
+        currentKey = key;
+        if (states.has(key)) historyState = states.get(key);
+        else try { historyState = text === null ? null : JSON.parse(text); } catch { historyState = null; }
+        documentUrl(url);
+        dispatchTrusted(new PopStateEvent("popstate", { state: historyState }));
+        const position = positions.get(key);
+        const restore = () => {
+            if (currentKey !== key || restoration === "manual") return;
+            if (position) scrollTo({ left: position[0], top: position[1], behavior: "instant" });
+            else if (url.includes("#")) scrollToFragment(url);
+        };
+        restore();
+        // The page may show something else now, which takes a moment.
+        setTimeout(restore);
+        const [withoutHash] = url.split("#", 1);
+        if (url !== previous && withoutHash === previous.split("#", 1)[0]) {
+            dispatchTrusted(new HashChangeEvent("hashchange", { oldURL: previous, newURL: url }));
+        }
+    });
+    class History {
+        constructor(key) { if (key !== secret) throw new TypeError("Illegal constructor"); }
+        get length() { startHistory(); return historyLength(); }
+        get state() { startHistory(); return historyState; }
+        get scrollRestoration() { return restoration; }
+        set scrollRestoration(value) { if (["auto", "manual"].includes(value)) restoration = value; }
+        pushState(state, _unused, url) { setState(state, url, false); }
+        replaceState(state, _unused, url) { setState(state, url, true); }
+        go(delta = 0) {
+            delta |= 0;
+            if (delta === 0) location.reload();
+            else {
+                startHistory();
+                setTimeout(() => goBy(delta));
+            }
+        }
+        back() { this.go(-1); }
+        forward() { this.go(1); }
+        get [Symbol.toStringTag]() { return "History"; }
+    }
+    define(globalThis, { History });
+    const history = new History(secret);
+    expose("history", () => history);
+    Object.defineProperty(globalThis, "__blitz_go_to_fragment", { value: (url) => go(url, false) });
 
     define(documentProto, {
         get referrer() { return this === document ? referrer() : ""; },

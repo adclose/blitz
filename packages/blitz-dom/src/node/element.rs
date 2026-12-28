@@ -1162,6 +1162,8 @@ pub struct RasterImageData {
     pub width: u32,
     /// The height of the image
     pub height: u32,
+    /// How many pixels there are for each CSS pixel, as a page can tell with `srcset`
+    pub density: f32,
     /// The raw image data in RGBA8 format, of the first frame if there are more
     pub data: Blob<u8>,
     /// The other frames, for an animated image
@@ -1179,6 +1181,7 @@ impl RasterImageData {
         Self {
             width,
             height,
+            density: 1.0,
             data: Blob::new(data),
             animation: None,
         }
@@ -1197,6 +1200,17 @@ pub enum ImageData {
     #[cfg(feature = "svg")]
     Svg(SvgImageData),
     None,
+}
+
+impl ImageData {
+    /// The same image with another number of pixels for each CSS pixel
+    pub(crate) fn with_density(&self, density: f32) -> Self {
+        let mut image = self.clone();
+        if let Self::Raster(image) = &mut image {
+            image.density = density;
+        }
+        image
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

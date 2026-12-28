@@ -889,8 +889,8 @@ fn namespace_uri(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
         .get_node(node_id)
         .and_then(|node| node.element_data())
         .map(|element| element.name.ns.to_string())
-        .unwrap_or_default();
-    Ok(js_str(&ns))
+        .filter(|ns| !ns.is_empty());
+    Ok(ns.map_or(JsValue::null(), |ns| js_str(&ns)))
 }
 
 /// The ids of the node's element children (in tree order)

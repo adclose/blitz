@@ -26,6 +26,7 @@ pub use crate::event::{BlitzShellEvent, BlitzShellProxy};
 pub use crate::input::ViewInputState;
 pub use crate::window::{View, WindowConfig};
 
+use blitz_traits::shell::ShellProvider;
 #[cfg(all(
     feature = "file-dialog",
     any(
@@ -38,8 +39,7 @@ pub use crate::window::{View, WindowConfig};
         target_os = "openbsd"
     )
 ))]
-use blitz_traits::shell::FileDialogFilter;
-use blitz_traits::shell::ShellProvider;
+use blitz_traits::shell::{FileDialogFilter, PageDialog, PageDialogKind};
 use dpi::{LogicalPosition, LogicalSize};
 use std::sync::Arc;
 #[cfg(feature = "winit")]
@@ -234,5 +234,32 @@ impl ShellProvider for BlitzShellProvider {
             dialog.pick_file().map(|file| vec![file])
         };
         files.unwrap_or_default()
+    }
+
+    #[cfg(all(
+        feature = "file-dialog",
+        any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ))]
+    fn show_page_dialog(&self, dialog: &PageDialog) -> Option<String> {
+        let buttons = match dialog.kind {
+            PageDialogKind::Alert => rfd::MessageButtons::Ok,
+            PageDialogKind::Confirm => rfd::MessageButtons::OkCancel,
+            // There is no native dialog that asks for text.
+            PageDialogKind::Prompt { .. } => return None,
+        };
+        let result = rfd::MessageDialog::new()
+            .set_title(&dialog.title)
+            .set_description(&dialog.message)
+            .set_buttons(buttons)
+            .show();
+        matches!(result, rfd::MessageDialogResult::Ok).then(String::new)
     }
 }

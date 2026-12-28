@@ -32,7 +32,13 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "nextSibling", Some(next_sibling), None, context);
     define_accessor(proto, "isConnected", Some(is_connected), None, context);
     define_accessor(proto, "ownerDocument", Some(owner_document), None, context);
-    define_accessor(proto, "baseURI", Some(super::document::url), None, context);
+    define_accessor(
+        proto,
+        "baseURI",
+        Some(super::document::base_uri),
+        None,
+        context,
+    );
     define_accessor(
         proto,
         "textContent",
@@ -242,6 +248,14 @@ fn is_connected(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResul
 /// Whether the node is a document, but not the one that is shown
 fn is_other_document(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
     ctx.state.borrow().other_documents.contains_key(&node_id)
+}
+
+/// Load an image that a script has made but not added to the document.
+pub(crate) fn load_detached_image(ctx: &crate::state::DomCtx, node_id: NodeId) {
+    if !is_inert(ctx, node_id) {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate().load_detached_image(node_id);
+    }
 }
 
 /// Whether custom elements in the same tree as `node_id` stay as they are

@@ -146,7 +146,7 @@ impl<'m, 'doc> DocumentHtmlParser<'m, 'doc> {
                 exact_errors: false,
                 scripting_enabled: false, // Enables parsing of <noscript> tags
                 iframe_srcdoc: false,
-                drop_doctype: true,
+                drop_doctype: false,
                 quirks_mode: QuirksMode::NoQuirks,
             },
         };
@@ -372,11 +372,12 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
 
     fn append_doctype_to_document(
         &self,
-        _name: StrTendril,
-        _public_id: StrTendril,
-        _system_id: StrTendril,
+        name: StrTendril,
+        public_id: StrTendril,
+        system_id: StrTendril,
     ) {
-        // Ignore. We don't care about the DOCTYPE for now.
+        let fields = [name, public_id, system_id].map(|field| field.to_string());
+        self.mutr().doc.doctype = Some(fields);
     }
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {
@@ -429,6 +430,7 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
 
     fn set_quirks_mode(&self, mode: QuirksMode) {
         self.quirks_mode.set(mode);
+        self.mutr().doc.is_quirky = mode == QuirksMode::Quirks;
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<html5ever::Attribute>) {

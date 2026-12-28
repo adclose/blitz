@@ -1251,6 +1251,15 @@
     };
 
     const nativeStructuredClone = globalThis.structuredClone;
+    const cloneNatively = (value, options) => {
+        try {
+            return nativeStructuredClone(value, options);
+        } catch (error) {
+            // Getters can throw whatever they want.
+            if (error?.constructor !== Error) throw error;
+            throw domException("DataCloneError", error.message);
+        }
+    };
     const structuredClone = function structuredClone(value, options) {
         if (arguments.length < 1) {
             throw new TypeError("structuredClone: 1 argument required, but only 0 present");
@@ -1258,7 +1267,7 @@
         const replaced = replaceGeometry(value, new Map());
         const cloned =
             typeof nativeStructuredClone === "function"
-                ? nativeStructuredClone(replaced, options)
+                ? cloneNatively(replaced, options)
                 : replaced;
         return restoreGeometry(cloned, new Map());
     };

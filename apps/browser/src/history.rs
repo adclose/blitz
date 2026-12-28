@@ -1,13 +1,37 @@
 use blitz_traits::navigation::{NavigationOptions, NavigationProvider, NavigationTarget};
-use blitz_traits::net::Request;
+use blitz_traits::net::{Request, Url};
+#[cfg(feature = "javascript")]
+use blitz_vibey_script::HistoryInbox;
 use dioxus_native::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "javascript")]
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 pub type SyncStore<T> = Store<T, CopyValue<T, SyncStorage>>;
 
+/// Identifies a document that has been loaded. Scripts can add more entries for the same one.
+pub type LoadId = u64;
+
+fn next_load_id() -> LoadId {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// What a script has added for its document, with the key that it goes by there
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptState {
+    pub key: u64,
+    pub state: Option<String>,
+}
+
+/// The entries that the user can go back and forward to
 #[derive(Store)]
 pub struct History {
     urls: Vec<Request>,
+    /// The document of each entry
+    loads: Vec<LoadId>,
+    states: Vec<Option<ScriptState>>,
     current: usize,
 }
 
@@ -15,6 +39,8 @@ impl History {
     pub fn new(initial_request: Request) -> Self {
         Self {
             urls: vec![initial_request],
+            loads: vec![next_load_id()],
+            states: vec![None],
             current: 0,
         }
     }
@@ -50,10 +76,30 @@ impl<Lens> Store<History, Lens> {
     where
         Lens: Writable,
     {
-        let idx = self.current_idx();
+        self.add_entry(self.current_idx(), req, next_load_id(), None);
+    }
+
+    /// Add an entry after the current one, in place of those that followed.
+    fn add_entry(&self, idx: usize, req: Request, load: LoadId, state: Option<ScriptState>)
+    where
+        Lens: Writable,
+    {
         self.urls().write().truncate(idx + 1);
+        self.loads().write().truncate(idx + 1);
+        self.states().write().truncate(idx + 1);
         self.urls().push(req);
-        *self.current().write() += 1;
+        self.loads().push(load);
+        self.states().push(state);
+        *self.current().write() = idx + 1;
+    }
+
+    fn replace_entry(&self, idx: usize, req: Request, load: LoadId, state: Option<ScriptState>)
+    where
+        Lens: Writable,
+    {
+        self.urls().write()[idx] = req;
+        self.loads().write()[idx] = load;
+        self.states().write()[idx] = state;
     }
 }
 
@@ -67,6 +113,14 @@ pub trait HistoryNav {
     fn go_back(&mut self);
     fn go_forward(&mut self);
     fn navigate(&self, req: Request);
+    /// Go to a page that takes the place of the current one.
+    fn navigate_in_place(&self, req: Request);
+    /// The document of the current entry
+    fn current_load(&self) -> LoadId;
+    /// The request for the page, without subscribing to anything
+    fn peek_request(&self) -> Request;
+    /// The page has turned out to be somewhere else after redirects.
+    fn set_url(&self, load: LoadId, url: &Url);
 }
 
 impl HistoryNav for SyncStore<History> {
@@ -93,6 +147,133 @@ impl HistoryNav for SyncStore<History> {
     fn navigate(&self, req: Request) {
         HistoryStoreImplExt::navigate(self, req)
     }
+
+    fn navigate_in_place(&self, req: Request) {
+        self.replace_entry(self.current_idx(), req, next_load_id(), None);
+    }
+
+    fn current_load(&self) -> LoadId {
+        self.loads().read()[self.current_idx()]
+    }
+
+    fn peek_request(&self) -> Request {
+        self.urls().peek()[*self.current().peek()].clone()
+    }
+
+    fn set_url(&self, load: LoadId, url: &Url) {
+        let idx = *self.current().peek();
+        if self.loads().peek()[idx] == load && self.urls().peek()[idx].url != *url {
+            self.urls().write()[idx].url = url.clone();
+        }
+    }
+}
+
+/// The session history as the scripts of a document see it
+///
+/// This doesn't subscribe to anything, as a page would be loaded again when its scripts change the
+/// history while it is being loaded.
+#[cfg(feature = "javascript")]
+pub struct PageHistory {
+    history: SyncStore<History>,
+    load: LoadId,
+    /// The key of the entry that the document shows
+    shown: Mutex<Option<u64>>,
+    inbox: Mutex<Option<Arc<HistoryInbox>>>,
+}
+
+#[cfg(feature = "javascript")]
+impl PageHistory {
+    pub fn new(history: SyncStore<History>, load: LoadId) -> Self {
+        let page = Self {
+            history,
+            load,
+            shown: Mutex::default(),
+            inbox: Mutex::default(),
+        };
+        let entry = page.idx().and_then(|idx| page.entry(idx));
+        *page.shown.lock().unwrap() = entry.map(|entry| entry.key);
+        page
+    }
+
+    /// The index of the current entry, as long as it is one of this document
+    fn idx(&self) -> Option<usize> {
+        let idx = *self.history.current().peek();
+        let load = self.history.loads().peek().get(idx).copied();
+        (load == Some(self.load)).then_some(idx)
+    }
+
+    fn entry(&self, idx: usize) -> Option<blitz_vibey_script::HistoryEntry> {
+        let url = self.history.urls().peek().get(idx)?.url.clone();
+        let known = self.history.states().peek().get(idx)?.clone();
+        if let Some(ScriptState { key, state }) = known {
+            return Some(blitz_vibey_script::HistoryEntry { url, state, key });
+        }
+        let entry = blitz_vibey_script::HistoryEntry::new(url, None);
+        self.history.states().write_unchecked()[idx] = Some(ScriptState {
+            key: entry.key,
+            state: None,
+        });
+        Some(entry)
+    }
+
+    /// Tell the document if the user or a script has gone to another one of its entries.
+    pub fn show_current(&self) {
+        let Some(entry) = self.idx().and_then(|idx| self.entry(idx)) else {
+            return;
+        };
+        let shown = self.shown.lock().unwrap().replace(entry.key);
+        if shown.is_some_and(|shown| shown != entry.key)
+            && let Some(inbox) = &*self.inbox.lock().unwrap()
+        {
+            inbox.send(entry);
+        }
+    }
+}
+
+#[cfg(feature = "javascript")]
+impl blitz_vibey_script::SessionHistory for PageHistory {
+    fn current(&self) -> Option<blitz_vibey_script::HistoryEntry> {
+        let entry = self.entry(self.idx()?)?;
+        *self.shown.lock().unwrap() = Some(entry.key);
+        Some(entry)
+    }
+
+    fn len(&self) -> usize {
+        self.history.urls().peek().len()
+    }
+
+    fn add(&self, entry: blitz_vibey_script::HistoryEntry, replace: bool) {
+        /// Pages could use up the memory otherwise.
+        const MAX_ENTRIES: usize = 200;
+        let Some(idx) = self.idx() else {
+            return;
+        };
+        *self.shown.lock().unwrap() = Some(entry.key);
+        let state = Some(ScriptState {
+            key: entry.key,
+            state: entry.state,
+        });
+        let request = Request::get(entry.url);
+        if replace || idx + 1 >= MAX_ENTRIES {
+            self.history.replace_entry(idx, request, self.load, state);
+        } else {
+            self.history.add_entry(idx, request, self.load, state);
+        }
+    }
+
+    fn go(&self, delta: i32) {
+        let len = self.history.urls().peek().len();
+        let target = self.idx().map(|idx| idx as i64 + i64::from(delta));
+        if let Some(Ok(idx)) = target.map(usize::try_from)
+            && idx < len
+        {
+            *self.history.current().write_unchecked() = idx;
+        }
+    }
+
+    fn connect(&self, inbox: Arc<HistoryInbox>) {
+        *self.inbox.lock().unwrap() = Some(inbox);
+    }
 }
 
 #[derive(Clone)]
@@ -110,7 +291,11 @@ impl NavigationProvider for BrowserNavProvider {
                 let _ = self.new_tab_requests.0.send(options.into_request());
             }
             NavigationTarget::Self_ | NavigationTarget::Parent | NavigationTarget::Top => {
-                HistoryNav::navigate(&self.history, options.into_request());
+                if options.replace {
+                    self.history.navigate_in_place(options.into_request());
+                } else {
+                    HistoryNav::navigate(&self.history, options.into_request());
+                }
             }
         }
     }

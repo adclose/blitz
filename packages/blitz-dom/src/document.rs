@@ -468,6 +468,17 @@ pub struct BaseDocument {
     pub(crate) dirty_form_states: HashSet<NodeId>,
     /// The element that matches `:target`
     pub(crate) fragment_target: Option<NodeId>,
+    /// The URL of the document, if `url` is another one because of a `<base>` element
+    pub(crate) address: Option<Url>,
+    pub(crate) has_base_element: bool,
+    /// The name, public identifier and system identifier of the document type
+    pub doctype: Option<[String; 3]>,
+    /// Whether the document is in quirks mode, which only scripts are told
+    pub is_quirky: bool,
+    /// The links to parts of this document that the user has clicked, if someone wants to know
+    pub(crate) clicked_fragments: Option<Vec<url::Url>>,
+    /// The files that images show, or are going to
+    pub(crate) image_sources: HashMap<NodeId, crate::responsive_image::ImageSource>,
     pub(crate) anchor_index: crate::anchor::AnchorIndex,
     pub(crate) select_nodes: HashSet<NodeId>,
     pub(crate) dirty_select_nodes: HashSet<NodeId>,
@@ -725,6 +736,12 @@ impl BaseDocument {
             form_control_statuses: HashMap::new(),
             dirty_form_states: HashSet::new(),
             fragment_target: None,
+            address: None,
+            has_base_element: false,
+            doctype: None,
+            is_quirky: false,
+            clicked_fragments: None,
+            image_sources: HashMap::new(),
             select_nodes: HashSet::new(),
             dirty_select_nodes: HashSet::new(),
             open_select: None,
@@ -836,7 +853,54 @@ impl BaseDocument {
 
     /// Set base url for resolving linked resources (stylesheets, images, fonts, etc)
     pub fn set_base_url(&mut self, url: &str) {
-        self.url = DocumentUrl::from(Url::parse(url).unwrap());
+        self.set_document_url(Url::parse(url).unwrap());
+    }
+
+    /// The URL of the document itself, whatever its `<base>` element says
+    pub fn document_url(&self) -> &Url {
+        self.address.as_ref().unwrap_or(&self.url)
+    }
+
+    /// Change the URL of the document, without loading anything.
+    pub fn set_document_url(&mut self, url: Url) {
+        if self.has_base_element {
+            self.address = Some(url);
+            self.update_base_element();
+        } else {
+            self.address = None;
+            self.url = DocumentUrl::from(url);
+        }
+    }
+
+    /// Resolve URLs against that of the first `<base>` element, if there is one.
+    pub(crate) fn update_base_element(&mut self) {
+        let address = self.document_url().clone();
+        let href = TreeTraverser::new(self).find_map(|id| {
+            let node = &self.nodes[id];
+            let element = node
+                .element_data()
+                .filter(|_| node.flags.is_in_document())?;
+            let is_base = element.name.local == local_name!("base")
+                && element.name.ns == markup5ever::ns!(html);
+            let href = element.attr(local_name!("href")).filter(|_| is_base)?;
+            Some(href.to_string())
+        });
+        self.has_base_element = href.is_some();
+        let base = href.and_then(|href| address.join(&href).ok());
+        // This can't make a page from the network refer to files.
+        let base = base.filter(|base| {
+            matches!(base.scheme(), "http" | "https") || base.scheme() == address.scheme()
+        });
+        match base {
+            Some(base) => {
+                self.url = DocumentUrl::from(base);
+                self.address = Some(address);
+            }
+            None => {
+                self.url = DocumentUrl::from(address);
+                self.address = None;
+            }
+        }
     }
 
     /// The base url used for resolving linked resources (stylesheets, images, fonts, etc)
@@ -944,7 +1008,7 @@ impl BaseDocument {
     /// The origin of the document, unless it is a part of the application: that has no URL, or one
     /// that can't be loaded from elsewhere.
     fn origin(&self) -> Option<url::Origin> {
-        let url: &Url = &self.url;
+        let url = self.document_url();
         let is_foreign = matches!(
             url.scheme(),
             "http" | "https" | "file" | "data" | "blob" | "about" | "javascript"
@@ -1081,16 +1145,13 @@ impl BaseDocument {
         }
     }
 
-    /// Whether `node_id` is an in-document element whose current image source
-    /// resolves to `request_url`.
+    /// Whether `node_id` is an element whose current image is at `request_url`.
     fn node_matches_image_url(&self, node_id: NodeId, request_url: &str) -> bool {
-        self.get_node(node_id)
-            .filter(|node| node.flags.is_in_document())
-            .and_then(|node| node.element_data())
-            .and_then(|el| el.image_source_attr())
-            .filter(|src| !src.is_empty())
-            .and_then(|src| self.resolve_url(src))
-            .is_some_and(|resolved| resolved.as_str() == request_url)
+        self.get_node(node_id).is_some()
+            && self
+                .image_sources
+                .get(&node_id)
+                .is_some_and(|source| source.url.as_str() == request_url)
     }
 
     pub fn favicon_url(&self) -> Option<String> {
@@ -1642,6 +1703,7 @@ impl BaseDocument {
         self.anchor_index.remove(node_id);
         self.custom_elements.forget(node_id);
         self.select_states.forget(node_id);
+        self.image_sources.remove(&node_id);
         self.pending_controls.remove(&node_id);
         self.forget_in_shadow_trees(node_id);
         self.nodes.remove(node_id)
@@ -1958,7 +2020,7 @@ impl BaseDocument {
         }
     }
 
-    /// The document's base URL
+    /// The document's base URL, see [`Self::document_url`] for its own
     pub fn url(&self) -> &url::Url {
         &self.url
     }
@@ -2262,7 +2324,12 @@ impl BaseDocument {
                         continue;
                     }
                     let is_html_img = element.is_html_img();
-                    element.special_data = SpecialElementData::Image(Box::new(image.clone()));
+                    let density = self
+                        .image_sources
+                        .get(&node_id)
+                        .map_or(1.0, |source| source.density);
+                    element.special_data =
+                        SpecialElementData::Image(Box::new(image.with_density(density)));
 
                     // Clear layout cache
                     node.clear_layout_cache();
@@ -3916,6 +3983,17 @@ impl BaseDocument {
 
     pub fn set_viewport_scroll(&mut self, scroll: crate::Point<f64>) {
         self.nodes.set_viewport_scroll(scroll);
+    }
+
+    /// Leave links to other parts of this document to the caller of
+    /// [`Self::take_clicked_fragments`], who has a session history and scripts to care about.
+    pub fn keep_clicked_fragments(&mut self) {
+        self.clicked_fragments = Some(Vec::new());
+    }
+
+    pub fn take_clicked_fragments(&mut self) -> Vec<url::Url> {
+        let urls = self.clicked_fragments.as_mut();
+        urls.map(std::mem::take).unwrap_or_default()
     }
 
     /// Find the node targeted by a URL fragment (the `#...` part of a URL).

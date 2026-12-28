@@ -31,16 +31,15 @@ impl DocumentUrl {
         }
         self.base_url.0.join(raw).ok()
     }
+}
 
-    /// Returns `true` if `other` refers to the same document as this URL, i.e. it is
-    /// identical to this URL except (possibly) for the fragment (`#...`) component.
-    ///
-    /// This is used to decide whether following a link should perform in-page fragment
-    /// navigation (scrolling) rather than a full navigation.
-    pub(crate) fn is_same_document(&self, other: &Url) -> bool {
-        let this: &Url = &self.base_url.0;
-        this[..Position::AfterQuery] == other[..Position::AfterQuery]
-    }
+/// Returns `true` if `other` refers to the same document as `url`, i.e. it is identical
+/// except (possibly) for the fragment (`#...`) component.
+///
+/// This is used to decide whether following a link should perform in-page fragment
+/// navigation (scrolling) rather than a full navigation.
+pub(crate) fn is_same_document(url: &Url, other: &Url) -> bool {
+    url[..Position::AfterQuery] == other[..Position::AfterQuery]
 }
 
 impl Default for DocumentUrl {

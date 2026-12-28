@@ -21,6 +21,7 @@ use crate::cookies::CookieProvider;
 use crate::event_handler::ScriptEventHandler;
 use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
 use crate::frames::{Frame, Page};
+use crate::history::SessionHistory;
 use crate::runtime::scripts::{Order, Phase, ScriptElement};
 use crate::runtime::{FRAME_INTERVAL, ScriptRuntime};
 use crate::state::DomCtx;
@@ -87,6 +88,7 @@ impl ScriptDocument {
 
         let mut doc = BaseDocument::new(config);
         doc.attributes_set_control_state = false;
+        doc.keep_clicked_fragments();
         let mut mutr = doc.mutate();
         parse(&mut mutr, content);
         drop(mutr);
@@ -252,6 +254,19 @@ impl ScriptDocument {
         self
     }
 
+    /// Use the session history of a browser for the page. By default, documents only know the
+    /// entries that they have added themselves.
+    pub fn with_history(self, history: Arc<dyn SessionHistory>) -> Self {
+        {
+            let mut state = self.runtime.ctx.state.borrow_mut();
+            if let Some(inbox) = &state.history_inbox {
+                history.connect(Arc::clone(inbox));
+            }
+            state.history = Some(history);
+        }
+        self
+    }
+
     /// Execute the document's `<script>` elements, then fire the `DOMContentLoaded` and `load`
     /// events.
     ///
@@ -408,7 +423,10 @@ impl ScriptDocument {
     pub fn next_timer_deadline(&self) -> Option<Timestamp> {
         let next = |document: &Self| {
             let state = document.runtime.ctx.state.borrow();
-            match state.messages.is_empty() && state.storage_inbox.is_empty() {
+            let has_nothing = state.messages.is_empty()
+                && state.storage_inbox.is_empty()
+                && state.history_inbox.as_ref().is_none_or(|it| it.is_empty());
+            match has_nothing {
                 true => state.timers.next_deadline(),
                 false => Some(state.clock.now()),
             }
@@ -504,12 +522,21 @@ impl ScriptDocument {
             runtime: &mut self.runtime,
         };
         let state = Rc::clone(&handler.runtime.ctx.state);
-        state.borrow_mut().has_user_activation = matches!(
+        let is_activation = matches!(
             event.data,
             UiEventData::PointerDown(_) | UiEventData::PointerUp(_) | UiEventData::KeyDown(_)
         );
+        {
+            let mut state = state.borrow_mut();
+            state.has_user_activation = is_activation;
+            if is_activation {
+                state.last_activation = Some(Instant::now());
+                state.dialogs = 0;
+            }
+        }
         EventDriver::new(&mut self.inner, handler).handle_ui_event(event);
         state.borrow_mut().has_user_activation = false;
+        self.runtime.go_to_clicked_fragments();
     }
 
     /// Do what this document has to do, without those of frames.
@@ -557,6 +584,11 @@ impl ScriptDocument {
         if self.runtime.report_storage_changes() {
             ran = true;
         }
+        if self.runtime.report_history() {
+            ran = true;
+            ran |= self.flush_pending_dom_events();
+        }
+        self.runtime.go_to_clicked_fragments();
         if self.runtime.deliver_messages() {
             ran = true;
             ran |= self.flush_pending_dom_events();

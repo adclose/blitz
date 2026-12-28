@@ -126,11 +126,11 @@ impl Page {
         let config = inner.frame().filter(|_| parent.is_some());
         // The default base url (set when `DocumentConfig.base_url` is `None`) is a
         // meaningless data url. Treat it as "no base url".
-        let base_url = Some(inner.base_url().clone()).filter(|url| url.scheme() != "data");
+        let base_url = Some(inner.document_url().clone()).filter(|url| url.scheme() != "data");
         let url = match config {
             Some(config) => match config.url {
                 Some(url) => url.to_string(),
-                None => inner.base_url().to_string(),
+                None => inner.document_url().to_string(),
             },
             None => base_url
                 .as_ref()
@@ -456,6 +456,7 @@ impl HtmlParserProvider for FrameParser {
         };
         let mut doc = BaseDocument::new(config);
         doc.attributes_set_control_state = false;
+        doc.keep_clicked_fragments();
         {
             let mut mutator = doc.mutate();
             DocumentHtmlParser::parse_markup_into_mutator(&mut mutator, html);

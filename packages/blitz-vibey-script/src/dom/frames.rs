@@ -411,7 +411,9 @@ fn navigate(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
     };
     if is_allowed {
         let source = RequestSource::Navigation(ctx.frame.origin.clone());
-        let options = NavigationOptions::new(url, None, target.doc_id).with_source(source);
+        let options = NavigationOptions::new(url, None, target.doc_id)
+            .with_source(source)
+            .with_replace(args.get_or_undefined(2).to_boolean());
         let provider = target.doc.borrow().navigation_provider.clone();
         provider.navigate_to(options);
     }
@@ -442,8 +444,10 @@ fn set_url(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsV
     if let Some(url) = args.first() {
         let url = to_rust_string(url, context)?;
         if let Some(url) = ctx.resolve_url(&url) {
-            let mut state = ctx.state.borrow_mut();
-            state.url = url.to_string();
+            ctx.state.borrow_mut().url = url.to_string();
+            if ctx.frame.base_url.is_some() {
+                ctx.doc.borrow_mut().set_document_url(url);
+            }
         }
     }
     let url = ctx.state.borrow().url.clone();

@@ -63,6 +63,9 @@ pub struct NavigationOptions {
 
     /// Where the request for the page comes from
     pub source: RequestSource,
+
+    /// Whether the page takes the place of the current one in the session history
+    pub replace: bool,
 }
 
 impl NavigationOptions {
@@ -75,8 +78,14 @@ impl NavigationOptions {
             method: Method::GET,
             document_resource: Body::Empty,
             source: RequestSource::User,
+            replace: false,
         }
     }
+    pub fn with_replace(mut self, replace: bool) -> Self {
+        self.replace = replace;
+        self
+    }
+
     pub fn with_source(mut self, source: RequestSource) -> Self {
         self.source = source;
         self

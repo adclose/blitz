@@ -103,6 +103,11 @@ anything else, use upstream. The licenses are unchanged.
   change the attributes any more, and changing the attributes doesn't replace what the user has entered.
 - `childNodes`, `children`, `getElementsByTagName()` and so on follow the document. They are native objects, thanks to
   an addition to our fork of Boa.
+- The session history: `history.pushState()` adds entries for the back and forward buttons, and going to them fires
+  `popstate` without loading the page again. The state is kept as JSON for when the page is loaded again.
+- `<base>` elements, `srcset`, `sizes` and `<picture>`, and images that scripts load ahead of time.
+- `navigator`, `performance`, `screen`, `alert()` and `confirm()`, `XMLSerializer`, pointer capture and many properties of
+  documents and elements. Pages can write to the clipboard after a click, but not read it. There is no `prompt()` yet.
 - International domain names.
 - Selectors like `svg[viewBox]` and `linearGradient` match SVG elements.
 - Setting a style property to the value that it already has doesn't restyle the element.

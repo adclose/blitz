@@ -12,7 +12,6 @@ use blitz_traits::events::BlitzResizeEvent;
 use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
 use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string};
-use url::Url;
 
 use crate::clock::ScriptClock;
 use crate::dom::frames::Message;
@@ -128,6 +127,10 @@ pub(crate) struct RuntimeState {
     /// The document's single JS Selection wrapper.
     pub selection: Option<JsObject>,
     /// Event listeners registered on nodes, keyed by node id then event type.
+    /// When the user last clicked or pressed a key, which allows the page to do more
+    pub last_activation: Option<web_time::Instant>,
+    /// How many dialogs the page has shown since then
+    pub dialogs: u32,
     /// `NodeList.prototype`
     pub node_list_proto: Option<JsObject>,
     /// `HTMLCollection.prototype`
@@ -161,8 +164,6 @@ pub(crate) struct RuntimeState {
     /// exception, so that exceptions thrown by `error` handlers themselves are
     /// only recorded and not re-dispatched
     pub dispatching_error_event: bool,
-    /// The document base URL, against which `fetch()` URLs are resolved
-    pub base_url: Option<Url>,
     /// Fetcher backing `fetch()` (shared with `<script src>` and module loading)
     pub fetcher: Option<Rc<RefCell<Box<dyn ScriptFetcher>>>>,
     /// The requests that `fetch()` has made over the network
@@ -212,6 +213,11 @@ pub(crate) struct RuntimeState {
     pub storage_areas: [Option<StorageArea>; 2],
     /// The changes that other documents have made to it
     pub storage_inbox: Arc<StorageInbox>,
+    /// The session history, which that of the browser replaces for the page itself
+    pub history: Option<Arc<dyn crate::history::SessionHistory>>,
+    /// The entries of the history that the user or a script goes to
+    pub history_inbox: Option<Arc<crate::history::HistoryInbox>>,
+    pub history_callback: Option<JsObject>,
     pub is_subscribed_to_storage: bool,
     /// Passes on such changes
     pub storage_callback: Option<JsObject>,
@@ -288,13 +294,17 @@ impl DomCtx {
     }
 
     pub fn new(frame: Rc<Frame>, clock: ScriptClock, waker: Arc<Mutex<Option<Waker>>>) -> Self {
+        let inbox = Arc::new(crate::history::HistoryInbox::new(Arc::clone(&waker)));
+        let history = crate::history::LocalHistory::default();
+        crate::history::SessionHistory::connect(&history, Arc::clone(&inbox));
         let state = RuntimeState {
+            history: Some(Arc::new(history)),
+            history_inbox: Some(inbox),
             time_origin: clock.now(),
             clock,
             network_requests: NetworkRequests::new(Arc::clone(&waker)),
             storage_inbox: Arc::new(StorageInbox::new(Arc::clone(&waker))),
             waker,
-            base_url: frame.base_url.clone(),
             url: frame.url.clone(),
             ..Default::default()
         };

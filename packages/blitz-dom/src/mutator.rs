@@ -533,6 +533,8 @@ impl DocumentMutator<'_> {
                 set_input_checked_state(element, value.to_string());
             }
         } else if (tag, attr) == tag_and_attr!("img", "src")
+            || (tag, attr) == tag_and_attr!("img", "srcset")
+            || (tag, attr) == tag_and_attr!("img", "sizes")
             || (cfg!(feature = "svg")
                 && matches!(
                     element.name.expanded(),
@@ -541,6 +543,8 @@ impl DocumentMutator<'_> {
                 && *attr == local_name!("href"))
         {
             self.load_image(node_id);
+        } else if (tag, attr) == tag_and_attr!("base", "href") && node_is_in_document {
+            self.doc.update_base_element();
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.load_custom_paint_src(node_id);
         } else if (tag, attr) == tag_and_attr!("link", "href")
@@ -712,6 +716,8 @@ impl DocumentMutator<'_> {
             if attribute_sets_checked {
                 element.set_checkbox_input_checked(false);
             }
+        } else if (tag, attr) == tag_and_attr!("base", "href") && node_is_in_document {
+            self.doc.update_base_element();
         } else if (tag, attr) == tag_and_attr!("canvas", "src") {
             self.recompute_is_animating = true;
         } else if (tag, attr) == tag_and_attr!("link", "href") {
@@ -719,9 +725,11 @@ impl DocumentMutator<'_> {
         } else if (tag, attr) == tag_and_attr!("iframe", "srcdoc") && node_is_in_document {
             // Fall back to loading from the `src` attribute (if any)
             self.load_iframe(node_id);
-        } else if (tag, attr) == tag_and_attr!("img", "src") && node_is_in_document {
-            self.doc.remove_pending_image_waiter(node_id);
-            self.doc.nodes[node_id].clear_image_data();
+        } else if ((tag, attr) == tag_and_attr!("img", "src")
+            || (tag, attr) == tag_and_attr!("img", "srcset"))
+            && node_is_in_document
+        {
+            self.load_image(node_id);
         }
         if selection_changed {
             self.doc
@@ -1435,7 +1443,7 @@ impl<'doc> DocumentMutator<'doc> {
         let mut ops = mem::take(&mut self.eager_op_queue);
         for op in ops.drain(0..) {
             match op {
-                SpecialOp::LoadImage(node_id) => self.load_image(node_id),
+                SpecialOp::LoadImage(node_id) => self.load_new_image(node_id),
                 SpecialOp::LoadIframe(node_id) => self.load_iframe(node_id),
                 SpecialOp::LoadStylesheet(node_id) => self.load_linked_stylesheet(node_id),
                 SpecialOp::UnloadStylesheet(node_id) => self.unload_stylesheet(node_id),
@@ -1453,6 +1461,7 @@ impl<'doc> DocumentMutator<'doc> {
 
     fn process_added_subtree(&mut self, node_id: NodeId) {
         let mut disableable_nodes = Vec::new();
+        let mut has_base = false;
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             let node = &mut doc.nodes[node_id];
             node.flags.set(NodeFlags::IS_IN_DOCUMENT, true);
@@ -1495,6 +1504,7 @@ impl<'doc> DocumentMutator<'doc> {
             }
             match tag {
                 "title" => self.title_node = Some(node_id),
+                "base" => has_base = true,
                 "form" => {
                     self.form_nodes.insert(node_id);
                 }
@@ -1533,6 +1543,9 @@ impl<'doc> DocumentMutator<'doc> {
                 }
             }
         });
+        if has_base {
+            self.doc.update_base_element();
+        }
 
         for node_id in disableable_nodes {
             self.doc.refresh_disabled_state(node_id);
@@ -1558,8 +1571,13 @@ impl<'doc> DocumentMutator<'doc> {
     fn process_removed_subtree(&mut self, node_id: NodeId) {
         let fieldset = self.disabled_fieldset_of_legend(node_id);
         self.fieldsets_with_new_legend.extend(fieldset);
+        let mut has_base = false;
         self.doc.iter_subtree_mut(node_id, |node_id, doc| {
             doc.reset_node_scroll_state(node_id);
+            has_base |= doc.has_base_element
+                && doc.nodes[node_id]
+                    .data
+                    .is_element_with_tag_name(&local_name!("base"));
             if !doc.anchor_index.is_empty() {
                 let node = &doc.nodes[node_id];
                 doc.anchor_index.remove(node_id);
@@ -1639,6 +1657,9 @@ impl<'doc> DocumentMutator<'doc> {
                 SpecialElementData::None => {}
             }
         });
+        if has_base {
+            self.doc.update_base_element();
+        }
 
         self.flush_eager_ops();
     }
@@ -1775,6 +1796,32 @@ impl<'doc> DocumentMutator<'doc> {
 
     /// Load the image of an `<img>`, or the href of an SVG `<image>` or `<feImage>`,
     /// which usvg reads from the image cache when parsing the `<svg>`.
+    /// Load the image of an `<img>` that isn't in the document, as scripts do ahead of time.
+    ///
+    /// This is up to the caller, as those in other documents of a script mustn't load anything.
+    pub fn load_detached_image(&mut self, target_id: NodeId) {
+        let is_image = self.doc.get_node(target_id).is_some_and(|node| {
+            !node.flags.is_in_document()
+                && node
+                    .element_data()
+                    .is_some_and(|element| element.is_html_img())
+        });
+        if is_image {
+            self.load_image(target_id);
+        }
+    }
+
+    /// Load the image of an element that has been added to the document, unless a script has
+    /// already made it do so.
+    fn load_new_image(&mut self, target_id: NodeId) {
+        let source = self.doc.select_image_source(target_id);
+        let is_known =
+            source.is_some() && self.doc.image_sources.get(&target_id) == source.as_ref();
+        if !is_known {
+            self.load_image(target_id);
+        }
+    }
+
     fn load_image(&mut self, target_id: NodeId) {
         self.doc.remove_pending_image_waiter(target_id);
 
@@ -1782,12 +1829,19 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         };
         let is_html_img = element.is_html_img();
-        let raw_src = element.image_source_attr();
-        let has_src = raw_src.is_some();
-        let Some(src) = raw_src
-            .filter(|src| !src.is_empty())
-            .and_then(|src| self.doc.resolve_url(src))
-        else {
+        let has_src = ["src", "srcset"]
+            .iter()
+            .any(|name| element.has_attr(LocalName::from(*name)));
+        let source = self.doc.select_image_source(target_id);
+        match &source {
+            Some(source) => {
+                self.doc.image_sources.insert(target_id, source.clone());
+            }
+            None => {
+                self.doc.image_sources.remove(&target_id);
+            }
+        }
+        let Some(source) = source else {
             if is_html_img {
                 self.doc.nodes[target_id].clear_image_data();
                 if has_src {
@@ -1802,13 +1856,14 @@ impl<'doc> DocumentMutator<'doc> {
             return;
         };
 
+        let src = source.url;
         // Check cache first
         if let Some(cached_image) = self.doc.image_cache.get(src.as_str()) {
             #[cfg(feature = "tracing")]
             tracing::info!("Loading image {src} from cache");
             let node = &mut self.doc.nodes[target_id];
             node.element_data_mut().unwrap().special_data =
-                SpecialElementData::Image(Box::new(cached_image.clone()));
+                SpecialElementData::Image(Box::new(cached_image.with_density(source.density)));
             node.clear_layout_cache();
             node.insert_damage(ALL_DAMAGE);
             if is_html_img {

@@ -115,6 +115,7 @@ fn set_src(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
     let value = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
     if reflects_src(&ctx, node_id) {
         write_attr(&ctx, node_id, "src", &value);
+        super::node::load_detached_image(&ctx, node_id);
         // A script that had no content so far runs now.
         super::node::run_inserted_scripts(&ctx, &[node_id], context);
     }
@@ -125,7 +126,7 @@ fn set_src(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
 /// `None` if the attribute is missing or does not parse
 fn resolved_url(ctx: &DomCtx, node_id: NodeId) -> Option<Url> {
     let href = read_attr(ctx, node_id, "href")?;
-    let base_url = ctx.state.borrow().base_url.clone();
+    let base_url = ctx.base_url();
     match base_url {
         Some(base) => base.join(&href).ok(),
         None => Url::parse(&href).ok(),

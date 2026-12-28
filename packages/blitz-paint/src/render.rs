@@ -1504,8 +1504,8 @@ impl ElementCx<'_, '_> {
                 height: content_box.height() as f32,
             };
             let object_size = taffy::Size {
-                width: image.width as f32,
-                height: image.height as f32,
+                width: image.width as f32 / image.density,
+                height: image.height as f32 / image.density,
             };
             let paint_size = compute_object_fit(container_size, Some(object_size), object_fit);
 

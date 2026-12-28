@@ -11,7 +11,11 @@ use linebender_resource_handle::Blob;
 
 use crate::StdNetProvider;
 use crate::favicon::favicon_candidate;
-use crate::history::{BrowserNavProvider, History, NewTabRequests, SyncStore};
+#[cfg(feature = "javascript")]
+use crate::history::PageHistory;
+use crate::history::{
+    BrowserNavProvider, History, HistoryNav as _, LoadId, NewTabRequests, SyncStore,
+};
 
 pub enum DocumentLoaderStatus {
     Loading,
@@ -40,13 +44,17 @@ pub struct DocumentLoader {
     pub history: SyncStore<History>,
     pub reload_generation: Signal<u64>,
     current_abort: Mutex<Option<AbortController>>,
+    #[cfg(feature = "javascript")]
     tab_storage: TabStorage,
+    /// The history as the scripts of the current page see it
+    #[cfg(feature = "javascript")]
+    page_history: Mutex<Option<Arc<PageHistory>>>,
 }
 
 /// The `sessionStorage` of the tab
+#[cfg(feature = "javascript")]
 #[derive(Clone, Default)]
 struct TabStorage {
-    #[cfg(feature = "javascript")]
     session: blitz_vibey_script::Storage,
 }
 
@@ -90,7 +98,10 @@ impl DocumentLoader {
             history,
             reload_generation: Signal::new(0),
             current_abort: Mutex::new(None),
+            #[cfg(feature = "javascript")]
             tab_storage: TabStorage::default(),
+            #[cfg(feature = "javascript")]
+            page_history: Mutex::default(),
         }
     }
 
@@ -104,6 +115,15 @@ impl DocumentLoader {
         *self.reload_generation.read()
     }
 
+    /// The current entry of the history is another one. If it is of the same document, this shows
+    /// it there.
+    pub fn show_history_entry(&self) {
+        #[cfg(feature = "javascript")]
+        if let Some(history) = &*self.page_history.lock().unwrap() {
+            history.show_current();
+        }
+    }
+
     pub fn abort_current(&self) {
         if let Some(controller) = self.current_abort.lock().unwrap().take() {
             controller.abort();
@@ -115,6 +135,7 @@ impl DocumentLoader {
     pub async fn load_document(
         &self,
         req: Request,
+        load: LoadId,
         page_viewport: impl Fn() -> Option<Viewport>,
     ) -> LoadedDocument {
         let net_provider = Arc::clone(&self.net_provider);
@@ -139,6 +160,10 @@ impl DocumentLoader {
             Ok((resolved_url, bytes)) => {
                 tracing::info!("Loaded {}", resolved_url);
                 let base_url = resolved_url.clone();
+                // The page may be somewhere else after redirects. Forms don't show it either.
+                if let Ok(url) = Url::parse(&resolved_url) {
+                    history.set_url(load, &url);
+                }
                 let config = make_doc_config(
                     Some(resolved_url),
                     Arc::clone(&net_provider),
@@ -157,8 +182,7 @@ impl DocumentLoader {
                 };
 
                 let (document, parsed_title, favicon_url) =
-                    build_page_document(html, config, &net_provider, &signal, &self.tab_storage)
-                        .await;
+                    self.build_page_document(html, config, &signal, load).await;
                 let favicon_candidate =
                     favicon_candidate(base_url.as_str(), favicon_url.as_deref());
                 LoadedDocument {
@@ -213,74 +237,81 @@ impl Drop for DocumentLoader {
     }
 }
 
-/// Build the document for a loaded page (without JavaScript support), returning
-/// the document, its title, and its favicon URL (if any).
-#[cfg(not(feature = "javascript"))]
-async fn build_page_document(
-    html: &str,
-    config: DocumentConfig,
-    _net_provider: &Arc<StdNetProvider>,
-    _signal: &AbortSignal,
-    _tab_storage: &TabStorage,
-) -> (SubDocumentAttr, String, Option<String>) {
-    let document = HtmlDocument::from_markup(html, config).into_inner();
-    let title = document
-        .find_title_node()
-        .map(|n| n.text_content())
-        .unwrap_or_default();
-    let favicon_url = document.favicon_url();
-    (SubDocumentAttr::new(document), title, favicon_url)
-}
-
-/// Build the document for a loaded page with JavaScript enabled: parse the page
-/// into a `ScriptDocument`, prefetch external script sources through the
-/// browser's net provider (so caching/cookies apply), then execute the
-/// document's scripts.
-#[cfg(feature = "javascript")]
-async fn build_page_document(
-    html: &str,
-    config: DocumentConfig,
-    net_provider: &Arc<StdNetProvider>,
-    signal: &AbortSignal,
-    tab_storage: &TabStorage,
-) -> (SubDocumentAttr, String, Option<String>) {
-    use blitz_dom::Document as _;
-    use blitz_vibey_script::ScriptDocument;
-
-    let mut document = ScriptDocument::from_markup(html, config);
-    // These run once they are there, which the page doesn't wait for.
-    document.preload_scripts();
-
-    // The `ScriptFetcher` API is synchronous, so prefetch external script
-    // sources asynchronously and serve them from memory.
-    let requests = {
-        let inner = document.inner();
-        let urls = document.external_script_urls();
-        urls.into_iter()
-            .map(|url| inner.build_request(url).signal(signal.clone()))
-            .collect()
-    };
-    let scripts = fetch_scripts(requests, net_provider).await;
-
-    let document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
-    #[cfg(feature = "cookies")]
-    let document = document.with_cookie_provider(PageCookies(Arc::clone(net_provider.cookies())));
-    let local_storage = crate::saved_storage::SavedStorage::get().storage();
-    let mut document = document.with_storage(local_storage, tab_storage.session.clone());
-    document.execute_scripts();
-    for error in document.take_js_errors() {
-        tracing::error!("blitz-vibey-script: {error}");
+impl DocumentLoader {
+    /// Build the document for a loaded page (without JavaScript support), returning
+    /// the document, its title, and its favicon URL (if any).
+    #[cfg(not(feature = "javascript"))]
+    async fn build_page_document(
+        &self,
+        html: &str,
+        config: DocumentConfig,
+        _signal: &AbortSignal,
+        _load: LoadId,
+    ) -> (SubDocumentAttr, String, Option<String>) {
+        let document = HtmlDocument::from_markup(html, config).into_inner();
+        let title = document
+            .find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default();
+        let favicon_url = document.favicon_url();
+        (SubDocumentAttr::new(document), title, favicon_url)
     }
 
-    let inner = document.inner();
-    let title = inner
-        .find_title_node()
-        .map(|n| n.text_content())
-        .unwrap_or_default();
-    let favicon_url = inner.favicon_url();
-    drop(inner);
+    /// Build the document for a loaded page with JavaScript enabled: parse the page
+    /// into a `ScriptDocument`, prefetch external script sources through the
+    /// browser's net provider (so caching/cookies apply), then execute the
+    /// document's scripts.
+    #[cfg(feature = "javascript")]
+    async fn build_page_document(
+        &self,
+        html: &str,
+        config: DocumentConfig,
+        signal: &AbortSignal,
+        load: LoadId,
+    ) -> (SubDocumentAttr, String, Option<String>) {
+        use blitz_dom::Document as _;
+        use blitz_vibey_script::ScriptDocument;
 
-    (SubDocumentAttr::new(document), title, favicon_url)
+        let net_provider = &self.net_provider;
+        let mut document = ScriptDocument::from_markup(html, config);
+        // These run once they are there, which the page doesn't wait for.
+        document.preload_scripts();
+
+        // The `ScriptFetcher` API is synchronous, so prefetch external script
+        // sources asynchronously and serve them from memory.
+        let requests = {
+            let inner = document.inner();
+            let urls = document.external_script_urls();
+            urls.into_iter()
+                .map(|url| inner.build_request(url).signal(signal.clone()))
+                .collect()
+        };
+        let scripts = fetch_scripts(requests, net_provider).await;
+
+        let document = document.with_fetcher(PrefetchedScriptFetcher { scripts });
+        #[cfg(feature = "cookies")]
+        let document =
+            document.with_cookie_provider(PageCookies(Arc::clone(net_provider.cookies())));
+        let local_storage = crate::saved_storage::SavedStorage::get().storage();
+        let document = document.with_storage(local_storage, self.tab_storage.session.clone());
+        let history = Arc::new(PageHistory::new(self.history, load));
+        *self.page_history.lock().unwrap() = Some(Arc::clone(&history));
+        let mut document = document.with_history(history);
+        document.execute_scripts();
+        for error in document.take_js_errors() {
+            tracing::error!("blitz-vibey-script: {error}");
+        }
+
+        let inner = document.inner();
+        let title = inner
+            .find_title_node()
+            .map(|n| n.text_content())
+            .unwrap_or_default();
+        let favicon_url = inner.favicon_url();
+        drop(inner);
+
+        (SubDocumentAttr::new(document), title, favicon_url)
+    }
 }
 
 /// Fetch scripts, all at the same time. The document still runs them in order.

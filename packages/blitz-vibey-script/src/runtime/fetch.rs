@@ -299,11 +299,8 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
 
     let needs_preflight = options.get(4, context)?.to_boolean();
 
-    let (base_url, fetcher) = {
-        let state = ctx.state.borrow();
-        (state.base_url.clone(), state.fetcher.clone())
-    };
-    let url = match &base_url {
+    let fetcher = ctx.state.borrow().fetcher.clone();
+    let url = match ctx.base_url() {
         Some(base) => base.join(&input),
         None => Url::parse(&input),
     }
@@ -329,7 +326,7 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     let may_use_fetcher = if is_http {
         matches!(method.as_str(), "GET" | "HEAD") && ctx.frame.origin == url.origin()
     } else {
-        ctx.frame.may_read_files && document_may_load(base_url.as_ref(), &url)
+        ctx.frame.may_read_files && document_may_load(ctx.frame.base_url.as_ref(), &url)
     };
     let result = match fetcher {
         Some(fetcher) if may_use_fetcher => fetcher.borrow().fetch_bytes(&url),

@@ -44,6 +44,13 @@ pub trait ShellProvider: Send + Sync + 'static {
         vec![]
     }
 
+    /// Show a message of a page, and wait for the answer. Returns `None` if the user cancels it,
+    /// or if there is no way to show it, and otherwise the text of a prompt.
+    fn show_page_dialog(&self, dialog: &PageDialog) -> Option<String> {
+        let _ = dialog;
+        None
+    }
+
     // Window chrome controls, for documents that draw their own titlebar
     // (e.g. a frameless window with an HTML titlebar).
     fn request_window_close(&self) {}
@@ -158,6 +165,25 @@ impl Viewport {
 }
 
 /// Filter provided by the dom for an file picker
+/// What a page shows with `alert()`, `confirm()` or `prompt()`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageDialog {
+    /// Says which page it is from
+    pub title: String,
+    pub message: String,
+    pub kind: PageDialogKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageDialogKind {
+    Alert,
+    Confirm,
+    /// Asks for text
+    Prompt {
+        value: String,
+    },
+}
+
 pub struct FileDialogFilter {
     pub name: String,
     pub extensions: Vec<String>,

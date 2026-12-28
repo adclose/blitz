@@ -947,9 +947,14 @@ pub(crate) fn handle_click(
                                 doc.navigate_iframe(iframe, options);
                             } else if target == NavigationTarget::Self_
                                 && url.fragment().is_some()
-                                && doc.url.is_same_document(&url)
+                                && crate::url::is_same_document(doc.document_url(), &url)
                             {
-                                doc.scroll_to_fragment(url.fragment().unwrap_or_default());
+                                match &mut doc.clicked_fragments {
+                                    Some(urls) => urls.push(url),
+                                    None => {
+                                        doc.scroll_to_fragment(url.fragment().unwrap_or_default());
+                                    }
+                                }
                             } else {
                                 doc.navigation_provider.navigate_to(
                                     NavigationOptions::new(url, None, doc.id())

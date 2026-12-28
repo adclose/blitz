@@ -354,6 +354,9 @@ pub(super) fn set_attribute(
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().set_attribute(node_id, qual_name, &value);
     drop(doc);
+    if matches!(&*name, "src" | "srcset") {
+        crate::dom::node::load_detached_image(&ctx, node_id);
+    }
     if name == "src" {
         // A script that had no content so far runs now.
         crate::dom::node::run_inserted_scripts(&ctx, &[node_id], context);
