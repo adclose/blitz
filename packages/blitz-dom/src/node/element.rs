@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::animated_image::AnimatedImage;
 use crate::layout::multicol::{BoxPiece, ColumnRule};
+use crate::layout::subgrid::SubgridTracks;
 use crate::stylo::PresentationalHints;
 use crate::stylo::author_parser_context;
 use style::Atom;
@@ -100,6 +101,8 @@ pub struct ElementData {
     /// The widths of the borders of a table or of one of its cells, by physical side, if they
     /// collapse
     pub collapsed_border: Option<Box<taffy::Rect<f32>>>,
+    /// The tracks of the grid around this one that it uses
+    pub subgrid_tracks: Option<Box<SubgridTracks>>,
     /// The pieces of a box that is in several columns
     pub pieces: Option<Box<[BoxPiece]>>,
     /// The lines between the columns of a multi-column container
@@ -365,6 +368,7 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             collapsed_border: self.collapsed_border.clone(),
+            subgrid_tracks: None,
             pieces: None,
             column_rules: None,
             first_letter: None,
@@ -552,6 +556,7 @@ impl ElementData {
             inline_layout_data: None,
             list_item_data: None,
             collapsed_border: None,
+            subgrid_tracks: None,
             pieces: None,
             column_rules: None,
             first_letter: None,

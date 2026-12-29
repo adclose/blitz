@@ -427,6 +427,10 @@ impl BaseDocument {
                     DisplayInside::Grid | DisplayInside::GridLanes
                 ) =>
             {
+                let is_columns = property_name == "grid-template-columns";
+                if let Some(names) = crate::layout::subgrid::line_names(node, is_columns) {
+                    return names;
+                }
                 let track_list =
                     node.element_data()
                         .and_then(|data| match &data.detailed_layout_info {

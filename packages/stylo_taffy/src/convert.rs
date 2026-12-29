@@ -866,7 +866,7 @@ pub fn grid_template_tracks(
             })
             .collect(),
 
-        // TODO: Implement subgrid
+        // See `subgrid.rs` in blitz-dom
         stylo::GenericGridTemplateComponent::Subgrid(_) => Vec::new(),
     }
 }
@@ -882,7 +882,7 @@ pub fn grid_template_line_names(
             Some(crate::wrapper::StyloLineNameIter::new(&list.line_names))
         }
 
-        // TODO: Implement subgrid
+        // See `subgrid.rs` in blitz-dom
         stylo::GenericGridTemplateComponent::Subgrid(_) => None,
     }
 }

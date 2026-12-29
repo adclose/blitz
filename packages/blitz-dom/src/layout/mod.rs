@@ -47,6 +47,7 @@ pub(crate) mod paint_tree;
 pub(crate) mod replaced;
 pub(crate) mod round;
 mod select;
+pub(crate) mod subgrid;
 pub(crate) mod table;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
@@ -295,6 +296,21 @@ impl LayoutPassState<'_> {
         #[cfg(not(feature = "writing-mode"))]
         {
             node.layout_style()
+        }
+    }
+
+    /// A style in the axes of the algorithm that is currently running
+    pub(crate) fn taffy_style_of(
+        &self,
+        style: &style::properties::ComputedValues,
+    ) -> taffy::Style<Atom> {
+        #[cfg(feature = "writing-mode")]
+        {
+            stylo_taffy::to_taffy_style_in(style, self.layout_wm)
+        }
+        #[cfg(not(feature = "writing-mode"))]
+        {
+            stylo_taffy::to_taffy_style(style)
         }
     }
 
@@ -800,6 +816,10 @@ impl LayoutPassState<'_> {
                             compute_flexbox_layout(tree, node_id, inputs)
                         })
                     }
+                    Display::Grid if subgrid::has_subgrid(self, dom_node_id(node_id)) => self
+                        .with_preferred_height(node_id, inputs, |tree, inputs| {
+                            subgrid::compute_subgrid_layout(tree, node_id, inputs)
+                        }),
                     Display::Grid => self.with_preferred_height(node_id, inputs, |tree, inputs| {
                         compute_grid_layout(tree, node_id, inputs)
                     }),
