@@ -20,7 +20,7 @@ use super::{
     node_wrapper, to_rust_string,
 };
 use crate::frames::{Frame, Page, TOP, WindowId, has_frame_realms};
-use crate::runtime::report_js_error;
+use crate::runtime::{EventTarget, report_js_error};
 use crate::state::DomCtx;
 
 /// The functions that the bootstrap script gets, in this order
@@ -215,6 +215,9 @@ fn adopt(value: &JsValue, ctx: &DomCtx) -> JsResult<()> {
             }
             if let Some(listeners) = from.node_listeners.remove(&old) {
                 to.node_listeners.insert(new, listeners);
+            }
+            if let Some(handlers) = from.handlers.remove(&EventTarget::Node(old)) {
+                to.handlers.insert(EventTarget::Node(new), handlers);
             }
             if from.started_scripts.remove(&old) {
                 to.started_scripts.insert(new);

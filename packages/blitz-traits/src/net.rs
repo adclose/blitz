@@ -334,6 +334,7 @@ impl Serialize for Entry {
         match &self.value {
             EntryValue::String(s) => serializer.serialize_element(s)?,
             EntryValue::File(p) => serializer.serialize_element(p.to_str().unwrap_or_default())?,
+            EntryValue::Blob { name, .. } => serializer.serialize_element(name)?,
             EntryValue::EmptyFile => serializer.serialize_element("")?,
         }
         serializer.end()
@@ -344,6 +345,12 @@ impl Serialize for Entry {
 pub enum EntryValue {
     String(String),
     File(PathBuf),
+    /// A file that a script has made
+    Blob {
+        name: String,
+        content_type: String,
+        bytes: Bytes,
+    },
     EmptyFile,
 }
 impl AsRef<str> for EntryValue {
@@ -351,6 +358,7 @@ impl AsRef<str> for EntryValue {
         match self {
             EntryValue::String(s) => s,
             EntryValue::File(p) => p.to_str().unwrap_or_default(),
+            EntryValue::Blob { name, .. } => name,
             EntryValue::EmptyFile => "",
         }
     }

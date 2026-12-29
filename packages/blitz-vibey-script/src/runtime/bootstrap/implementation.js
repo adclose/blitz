@@ -98,4 +98,18 @@
         Object.defineProperty(XMLDocument.prototype, Symbol.toStringTag, { value: "XMLDocument", configurable: true });
         expose("XMLDocument", XMLDocument);
         expose("HTMLDocument", Document);
+
+        // `on<event>` attributes can use functions of the page that are called like these methods.
+        const unscopables = ["append", "prepend", "replaceChildren"];
+        const ofChildren = ["after", "before", "remove", "replaceWith"];
+        for (const [proto, names] of [
+            [documentProto, unscopables],
+            [DocumentFragment.prototype, unscopables],
+            [Element.prototype, [...unscopables, ...ofChildren, "slot"]],
+            [CharacterData.prototype, ofChildren],
+            [DocumentType.prototype, ofChildren],
+        ]) {
+            const value = Object.assign(Object.create(null), Object.fromEntries(names.map((it) => [it, true])));
+            Object.defineProperty(proto, Symbol.unscopables, { value, configurable: true });
+        }
     }

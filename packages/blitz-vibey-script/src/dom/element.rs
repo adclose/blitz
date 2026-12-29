@@ -8,7 +8,7 @@ use super::collections::{Query, live_list};
 use super::{define_accessor, define_method, dom_ctx, js_str, this_node_id};
 
 mod attributes;
-mod form_controls;
+pub(crate) mod form_controls;
 mod geometry;
 mod interfaces;
 mod markup;
@@ -72,6 +72,7 @@ pub(crate) fn init_element_proto(proto: &JsObject, context: &mut Context) {
         Some(markup::set_outer_html),
         context,
     );
+    super::node::init_child_methods(proto, context);
     define_accessor(proto, "children", Some(children), None, context);
     define_accessor(
         proto,
@@ -322,12 +323,12 @@ pub(crate) fn init_html_element_proto(proto: &JsObject, context: &mut Context) {
     reflect!("title", "title", proto, context);
     reflect!("lang", "lang", proto, context);
     reflect!("accessKey", "accesskey", proto, context);
-    // The setter is approximated with `textContent` semantics (no `<br>` insertion)
+    // `bootstrap/interfaces.js` has the setters.
     define_accessor(
         proto,
         "innerText",
         Some(markup::get_inner_text),
-        Some(super::node::set_text_content),
+        None,
         context,
     );
     // The `outerText` getter is the same as `innerText`'s

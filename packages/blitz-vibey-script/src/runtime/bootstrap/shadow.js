@@ -1,9 +1,11 @@
     // https://dom.spec.whatwg.org/#interface-shadowroot
+    let shadowRootOf;
     {
         const [
             attach, describe, claim, assignedSlot, assignedNodes, assign, activeElement, adopt,
             constructSheet, replaceSheet, sheetOwners,
         ] = __blitz_shadow;
+        shadowRootOf = (element) => describe(element)?.[0] ?? null;
         const elementsAt = __blitz_elements_from_point;
         const define = (proto, properties) => {
             const descriptors = Object.getOwnPropertyDescriptors(properties);

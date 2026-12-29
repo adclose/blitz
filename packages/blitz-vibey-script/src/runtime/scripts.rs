@@ -450,7 +450,6 @@ impl ScriptRuntime {
             } else {
                 self.set_phase(Phase::Complete);
                 self.set_ready_state(ReadyState::Complete);
-                self.install_body_onload_attribute();
                 self.dispatch_window_event("load");
             }
         }

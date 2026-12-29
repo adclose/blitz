@@ -706,6 +706,18 @@ impl ReqwestExt for RequestBuilder {
                                 .file(name, path_buf)
                                 .await
                                 .expect("Couldn't read form file from disk"),
+                            EntryValue::Blob {
+                                name: file_name,
+                                content_type,
+                                bytes,
+                            } => {
+                                let part = || {
+                                    let part = reqwest::multipart::Part::bytes(bytes.to_vec());
+                                    part.file_name(file_name.clone())
+                                };
+                                let typed = part().mime_str(&content_type);
+                                form.part(name, typed.unwrap_or_else(|_| part()))
+                            }
                             EntryValue::EmptyFile => form.part(
                                 name,
                                 reqwest::multipart::Part::bytes(&[])

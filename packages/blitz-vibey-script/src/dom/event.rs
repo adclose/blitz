@@ -6,7 +6,6 @@ use blitz_dom::NodeId;
 use blitz_traits::events::{
     BlitzDataTransferArc, BlitzKeyEvent, BlitzPointerEvent, BlitzWheelDelta, DomEvent, DomEventData,
 };
-use blitz_traits::time::Timestamp;
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::value::JsValue;
@@ -14,7 +13,7 @@ use boa_engine::{Context, Finalize, JsData, JsNativeError, JsResult, Trace};
 use keyboard_types::Modifiers;
 
 use super::{define_accessor, define_method, define_value, js_str, to_rust_string};
-use crate::state::DomCtx;
+use crate::state::{DomCtx, rounded_millis};
 
 /// Native data attached to JS `Event` objects. Tracks the flags set by
 /// `preventDefault` / `stopPropagation` so they can be read back after dispatch.
@@ -199,10 +198,8 @@ pub(crate) fn create_event(
     target: &JsValue,
     context: &mut Context,
 ) -> JsObject {
-    let timestamp = ctx.doc.borrow().frame_time();
-    create_event_at(
-        ctx, event_type, bubbles, cancelable, target, timestamp, context,
-    )
+    let time = ctx.state.borrow().script_time();
+    create_event_at(ctx, event_type, bubbles, cancelable, target, time, context)
 }
 
 pub(crate) fn create_event_at(
@@ -211,7 +208,7 @@ pub(crate) fn create_event_at(
     bubbles: bool,
     cancelable: bool,
     target: &JsValue,
-    timestamp: Timestamp,
+    millis: f64,
     context: &mut Context,
 ) -> JsObject {
     let proto = ctx.state.borrow().protos().event.clone();
@@ -236,13 +233,7 @@ pub(crate) fn create_event_at(
     define_value(&event, "composed", JsValue::from(false), context);
     define_value(&event, "isTrusted", JsValue::from(true), context);
     define_value(&event, "eventPhase", JsValue::from(2), context);
-    let elapsed = timestamp - ctx.doc.borrow().time_origin();
-    define_value(
-        &event,
-        "timeStamp",
-        JsValue::from(elapsed.as_secs_f64() * 1000.0),
-        context,
-    );
+    define_value(&event, "timeStamp", JsValue::from(millis), context);
     event
 }
 
@@ -520,13 +511,14 @@ pub(crate) fn create_event_for_dom_event(
     target: &JsValue,
     context: &mut Context,
 ) -> JsObject {
+    let elapsed = dom_event.timestamp - ctx.doc.borrow().time_origin();
     let event = create_event_at(
         ctx,
         dom_event.name(),
         dom_event.bubbles,
         dom_event.cancelable,
         target,
-        dom_event.timestamp,
+        rounded_millis(elapsed),
         context,
     );
     if !dom_event.is_trusted() {

@@ -1,5 +1,6 @@
 //! Element attributes and reflected HTML attributes.
 
+use crate::dom::event_handlers::attribute_changed;
 use crate::dom::{dom_ctx, dom_exception, this_node_id};
 use crate::dom::{js_str, to_rust_string};
 use crate::state::DomCtx;
@@ -167,8 +168,12 @@ pub(super) fn remove_attribute_ns(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     if let Some(attr) = find_attr_ns(this, args, context)? {
-        let mut doc = ctx.doc.borrow_mut();
-        doc.mutate().clear_attribute(node_id, attr.name);
+        let name = attr.name.local.clone();
+        ctx.doc
+            .borrow_mut()
+            .mutate()
+            .clear_attribute(node_id, attr.name);
+        attribute_changed(&ctx, node_id, &name, None);
     }
     Ok(JsValue::undefined())
 }
@@ -210,8 +215,12 @@ pub(super) fn set_attribute_ns(
         || QualName::new(prefix.map(Prefix::from), namespace, LocalName::from(local)),
         |attr| attr.name,
     );
-    let mut doc = ctx.doc.borrow_mut();
-    doc.mutate().set_attribute(node_id, name, &value);
+    let local = name.local.clone();
+    ctx.doc
+        .borrow_mut()
+        .mutate()
+        .set_attribute(node_id, name, &value);
+    attribute_changed(&ctx, node_id, &local, Some(&value));
     Ok(JsValue::undefined())
 }
 
@@ -354,6 +363,7 @@ pub(super) fn set_attribute(
     let mut doc = ctx.doc.borrow_mut();
     doc.mutate().set_attribute(node_id, qual_name, &value);
     drop(doc);
+    attribute_changed(&ctx, node_id, &name, Some(&value));
     if matches!(&*name, "src" | "srcset") {
         crate::dom::node::load_detached_image(&ctx, node_id);
     }
@@ -373,8 +383,11 @@ pub(super) fn remove_attribute(
     let node_id = this_node_id(this)?;
     let name = name_arg(&ctx, node_id, args, context)?;
     if let Some(attr) = find_attr_by_name(&ctx, node_id, &name) {
-        let mut doc = ctx.doc.borrow_mut();
-        doc.mutate().clear_attribute(node_id, attr.name);
+        ctx.doc
+            .borrow_mut()
+            .mutate()
+            .clear_attribute(node_id, attr.name);
+        attribute_changed(&ctx, node_id, &name, None);
     }
     Ok(JsValue::undefined())
 }

@@ -472,6 +472,8 @@ pub struct BaseDocument {
     pub(crate) stylesheet_generation: u64,
     /// Map from form control node ID's to their associated forms node ID's
     pub(crate) controls_to_form: HashMap<NodeId, NodeId>,
+    /// The forms that the parser has associated controls with, which don't have to contain them
+    pub(crate) parsed_form_owners: HashMap<NodeId, NodeId>,
     /// What has happened to the form controls that the user or a script did something to
     pub(crate) form_control_statuses: HashMap<NodeId, crate::validity::FormControlStatus>,
     /// The form controls, forms and fieldsets whose states may be outdated
@@ -758,6 +760,7 @@ impl BaseDocument {
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
             controls_to_form: HashMap::new(),
+            parsed_form_owners: HashMap::new(),
             form_control_statuses: HashMap::new(),
             dirty_form_states: HashSet::new(),
             fragment_target: None,
@@ -1468,7 +1471,7 @@ impl BaseDocument {
             | local_name!("progress")
             | local_name!("select")
             | local_name!("textarea") => true,
-            _ => false,
+            _ => el.is_form_associated,
         };
         let label = self.get_node(label_id)?.element_data()?;
         let target = label.attr(local_name!("for"));
@@ -1733,6 +1736,9 @@ impl BaseDocument {
         }
         self.anchor_index.remove(node_id);
         self.custom_elements.forget(node_id);
+        if !self.parsed_form_owners.is_empty() {
+            self.parsed_form_owners.remove(&node_id);
+        }
         self.select_states.forget(node_id);
         self.image_sources.remove(&node_id);
         self.pending_controls.remove(&node_id);
@@ -2723,6 +2729,10 @@ impl BaseDocument {
             let state = ElementState::DISABLED | ElementState::ENABLED;
             self.snapshot_node_and(node_id, state, |node| node.set_disabled(disabled));
             self.mark_form_state_dirty(node_id);
+            self.note_form_reaction(
+                node_id,
+                crate::CustomElementReaction::FormDisabled(disabled),
+            );
         }
     }
 
@@ -4585,6 +4595,7 @@ impl BaseDocument {
         }
 
         let mut result = String::new();
+        let mut last = None;
         for (node_id, start, end) in &ranges {
             let node = self.get_node(*node_id)?;
             let element_data = node.element_data()?;
@@ -4596,14 +4607,14 @@ impl BaseDocument {
             let mut chars = text
                 .char_indices()
                 .filter(|&(i, _)| !inline_layout.is_inline_box_char(start + i))
-                .map(|(_, c)| c)
+                .filter_map(|(i, _)| inline_layout.source_char(node, start + i))
                 .peekable();
             if chars.peek().is_none() {
                 continue;
             }
 
-            if !result.is_empty() {
-                result.push(' ');
+            if let Some(last) = last.replace(*node_id) {
+                result.push_str(self.separator_of_text(last, *node_id));
             }
             result.extend(chars);
         }
@@ -4612,6 +4623,32 @@ impl BaseDocument {
             None
         } else {
             Some(result)
+        }
+    }
+
+    /// What to put between the text of two inline roots that is copied
+    fn separator_of_text(&self, first: NodeId, second: NodeId) -> &'static str {
+        // An inline block is in a line of another one.
+        if self.is_inclusive_ancestor(first, second) || self.is_inclusive_ancestor(second, first) {
+            return " ";
+        }
+        let around = |id: NodeId, names: &[LocalName]| {
+            let mut ids = std::iter::successors(Some(id), |id| self.nodes[*id].parent);
+            ids.find(|id| {
+                let data = &self.nodes[*id].data;
+                names.iter().any(|name| data.is_element_with_tag_name(name))
+            })
+        };
+        let row = |id| around(id, &[local_name!("tr")]);
+        let cell = |id| around(id, &[local_name!("td"), local_name!("th")]);
+        if row(first).is_some() && row(first) == row(second) && cell(first) != cell(second) {
+            return "\t";
+        }
+        let paragraph = |id| around(id, &[local_name!("p")]).is_some();
+        if paragraph(first) || paragraph(second) {
+            "\n\n"
+        } else {
+            "\n"
         }
     }
 

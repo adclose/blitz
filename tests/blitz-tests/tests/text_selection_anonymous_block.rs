@@ -121,7 +121,7 @@ fn selected_inline_box_without_text_adds_no_separator() {
             .iter()
             .any(|(id, _, _)| *id == inline_box_root)
     );
-    assert_eq!(doc.get_selected_text().as_deref(), Some("First Last"));
+    assert_eq!(doc.get_selected_text().as_deref(), Some("First\nLast"));
 
     doc.set_text_selection(first, 0, inline_box_root, '\u{fffc}'.len_utf8());
     assert_eq!(doc.get_selected_text().as_deref(), Some("First"));
@@ -171,7 +171,7 @@ fn drag_selection_extends_from_anonymous_block_into_sibling_block() {
     );
     let selected = doc.get_selected_text().expect("expected selected text");
     let (outer_part, inner_part) = selected
-        .split_once(' ')
+        .split_once('\n')
         .expect("expected selection to span both inline roots");
     assert!(
         !outer_part.is_empty() && "Outer".ends_with(outer_part),

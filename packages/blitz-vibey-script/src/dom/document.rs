@@ -317,7 +317,7 @@ fn body(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValu
         let doc = ctx.doc.borrow();
         match other_document(&doc, this)? {
             Some(id) => child_of_html(&doc, id, &["body", "frameset"]),
-            None => doc.find_body_node().map(|node| node.id),
+            None => child_of_html(&doc, doc.root_node().id, &["body", "frameset"]),
         }
     };
     Ok(node_or_null(&ctx, body_id, context))

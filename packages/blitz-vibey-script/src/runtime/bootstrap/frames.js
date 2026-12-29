@@ -206,23 +206,6 @@
         },
     });
 
-    // Scripts assign to these without `window.`, which strict mode only allows if they exist.
-    for (const type of [
-        "abort", "afterprint", "beforeprint", "beforeunload", "blur", "change", "click", "contextmenu",
-        "dblclick", "error", "focus", "hashchange", "input", "keydown", "keypress", "keyup",
-        "languagechange", "load", "message", "messageerror", "mousedown", "mousemove", "mouseout",
-        "mouseover", "mouseup", "offline", "online", "pagehide", "pageshow", "pointerdown",
-        "pointermove", "pointerup", "popstate", "rejectionhandled", "resize", "scroll", "storage",
-        "submit", "touchcancel", "touchend", "touchmove", "touchstart", "unhandledrejection", "unload",
-        "wheel",
-    ]) {
-        const name = `on${type}`;
-        if (name in globalThis) continue;
-        Object.defineProperty(globalThis, name, {
-            value: null, writable: true, enumerable: true, configurable: true,
-        });
-    }
-
     // The URL of the document
     // https://html.spec.whatwg.org/#the-location-interface
     const secret = {};

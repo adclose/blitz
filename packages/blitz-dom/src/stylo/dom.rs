@@ -334,7 +334,9 @@ impl selectors::Element for BlitzNode<'_> {
                 }
                 false
             }
-            NonTSPseudoClass::CustomState(_) => false,
+            NonTSPseudoClass::CustomState(ref state) => self
+                .element_data()
+                .is_some_and(|element| element.custom_states.iter().any(|it| **it == *state.0)),
             NonTSPseudoClass::Link => self.element_state().contains(ElementState::UNVISITED),
             NonTSPseudoClass::PlaceholderShown => self
                 .element_state()

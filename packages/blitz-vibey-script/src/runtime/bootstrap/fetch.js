@@ -64,6 +64,13 @@
                     throw new TypeError("The argument must be a form");
                 }
                 for (const control of form.elements) {
+                    if (formValues.has(control) && !control.matches(":disabled")) {
+                        const value = formValues.get(control);
+                        const name = control.getAttribute("name");
+                        if (value instanceof FormData) for (const [name, item] of value) this.append(name, item);
+                        else if (value !== null && name) this.append(name, value);
+                        continue;
+                    }
                     if (!control.matches("input, select, textarea")) continue;
                     const name = control.getAttribute("name");
                     const type = control.getAttribute("type")?.toLowerCase();

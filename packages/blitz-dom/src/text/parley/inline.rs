@@ -94,6 +94,35 @@ impl TextLayout {
             })
     }
 
+    /// What the character at `byte_index` of `text` is in the document, where tabs aren't
+    /// replaced by spaces. This is `None` for all but the first of such spaces.
+    pub fn source_char(&self, root: &crate::Node, byte_index: usize) -> Option<char> {
+        let character = self.text.get(byte_index..)?.chars().next()?;
+        if character != ' ' || self.offset_map.is_collapsible_space(byte_index, ' ') {
+            return Some(character);
+        }
+        let is_tab = |(node, offset): (u64, usize)| {
+            let node = root.tree().get(NodeId::from_u64(node))?;
+            let source = node.text_data()?.content.get(offset..)?;
+            Some(source.starts_with('\t'))
+        };
+        let position = |affinity| self.offset_map.source_position(byte_index, affinity);
+        let next = position(parley_web::Affinity::Downstream);
+        let previous = position(parley_web::Affinity::Upstream);
+        // Within the spaces for a tab, that is the previous character and nothing follows.
+        if let (Some(previous), Some(next)) = (previous, next)
+            && previous.0 == next.0
+            && previous.1 < next.1
+            && is_tab(previous) == Some(true)
+        {
+            return None;
+        }
+        match next.and_then(is_tab) {
+            Some(true) => Some('\t'),
+            _ => Some(' '),
+        }
+    }
+
     /// The byte index in `text` of the U+FFFC character that stands in for `node_id`, if it is
     /// an in-flow inline box of this layout.
     pub fn inline_box_char_index(&self, node_id: NodeId) -> Option<usize> {

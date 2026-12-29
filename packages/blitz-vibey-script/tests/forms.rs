@@ -453,3 +453,23 @@ fn legends_are_on_the_border() {
     // At the top edge, with the content below it
     assert_eq!(messages, ["12,0,true,12,32,false", "12"]);
 }
+
+/// Old pages have forms right in tables, where the parser can't put the rows into them.
+#[test]
+fn forms_in_tables_have_their_controls() {
+    let html = "<table><form id=form><tr><td><input name=a value=1></td></tr>
+        <tr><td><select name=b><option value=2></select></td></tr></form></table>
+        <input name=c value=3>
+        <script>
+        const log = (...values) => __blitz_send_message(values.join(' '));
+        const [input] = form.elements;
+        log(form.children.length, form.elements.length, input.form === form);
+        log(new URLSearchParams(new FormData(form)));
+        input.remove();
+        log(input.form, form.elements.length);
+        </script>";
+    let mut doc = ScriptDocument::from_html(html, DocumentConfig::default());
+    doc.execute_scripts();
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(doc.take_messages(), ["0 2 true", "a=1&b=2", " 1"]);
+}

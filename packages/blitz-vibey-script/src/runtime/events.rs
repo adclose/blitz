@@ -1,12 +1,13 @@
 //! Event dispatch, window listeners, and uncaught exception reporting.
 
-use blitz_dom::{BaseDocument, NodeId};
+use blitz_dom::NodeId;
 use blitz_traits::events::{DomEvent, EventState};
 use boa_engine::object::JsObject;
-use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Source, js_string};
+use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, js_string};
 
 use super::ScriptRuntime;
 use crate::dom::event::{EventRef, create_event, create_event_for_dom_event};
+use crate::dom::event_handlers as handlers;
 use crate::dom::{dom_ctx, js_str, node_wrapper};
 use crate::state::{DomCtx, Listener};
 
@@ -35,29 +36,21 @@ pub(crate) fn report_js_error(ctx: &DomCtx, context: &mut Context, what: &str, e
 /// exception. Exceptions thrown by the handlers themselves are recorded (via
 /// [`report_js_error`]) but do not fire further `error` events.
 fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
-    let listeners: Vec<Listener> = {
-        let mut state = ctx.state.borrow_mut();
-        match state.window_listeners.get_mut("error") {
-            Some(listeners) => {
-                let cloned = listeners.clone();
-                listeners.retain(|l| !l.once);
-                cloned
-            }
-            None => Vec::new(),
-        }
+    let handler = handlers::handled_event("error");
+    if let Some(event) = handler {
+        handlers::find_attribute(ctx, EventTarget::Window, event);
+    }
+    let has_listeners = {
+        let state = ctx.state.borrow();
+        let listeners = state.window_listeners.get("error");
+        listeners.is_some_and(|listeners| !listeners.is_empty())
     };
-    let onerror = context
-        .global_object()
-        .get(js_string!("onerror"), context)
-        .ok()
-        .and_then(|handler| handler.as_object().filter(|h| h.is_callable()));
-    if listeners.is_empty() && onerror.is_none() {
+    if !has_listeners {
         return;
     }
 
     let global: JsValue = context.global_object().into();
     let event_obj = create_event(ctx, "error", false, true, &global, context);
-    crate::dom::define_value(&event_obj, "currentTarget", global.clone(), context);
     let error_value = error
         .clone()
         .into_opaque(context)
@@ -67,79 +60,17 @@ fn dispatch_error_event(ctx: &DomCtx, context: &mut Context, error: &JsError) {
         .and_then(|obj| obj.get(js_string!("message"), context).ok())
         .filter(|message| message.is_string())
         .unwrap_or_else(|| js_str(&error.to_string()));
-    crate::dom::define_value(&event_obj, "message", message.clone(), context);
+    crate::dom::define_value(&event_obj, "message", message, context);
     crate::dom::define_value(&event_obj, "filename", js_str(""), context);
     crate::dom::define_value(&event_obj, "lineno", JsValue::from(0), context);
     crate::dom::define_value(&event_obj, "colno", JsValue::from(0), context);
-    crate::dom::define_value(&event_obj, "error", error_value.clone(), context);
+    crate::dom::define_value(&event_obj, "error", error_value, context);
 
-    for listener in listeners {
-        if let Err(error) = listener
-            .callback
-            .call(&global, &[event_obj.clone().into()], context)
-        {
-            report_js_error(ctx, context, "error event listener", &error);
-        }
-    }
-    // `window.onerror(message, source, lineno, colno, error)`
-    if let Some(handler) = onerror {
-        let args = [
-            message,
-            js_str(""),
-            JsValue::from(0),
-            JsValue::from(0),
-            error_value,
-        ];
-        if let Err(error) = handler.call(&global, &args, context) {
-            report_js_error(ctx, context, "error event listener", &error);
-        }
-    }
+    let path = EventPath::only(&[]);
+    dispatch(ctx, context, &path, true, &event_obj, "error", false);
 }
 
 impl ScriptRuntime {
-    /// Install the `<body onload="...">` attribute (if any) as the window's
-    /// `load` event handler, per the HTML spec (event handler attributes on
-    /// `<body>` apply to the window). Handlers assigned to `window.onload` by
-    /// scripts take precedence.
-    pub fn install_body_onload_attribute(&mut self) {
-        let code: Option<String> = {
-            let doc = self.ctx.doc.borrow();
-            let mut stack = vec![doc.root_node().id];
-            let mut code = None;
-            while let Some(node_id) = stack.pop() {
-                let Some(node) = doc.get_node(node_id) else {
-                    continue;
-                };
-                if let Some(element) = node.element_data() {
-                    if element.name.local == blitz_dom::local_name!("body") {
-                        code = element
-                            .attr(blitz_dom::local_name!("onload"))
-                            .map(str::to_string);
-                        break;
-                    }
-                }
-                stack.extend(node.children.iter().rev().copied());
-            }
-            code
-        };
-        let Some(code) = code else { return };
-
-        // Don't override a handler assigned via `window.onload = ...`
-        let already_set = self
-            .context
-            .global_object()
-            .get(js_string!("onload"), &mut self.context)
-            .ok()
-            .and_then(|value| value.as_object())
-            .is_some_and(|obj| obj.is_callable());
-        if already_set {
-            return;
-        }
-
-        let script = format!("window.onload = function (event) {{\n{code}\n}};");
-        self.eval_internal(&script, "<body onload attribute>");
-    }
-
     /// Dispatch a Blitz DOM event to JavaScript event listeners registered on
     /// the nodes in `chain` (which is ordered target-first).
     ///
@@ -244,20 +175,13 @@ impl ScriptRuntime {
                 .is_some_and(|listeners| !listeners.is_empty());
             // The chain only has the elements on the path.
             let may_be_elsewhere = ctx.doc.borrow().has_shadow_roots();
-            // `on<event>` handlers can only exist on nodes that script has touched
-            // (i.e. nodes with a cached wrapper)
-            let wrapper_hit = chain
-                .iter()
-                .any(|node_id| state.node_wrappers.contains_key(node_id));
             let doc = ctx.doc.borrow();
-            let has_attribute = chain
-                .iter()
-                .any(|node_id| handler_attribute(&doc, *node_id, name).is_some());
-            registry_hit || wrapper_hit || may_be_elsewhere || has_attribute
-        } || context
-            .global_object()
-            .get(JsString::from(format!("on{name}")), context)
-            .is_ok_and(|handler| handler.is_object());
+            let has_attribute = handlers::handled_event(name).is_some_and(|event| {
+                let mut chain = chain.iter();
+                chain.any(|node_id| handlers::has_attribute(&doc, *node_id, event))
+            });
+            registry_hit || may_be_elsewhere || has_attribute
+        };
         if !may_have_listeners {
             return false;
         }
@@ -350,6 +274,9 @@ pub(super) fn window_add_event_listener(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     if let Some((event_type, listener)) = Listener::from_args(args, context)? {
+        if let Some(event) = handlers::handled_event(&event_type) {
+            handlers::find_attribute(&ctx, EventTarget::Window, event);
+        }
         let mut state = ctx.state.borrow_mut();
         let listeners = state.window_listeners.entry(event_type).or_default();
         listener.add_to(listeners);
@@ -373,8 +300,8 @@ pub(super) fn window_remove_event_listener(
 }
 
 /// Whose listeners are called in a step of a dispatch
-#[derive(Clone, Copy, PartialEq)]
-enum EventTarget {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum EventTarget {
     Node(NodeId),
     Window,
 }
@@ -604,7 +531,7 @@ fn set_flag(event: &JsObject, set: impl FnOnce(&EventRef)) {
     }
 }
 
-/// Call the listeners of `target`, and its `on<event>` handler.
+/// Call the listeners of `target`, one of which can be its `on<event>` handler.
 fn call_listeners(
     ctx: &DomCtx,
     context: &mut Context,
@@ -629,31 +556,16 @@ fn call_listeners(
         map.get_mut(name).map(f)
     }
 
+    let handled_event = handlers::handled_event(name);
+    if let Some(event) = handled_event {
+        handlers::find_attribute(ctx, target, event);
+    }
     let listeners: Vec<Listener> = with_listeners(ctx, target, name, |listeners| {
         let listeners = listeners.iter().filter(|l| l.capture == is_capturing);
         listeners.cloned().collect()
     })
     .unwrap_or_default();
-
-    let object = match target {
-        // Nodes that scripts haven't seen can't have handlers.
-        EventTarget::Node(node_id) => ctx.state.borrow().node_wrappers.get(&node_id).cloned(),
-        EventTarget::Window => Some(context.global_object()),
-    };
-    let handler = object
-        .filter(|_| !is_capturing)
-        // This has other arguments, see `dispatch_error_event`.
-        .filter(|_| target != EventTarget::Window || name != "error")
-        .and_then(|object| {
-            let handler = object.get(JsString::from(format!("on{name}")), context);
-            handler.ok()?.as_object().filter(|h| h.is_callable())
-        });
-    // Attributes are there before scripts add listeners.
-    let first_handler = match &handler {
-        None if !is_capturing => attribute_handler(ctx, context, target, name),
-        _ => None,
-    };
-    if listeners.is_empty() && handler.is_none() && first_handler.is_none() {
+    if listeners.is_empty() {
         return false;
     }
 
@@ -665,30 +577,8 @@ fn call_listeners(
     crate::dom::define_value(event, "eventPhase", JsValue::from(phase), context);
 
     let arg: JsValue = event.clone().into();
-    let call_handler = |handler: JsObject, context: &mut Context| match handler.call(
-        &current_target,
-        std::slice::from_ref(&arg),
-        context,
-    ) {
-        Ok(result) => {
-            if result.as_boolean() == Some(false) {
-                set_flag(event, EventRef::prevent_default);
-            }
-        }
-        Err(error) => report_js_error(ctx, context, "event listener", &error),
-    };
     let runs_jobs = has_flag(event, |event| event.runs_jobs.get());
     let mut any_called = false;
-    if let Some(handler) = first_handler {
-        any_called = true;
-        call_handler(handler, context);
-        if runs_jobs {
-            super::run_jobs(ctx, context, "event microtasks");
-        }
-        if has_flag(event, |event| event.stopped_immediate.get()) {
-            return true;
-        }
-    }
     for listener in listeners {
         // Listeners can be removed by those that are called before them.
         let is_registered = with_listeners(ctx, target, name, |listeners| {
@@ -701,18 +591,28 @@ fn call_listeners(
         if is_registered != Some(true) {
             continue;
         }
-        any_called = true;
-        let result = if listener.callback.is_callable() {
-            listener
-                .callback
-                .call(&current_target, std::slice::from_ref(&arg), context)
+        let result = if let Some(callback) = &listener.callback {
+            any_called = true;
+            if callback.is_callable() {
+                callback.call(&current_target, std::slice::from_ref(&arg), context)
+            } else {
+                callback
+                    .get(js_string!("handleEvent"), context)
+                    .and_then(|method| match method.as_object() {
+                        Some(method) => {
+                            let this = callback.clone().into();
+                            method.call(&this, std::slice::from_ref(&arg), context)
+                        }
+                        None => Ok(JsValue::undefined()),
+                    })
+            }
         } else {
-            let this = listener.callback.clone();
-            this.get(js_string!("handleEvent"), context)
-                .and_then(|method| match method.as_object() {
-                    Some(method) => method.call(&this.into(), std::slice::from_ref(&arg), context),
-                    None => Ok(JsValue::undefined()),
-                })
+            let handler = handled_event
+                .and_then(|event| handlers::current_handler(ctx, context, target, event))
+                .filter(|handler| handler.is_callable());
+            let Some(handler) = handler else { continue };
+            any_called = true;
+            call_handler(&handler, &current_target, event, name, context)
         };
         if let Err(error) = result {
             report_js_error(ctx, context, "event listener", &error);
@@ -724,86 +624,45 @@ fn call_listeners(
             super::run_jobs(ctx, context, "event microtasks");
         }
     }
-    if let Some(handler) = handler {
-        any_called = true;
-        call_handler(handler, context);
-        if runs_jobs {
-            super::run_jobs(ctx, context, "event microtasks");
-        }
-    }
     any_called
 }
 
-/// The code in an `on<event>` attribute of an element
-fn handler_attribute<'a>(doc: &'a BaseDocument, node_id: NodeId, name: &str) -> Option<&'a str> {
-    let element = doc.get_node(node_id)?.element_data()?;
-    let mut attributes = element.attrs().iter();
-    let attribute = attributes.find(|it| it.name.local.strip_prefix("on") == Some(name))?;
-    Some(&attribute.value)
-}
-
-/// The function that an `on<event>` attribute stands for, unless scripts aren't allowed. Handlers
-/// that scripts have set take precedence.
-/// <https://html.spec.whatwg.org/#event-handler-content-attributes>
-fn attribute_handler(
-    ctx: &DomCtx,
-    context: &mut Context,
-    target: EventTarget,
+/// Call an `on<event>` handler, which prevents the default action by what it returns.
+/// <https://html.spec.whatwg.org/#the-event-handler-processing-algorithm>
+fn call_handler(
+    handler: &JsObject,
+    current_target: &JsValue,
+    event: &JsObject,
     name: &str,
-) -> Option<JsObject> {
-    if !ctx.frame.allows_scripts {
-        return None;
-    }
-    let (node_id, code) = {
-        let doc = ctx.doc.borrow();
-        // Some attributes of `<body>` are about the window.
-        let is_for_window = crate::dom::WINDOW_REFLECTING_BODY_EVENTS.contains(&name);
-        let body = doc.find_body_node().map(|body| body.id);
-        let node_id = match target {
-            EventTarget::Node(id) if is_for_window && body == Some(id) => return None,
-            EventTarget::Node(id) => id,
-            // This has been turned into a property.
-            EventTarget::Window if is_for_window && name != "load" => body?,
-            EventTarget::Window => return None,
-        };
-        (node_id, handler_attribute(&doc, node_id, name)?.to_string())
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let is_window = |value: &JsValue, context: &Context| {
+        let object = value.as_object();
+        object.is_some_and(|object| JsObject::equals(&object, &context.global_object()))
     };
-    let key = (node_id, name.to_string());
-    if let Some((known, handler)) = ctx.state.borrow().attribute_handlers.get(&key)
-        && *known == code
-    {
-        return handler.clone();
-    }
-
-    // The names of what is around the element can be used as they are.
-    let source = format!(
-        "(function (element, form) {{ with (document) {{ with (form ?? {{}}) {{ with (element) {{\n\
-         return function on{name}(event) {{\n{code}\n}};\n}} }} }} }})"
-    );
-    let element: JsValue = node_wrapper(ctx, node_id, context).into();
-    let handler = context.eval(Source::from_bytes(&source)).and_then(|outer| {
-        let form = match element.as_object() {
-            Some(element) if target != EventTarget::Window => {
-                element.get(js_string!("form"), context)?
-            }
-            _ => JsValue::undefined(),
-        };
-        let outer = outer.as_object().ok_or_else(|| {
-            JsNativeError::syntax().with_message("the attribute isn't a function body")
-        })?;
-        outer.call(&JsValue::undefined(), &[element, form], context)
-    });
-    let handler = match handler {
-        Ok(handler) => handler.as_object(),
-        Err(error) => {
-            report_js_error(ctx, context, &format!("on{name} attribute"), &error);
-            None
+    if name == "error" && is_window(current_target, context) {
+        let mut args = Vec::new();
+        for name in ["message", "filename", "lineno", "colno", "error"] {
+            args.push(event.get(JsString::from(name), context)?);
         }
+        // Other events than `ErrorEvent`s don't have these.
+        if !args[2].is_undefined() {
+            let result = handler.call(current_target, &args, context)?;
+            if result.as_boolean() == Some(true) {
+                set_flag(event, EventRef::prevent_default);
+            }
+            return Ok(result);
+        }
+    }
+    let result = handler.call(current_target, &[event.clone().into()], context)?;
+    let is_prevented = match name {
+        "beforeunload" => !result.is_null_or_undefined(),
+        _ => result.as_boolean() == Some(false),
     };
-    let mut state = ctx.state.borrow_mut();
-    let handlers = &mut state.attribute_handlers;
-    handlers.insert(key, (code, handler.clone()));
-    handler
+    if is_prevented {
+        set_flag(event, EventRef::prevent_default);
+    }
+    Ok(result)
 }
 
 /// `dispatchEvent()`, for nodes and for the window

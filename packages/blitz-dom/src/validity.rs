@@ -164,7 +164,7 @@ impl BaseDocument {
                     .any(|t| ty.eq_ignore_ascii_case(t))
             }),
             local_name!("select") | local_name!("textarea") => true,
-            _ => false,
+            _ => element.is_form_associated && !element.has_attr(local_name!("readonly")),
         };
         is_validated_type
             && !element.is_disabled()
@@ -180,6 +180,9 @@ impl BaseDocument {
     pub fn validity(&self, node_id: NodeId) -> Option<ValidityState> {
         if !self.is_validated(node_id) {
             return None;
+        }
+        if let Some(custom) = self.custom_elements.form_associated.get(&node_id) {
+            return Some(custom.validity);
         }
         let element = self.get_node(node_id)?.element_data()?;
         let status = self.form_control_statuses.get(&node_id);
@@ -316,15 +319,16 @@ impl BaseDocument {
             .get_node(node_id)
             .and_then(|node| node.element_data())
             .is_some_and(|element| {
-                matches!(
-                    element.name.local,
-                    local_name!("input")
-                        | local_name!("textarea")
-                        | local_name!("select")
-                        | local_name!("button")
-                        | local_name!("form")
-                        | local_name!("fieldset")
-                )
+                element.is_form_associated
+                    || matches!(
+                        element.name.local,
+                        local_name!("input")
+                            | local_name!("textarea")
+                            | local_name!("select")
+                            | local_name!("button")
+                            | local_name!("form")
+                            | local_name!("fieldset")
+                    )
             });
         if has_form_state {
             self.dirty_form_states.insert(node_id);
@@ -363,6 +367,9 @@ impl BaseDocument {
     /// What to tell the user about the value of a control, if anything is wrong with it
     pub fn validation_message(&self, node_id: NodeId) -> Option<&str> {
         let validity = self.validity(node_id)?;
+        if let Some(custom) = self.custom_elements.form_associated.get(&node_id) {
+            return (!validity.is_valid()).then_some(&custom.message);
+        }
         if let Some(message) = self.custom_validity(node_id) {
             return Some(message);
         }
@@ -401,6 +408,11 @@ impl BaseDocument {
         self.validation_bubble = Some((node_id, message));
         self.has_changes = true;
         self.shell_provider.request_redraw();
+    }
+
+    /// For scripts that ask to tell the user
+    pub fn show_validation_message(&mut self, node_id: NodeId) {
+        self.report_invalid_control(node_id, self.frame_time());
     }
 
     /// The user does something, so the message has been read.

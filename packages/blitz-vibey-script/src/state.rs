@@ -16,12 +16,13 @@ use boa_engine::{Context, Finalize, JsData, JsResult, JsValue, Trace, js_string}
 use crate::channels::ChannelInbox;
 use crate::clock::ScriptClock;
 use crate::databases::Client;
+use crate::dom::event_handlers::{HandledEvent, Handler};
 use crate::dom::frames::Message;
 use crate::fetch::ScriptFetcher;
 use crate::frames::Frame;
 use crate::runtime::scripts::{ScriptQueue, Sources};
 use crate::runtime::sockets::Sockets;
-use crate::runtime::{BlitzModuleLoader, NetworkRequests};
+use crate::runtime::{BlitzModuleLoader, EventTarget, NetworkRequests};
 use crate::storage::{StorageArea, StorageInbox};
 use crate::timers::TimerQueue;
 use crate::workers::{Parent, Workers};
@@ -66,7 +67,8 @@ impl ReadyState {
 /// An event listener registered via `addEventListener`
 #[derive(Clone)]
 pub(crate) struct Listener {
-    pub callback: JsObject,
+    /// This is `None` for the `on<event>` handler, whose place among the listeners it has.
+    pub callback: Option<JsObject>,
     pub capture: bool,
     pub once: bool,
 }
@@ -83,7 +85,7 @@ impl Listener {
             return Ok(None);
         };
         let mut listener = Self {
-            callback,
+            callback: Some(callback),
             capture: false,
             once: false,
         };
@@ -98,9 +100,22 @@ impl Listener {
         Ok(Some((event_type, listener)))
     }
 
+    pub(crate) fn of_handler() -> Self {
+        Self {
+            callback: None,
+            capture: false,
+            once: false,
+        }
+    }
+
     /// Whether this is the same registration as `other`, which can't exist twice.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
-        JsObject::equals(&self.callback, &other.callback) && self.capture == other.capture
+        let is_same_callback = match (&self.callback, &other.callback) {
+            (Some(callback), Some(other)) => JsObject::equals(callback, other),
+            (None, None) => true,
+            _ => false,
+        };
+        is_same_callback && self.capture == other.capture
     }
 
     pub(crate) fn add_to(self, listeners: &mut Vec<Self>) {
@@ -144,9 +159,8 @@ pub(crate) struct RuntimeState {
     /// `HTMLCollection.prototype`
     pub collection_proto: Option<JsObject>,
     pub node_listeners: HashMap<NodeId, ListenerMap>,
-    /// The functions that `on<event>` attributes stand for, by the element and the event, with
-    /// their code
-    pub attribute_handlers: HashMap<(NodeId, String), (String, Option<JsObject>)>,
+    /// The `on<event>` handlers
+    pub handlers: HashMap<EventTarget, HashMap<HandledEvent, Handler>>,
     /// Whether the user is doing something at the moment, so that pages may open others
     pub has_user_activation: bool,
     /// Event listeners registered on `window`.
@@ -258,6 +272,11 @@ pub(crate) struct RuntimeState {
 /// drains, so that memory use is bounded for embedders which never drain them
 const MAX_STORED_ERRORS: usize = 256;
 
+/// A precise clock helps attacks that measure how long something takes.
+pub(crate) fn rounded_millis(elapsed: web_time::Duration) -> f64 {
+    (elapsed.as_secs_f64() * 10_000.0).floor() / 10.0
+}
+
 impl RuntimeState {
     /// Record an error for the embedder to collect via
     /// [`ScriptDocument::take_js_errors`](crate::ScriptDocument::take_js_errors).
@@ -276,9 +295,7 @@ impl RuntimeState {
 
     /// The time in milliseconds that scripts see
     pub fn script_time(&self) -> f64 {
-        let elapsed = self.clock.now() - self.time_origin;
-        // A precise clock helps attacks that measure how long something takes.
-        (elapsed.as_secs_f64() * 10_000.0).floor() / 10.0
+        rounded_millis(self.clock.now() - self.time_origin)
     }
 
     /// Make the event loop poll the document.

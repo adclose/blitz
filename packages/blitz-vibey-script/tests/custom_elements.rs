@@ -349,3 +349,82 @@ fn elements_have_their_interfaces() {
         ]
     );
 }
+
+/// Custom elements can be form controls with a value, a validity and states of their own.
+#[test]
+fn elements_can_be_form_controls() {
+    let html = r#"<!DOCTYPE html><style>
+        x-field { color: rgb(1, 1, 1) }
+        x-field:invalid { color: rgb(2, 2, 2) }
+        x-field:state(on) { color: rgb(3, 3, 3) }
+        x-field:disabled { color: rgb(4, 4, 4) }
+        </style>
+        <form id=form><label id=label><x-field id=field name=a></x-field></label>
+        <fieldset id=group><x-field id=other></x-field></fieldset></form>
+        <script>
+        const log = (...values) => __blitz_send_message(values.join(' '));
+        class Field extends HTMLElement {
+            static formAssociated = true;
+            constructor() {
+                super();
+                this.internals = this.attachInternals();
+                this.internals.setFormValue('first');
+                this.internals.setValidity({ valueMissing: true }, 'Missing');
+            }
+            formAssociatedCallback(form) { log(this.id, 'form', form?.id); }
+            formDisabledCallback(isDisabled) { log(this.id, 'disabled', isDisabled); }
+            formResetCallback() { log(this.id, 'reset'); }
+        }
+        customElements.define('x-field', Field);
+        const { internals } = field;
+        const color = () => getComputedStyle(field).color;
+        log(internals.form === form, form.elements.length, internals.labels[0] === label, label.control === field);
+        log(color(), internals.validity.valueMissing, internals.validationMessage, form.checkValidity());
+        internals.setValidity({});
+        log(color(), form.elements[0] === field, internals.validity.valid, form.checkValidity());
+        internals.states.add('on');
+        log(color());
+        internals.states.delete('on');
+        log([...new FormData(form)].join(), new URLSearchParams(new FormData(form)));
+        const data = new FormData();
+        data.append('b', '2');
+        data.append('c', '3');
+        internals.setFormValue(data);
+        log([...new FormData(form)].join(';'));
+        group.disabled = true;
+        field.toggleAttribute('disabled');
+        log(color(), internals.willValidate);
+        form.reset();
+        field.remove();
+        log(internals.form);
+        customElements.define('x-plain', class extends HTMLElement {});
+        const plain = document.createElement('x-plain').attachInternals();
+        try { plain.form; } catch (error) { log(error.name); }
+        try { document.createElement('p').attachInternals(); } catch (error) { log(error.name); }
+        </script>"#;
+    let mut doc = ScriptDocument::from_html(html, DocumentConfig::default());
+    doc.execute_scripts();
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    assert_eq!(
+        doc.take_messages(),
+        [
+            "field form form",
+            "other form form",
+            "true 3 true true",
+            "rgb(2, 2, 2) true Missing false",
+            "rgb(1, 1, 1) true true false",
+            "rgb(3, 3, 3)",
+            "a,first a=first",
+            "b,2;c,3",
+            "other disabled true",
+            "field disabled true",
+            "rgb(4, 4, 4) false",
+            "field reset",
+            "other reset",
+            "field form ",
+            "",
+            "NotSupportedError",
+            "NotSupportedError"
+        ]
+    );
+}

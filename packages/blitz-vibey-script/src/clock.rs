@@ -12,15 +12,23 @@ use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// virtual mode, time only advances when the embedder calls
 /// [`advance_to`](ScriptClock::advance_to): embedders which drive timers
 /// manually (e.g. test runners) can jump straight to the next timer deadline
-/// instead of sleeping until it, while preserving timer ordering.
+/// instead of sleeping until it, while preserving timer ordering. It also goes on for scripts that
+/// ask for the time again and again, since they may be waiting for it to change.
 #[derive(Clone)]
 pub(crate) struct ScriptClock {
     inner: Rc<RefCell<ClockMode>>,
 }
 
 enum ClockMode {
-    Real { origin: Instant, base: Timestamp },
-    Virtual { now: Timestamp },
+    Real {
+        origin: Instant,
+        base: Timestamp,
+    },
+    Virtual {
+        now: Timestamp,
+        /// How often the time has been asked for since it was set
+        reads: u32,
+    },
 }
 
 impl Default for ScriptClock {
@@ -43,9 +51,17 @@ impl ScriptClock {
 
     /// The current time according to this clock
     pub fn now(&self) -> Timestamp {
-        match *self.inner.borrow() {
-            ClockMode::Real { origin, base } => base + origin.elapsed(),
-            ClockMode::Virtual { now } => now,
+        /// Pages that don't wait ask less often than that.
+        const PATIENCE: u32 = 10_000;
+        match &mut *self.inner.borrow_mut() {
+            ClockMode::Real { origin, base } => *base + origin.elapsed(),
+            ClockMode::Virtual { now, reads } => {
+                *reads = reads.saturating_add(1);
+                if *reads > PATIENCE {
+                    *now += Duration::from_micros(100);
+                }
+                *now
+            }
         }
     }
 
@@ -54,15 +70,18 @@ impl ScriptClock {
     pub fn make_virtual(&self, now: Timestamp) {
         let mut mode = self.inner.borrow_mut();
         if matches!(*mode, ClockMode::Real { .. }) {
-            *mode = ClockMode::Virtual { now };
+            *mode = ClockMode::Virtual { now, reads: 0 };
         }
     }
 
     /// Advance a virtual clock to `deadline` (never backwards).
     /// Does nothing in real mode.
     pub fn advance_to(&self, deadline: Timestamp) {
-        if let ClockMode::Virtual { now } = &mut *self.inner.borrow_mut() {
-            *now = (*now).max(deadline);
+        if let ClockMode::Virtual { now, reads } = &mut *self.inner.borrow_mut() {
+            if deadline > *now {
+                *now = deadline;
+                *reads = 0;
+            }
         }
     }
 }
@@ -98,4 +117,14 @@ impl boa_engine::context::Clock for BoaClockAdapter {
     fn system_time_millis(&self) -> i64 {
         self.origin_system_millis + self.clock.now().since_origin().as_millis() as i64
     }
+}
+
+#[test]
+fn a_virtual_clock_goes_on_for_scripts_that_wait() {
+    let clock = ScriptClock::default();
+    let start = Timestamp::ZERO + Duration::from_secs(1);
+    clock.make_virtual(start);
+    assert_eq!(clock.now(), start);
+    assert_eq!(clock.now(), start);
+    while clock.now() < start + Duration::from_millis(5) {}
 }

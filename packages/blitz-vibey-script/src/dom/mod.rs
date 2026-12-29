@@ -16,6 +16,7 @@ pub(crate) mod element;
 pub(crate) mod encoding;
 pub(crate) mod environment;
 pub(crate) mod event;
+pub(crate) mod event_handlers;
 pub(crate) mod forms;
 pub(crate) mod frames;
 pub(crate) mod history;
@@ -107,17 +108,17 @@ pub(crate) fn this_node_id(this: &JsValue) -> JsResult<NodeId> {
 ///
 /// Wrappers are cached in [`RuntimeState::node_wrappers`](crate::state::RuntimeState::node_wrappers)
 /// so that object identity (`===`) and expando properties behave as scripts expect.
-pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context) -> JsObject {
+pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, _: &mut Context) -> JsObject {
     if let Some(wrapper) = ctx.state.borrow().node_wrappers.get(&node_id) {
         return wrapper.clone();
     }
 
-    let (proto, is_body) = {
+    let proto = {
         let doc = ctx.doc.borrow();
         let state = ctx.state.borrow();
         let protos = state.protos();
         let node_data = doc.get_node(node_id).map(|node| &node.data);
-        let proto = match node_data {
+        match node_data {
             Some(NodeData::Document(_)) => protos.document.clone(),
             Some(NodeData::Element(_)) if node::is_fragment(&doc, node_id) => {
                 protos.fragment.clone()
@@ -133,101 +134,15 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
             Some(NodeData::ProcessingInstruction(_)) => protos.processing_instruction.clone(),
             Some(NodeData::Doctype(_)) => protos.doctype.clone(),
             None => protos.node.clone(),
-        };
-        let is_body = matches!(
-            node_data,
-            Some(NodeData::Element(element))
-                if element.name.local == blitz_dom::local_name!("body")
-                    || element.name.local == blitz_dom::local_name!("frameset")
-        );
-        (proto, is_body)
+        }
     };
 
     let wrapper = JsObject::from_proto_and_data(Some(proto), ctx.node_ref(node_id));
-    if is_body {
-        define_window_forwarding_handlers(&wrapper, context);
-    }
     ctx.state
         .borrow_mut()
         .node_wrappers
         .insert(node_id, wrapper.clone());
     wrapper
-}
-
-/// Event handler IDL attributes on `<body>` / `<frameset>` elements that are
-/// aliases for the corresponding window event handlers, per the HTML spec
-/// ("window-reflecting body element event handler set" plus the
-/// `WindowEventHandlers` mixin).
-pub(crate) const WINDOW_REFLECTING_BODY_EVENTS: &[&str] = &[
-    "afterprint",
-    "beforeprint",
-    "beforeunload",
-    "blur",
-    "error",
-    "focus",
-    "hashchange",
-    "languagechange",
-    "load",
-    "message",
-    "messageerror",
-    "offline",
-    "online",
-    "pagehide",
-    "pageshow",
-    "popstate",
-    "rejectionhandled",
-    "resize",
-    "scroll",
-    "storage",
-    "unhandledrejection",
-    "unload",
-];
-
-/// Define `on<event>` accessors on a `<body>` / `<frameset>` wrapper that
-/// forward gets and sets to the window's corresponding handler.
-fn define_window_forwarding_handlers(wrapper: &JsObject, context: &mut Context) {
-    for name in WINDOW_REFLECTING_BODY_EVENTS {
-        let prop = format!("on{name}");
-        let getter = FunctionObjectBuilder::new(
-            context.realm(),
-            NativeFunction::from_copy_closure(move |_this, _args, context| {
-                context
-                    .global_object()
-                    .get(JsString::from(format!("on{name}")), context)
-            }),
-        )
-        .name(JsString::from(format!("get {prop}")))
-        .length(0)
-        .build();
-        let setter = FunctionObjectBuilder::new(
-            context.realm(),
-            NativeFunction::from_copy_closure(move |_this, args, context| {
-                let value = args.first().cloned().unwrap_or_default();
-                context.global_object().set(
-                    JsString::from(format!("on{name}")),
-                    value,
-                    false,
-                    context,
-                )?;
-                Ok(JsValue::undefined())
-            }),
-        )
-        .name(JsString::from(format!("set {prop}")))
-        .length(1)
-        .build();
-        wrapper
-            .define_property_or_throw(
-                PropertyKey::from(JsString::from(prop)),
-                PropertyDescriptor::builder()
-                    .get(getter)
-                    .set(setter)
-                    .enumerable(false)
-                    .configurable(true)
-                    .build(),
-                context,
-            )
-            .expect("failed to define body event handler accessor");
-    }
 }
 
 /// Convert an optional node id to a JS value (wrapper object or `null`)
@@ -401,117 +316,12 @@ pub(crate) fn define_value(obj: &JsObject, name: &str, value: JsValue, context: 
     .expect("failed to define DOM property");
 }
 
-/// Event types for which `on<event>` IDL-style properties are defined on the
-/// node prototype. Frameworks (e.g. Preact) use `'onclick' in dom` checks to
-/// infer the correct casing of event names, so these need to be present.
-pub(crate) const ON_EVENT_TYPES: &[&str] = &[
-    "click",
-    "dblclick",
-    "contextmenu",
-    "mousedown",
-    "mouseup",
-    "mousemove",
-    "mouseenter",
-    "mouseleave",
-    "mouseover",
-    "mouseout",
-    "pointerdown",
-    "pointerup",
-    "pointermove",
-    "pointercancel",
-    "pointerenter",
-    "pointerleave",
-    "pointerover",
-    "pointerout",
-    "touchstart",
-    "touchmove",
-    "touchend",
-    "touchcancel",
-    "keydown",
-    "keyup",
-    "keypress",
-    "input",
-    "change",
-    "select",
-    "focus",
-    "blur",
-    "focusin",
-    "focusout",
-    "submit",
-    "reset",
-    "scroll",
-    "scrollend",
-    "wheel",
-    "load",
-    "error",
-    "beforetoggle",
-    "toggle",
-    "cancel",
-    "close",
-    "invalid",
-    "auxclick",
-    "beforeinput",
-    "copy",
-    "cut",
-    "paste",
-    "drag",
-    "dragstart",
-    "dragend",
-    "dragenter",
-    "dragleave",
-    "dragover",
-    "drop",
-    "transitionrun",
-    "transitionstart",
-    "transitionend",
-    "transitioncancel",
-    "animationstart",
-    "animationiteration",
-    "animationend",
-    "animationcancel",
-    "gotpointercapture",
-    "lostpointercapture",
-    "resize",
-    "slotchange",
-    "play",
-    "pause",
-    "playing",
-    "ended",
-    "timeupdate",
-    "volumechange",
-    "loadstart",
-    "loadeddata",
-    "loadedmetadata",
-    "canplay",
-    "canplaythrough",
-    "progress",
-    "waiting",
-    "stalled",
-    "suspend",
-    "durationchange",
-    "ratechange",
-    "seeked",
-    "seeking",
-    "emptied",
-    "abort",
-];
-
 /// Initialise the DOM prototype objects and store them in the runtime state
 pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     let object_proto = context.intrinsics().constructors().object().prototype();
 
     let node_proto = JsObject::with_object_proto(context.intrinsics());
     node::init_node_proto(&node_proto, context);
-
-    // `on<event>` IDL-style properties (default null)
-    for event_type in ON_EVENT_TYPES {
-        define_value(
-            &node_proto,
-            &format!("on{event_type}"),
-            JsValue::null(),
-            context,
-        );
-    }
 
     let (element_proto, interfaces) = element::init_interfaces(&node_proto, context);
 
@@ -567,6 +377,7 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         style: style_proto,
         computed_style: computed_style_proto,
     });
+    event_handlers::init(ctx, context);
 }
 
 /// Collect the descendants of `root_id` (excluding `root_id` itself, in document

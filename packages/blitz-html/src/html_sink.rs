@@ -429,6 +429,16 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         true
     }
 
+    /// Pages with a `<form>` in a `<table>` have it end up without the controls in it.
+    fn associate_with_form(
+        &self,
+        target: &Self::Handle,
+        form: &Self::Handle,
+        _: (&Self::Handle, Option<&Self::Handle>),
+    ) {
+        self.mutr().doc.set_parsed_form_owner(*target, *form);
+    }
+
     fn same_node(&self, x: &Self::Handle, y: &Self::Handle) -> bool {
         x == y
     }

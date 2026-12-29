@@ -3,7 +3,7 @@ use markup5ever::{LocalName, local_name};
 
 use crate::encoding::{Encoding, encode_form_text};
 use crate::{
-    BaseDocument, ElementData,
+    BaseDocument, CustomElementReaction, ElementData,
     traversal::{AncestorTraverser, TreeTraverser},
 };
 use blitz_traits::{
@@ -61,11 +61,13 @@ impl BaseDocument {
                     .is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
             })
         } else {
-            AncestorTraverser::new(self, node_id).find(|ancestor_id| {
+            let mut ancestors = AncestorTraverser::new(self, node_id);
+            let ancestor = ancestors.find(|ancestor_id| {
                 self.nodes[*ancestor_id]
                     .data
                     .is_element_with_tag_name(&local_name!("form"))
-            })
+            });
+            self.parsed_form_owner(node_id).or(ancestor)
         };
 
         if let Some(final_owner_id) = final_owner_id {
@@ -73,6 +75,30 @@ impl BaseDocument {
         } else {
             self.controls_to_form.remove(&node_id);
         }
+        self.note_form_owner(node_id);
+    }
+
+    /// For the HTML parser
+    pub fn set_parsed_form_owner(&mut self, node_id: NodeId, form_id: NodeId) {
+        self.parsed_form_owners.insert(node_id, form_id);
+    }
+
+    /// The form that the parser has associated a control with, as long as both are in the same
+    /// tree and no attribute says something else
+    pub fn parsed_form_owner(&self, node_id: NodeId) -> Option<NodeId> {
+        let form_id = *self.parsed_form_owners.get(&node_id)?;
+        let element = self.get_node(node_id)?.element_data()?;
+        let is_owner = !element.has_attr(local_name!("form"))
+            && self.get_node(form_id).is_some()
+            && self.tree_root(node_id) == self.tree_root(form_id);
+        is_owner.then_some(form_id)
+    }
+
+    /// Whether the parser has associated controls outside of a form with it
+    pub fn has_parsed_controls(&self, form_id: NodeId) -> bool {
+        self.parsed_form_owners.iter().any(|(control, form)| {
+            *form == form_id && !self.is_inclusive_ancestor(form_id, *control)
+        })
     }
 
     pub(crate) fn queue_submit_form(
@@ -163,7 +189,7 @@ impl BaseDocument {
             .filter_map(|(&id, &owner)| (owner == form_id).then_some(id))
             .collect();
         let mut changed = false;
-        for id in controls {
+        for &id in &controls {
             self.reset_form_control_status(id);
             let Some(node) = self.get_node(id).filter(|node| node.flags.is_in_document()) else {
                 continue;
@@ -241,6 +267,13 @@ impl BaseDocument {
                 }
                 changed = true;
             }
+        }
+        // They hear of it once the others have their values.
+        let mut custom = self.form_associated_elements();
+        custom.retain(|id| controls.contains(id));
+        let in_order = TreeTraverser::new(self).filter(|id| custom.contains(id));
+        for id in in_order.collect::<Vec<_>>() {
+            self.note_form_reaction(id, CustomElementReaction::FormReset);
         }
         if changed {
             self.shell_provider.request_redraw();
@@ -509,9 +542,16 @@ fn construct_entry_list(
             continue;
         }
 
-        // TODO: If the field is a form-associated custom element,
-        //  then perform the entry construction algorithm given field and entry list,
-        //  then continue.
+        if let Some(custom) = doc.custom_elements.form_associated.get(&control_id) {
+            let own_name = element.attr(local_name!("name"));
+            let own_name = own_name.filter(|name| !name.is_empty());
+            for (name, value) in &custom.entries {
+                if let Some(name) = name.as_deref().or(own_name) {
+                    create_entry(name, value.clone());
+                }
+            }
+            continue;
+        }
 
         // If either the field element does not have a name attribute specified, or its name attribute's value is the empty string, then continue.
         // Let name be the value of the field element's name attribute.

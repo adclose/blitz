@@ -183,7 +183,7 @@
                 }
                 if (isText(start)) reference = start.splitText(startOffset);
                 if (node === reference) reference = reference.nextSibling;
-                node.remove();
+                node.parentNode?.removeChild(node);
                 const index = reference ? indexOf(reference) : lengthOf(parent);
                 const count = node.nodeType === 11 ? lengthOf(node) : 1;
                 parent.insertBefore(node, reference);
@@ -452,7 +452,7 @@
             if (!(node instanceof Node)) throw new TypeError("The argument is not a node");
             if (node.nodeType === 9) fail("NotSupportedError", "A document can't be adopted");
             if (node instanceof ShadowRoot) fail("HierarchyRequestError", "A shadow root can't be adopted");
-            node.remove();
+            node.parentNode?.removeChild(node);
             return node;
         };
 

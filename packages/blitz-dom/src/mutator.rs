@@ -78,6 +78,8 @@ pub struct DocumentMutator<'doc> {
     title_node: Option<NodeId>,
     style_nodes: HashSet<NodeId>,
     form_nodes: HashSet<NodeId>,
+    /// Whether the `form` attributes may refer to other forms now
+    has_other_forms: bool,
     /// Disabled fieldsets that a legend was added to or removed from
     fieldsets_with_new_legend: Vec<NodeId>,
 
@@ -114,6 +116,7 @@ impl DocumentMutator<'_> {
             title_node: None,
             style_nodes: HashSet::new(),
             form_nodes: HashSet::new(),
+            has_other_forms: false,
             fieldsets_with_new_legend: Vec::new(),
             recompute_is_animating: false,
             mutations_occurred: false,
@@ -378,6 +381,12 @@ impl DocumentMutator<'_> {
             self.doc.mark_form_state_dirty(node_id);
         }
 
+        if name.expanded() == nsname!("form") {
+            self.form_nodes.insert(node_id);
+        }
+        if name.expanded() == nsname!("id") {
+            self.has_other_forms = true;
+        }
         if name.expanded() == nsname!("id") && node_is_in_document {
             if let Some(old_id) = self.doc.nodes[node_id]
                 .element_data()
@@ -615,6 +624,12 @@ impl DocumentMutator<'_> {
             self.doc.mark_form_state_dirty(node_id);
         }
 
+        if name.expanded() == nsname!("form") {
+            self.form_nodes.insert(node_id);
+        }
+        if name.expanded() == nsname!("id") {
+            self.has_other_forms = true;
+        }
         if name.expanded() == nsname!("id") && node_is_in_document {
             if let Some(old_id) = self.doc.nodes[node_id]
                 .element_data()
@@ -839,6 +854,7 @@ impl DocumentMutator<'_> {
             if node_is_in_document {
                 self.doc.custom_elements_disconnected(node_id);
             }
+            self.doc.form_associated_moved(node_id);
             self.doc.update_shadow_tree(parent_id, &[node_id]);
             self.maybe_record_node(parent_id);
         }
@@ -1144,6 +1160,7 @@ impl DocumentMutator<'_> {
             if child_was_in_doc {
                 self.doc.custom_elements_disconnected(child_id);
             }
+            self.doc.form_associated_moved(child_id);
             self.doc.update_shadow_tree(old_parent_id, &[child_id]);
             self.maybe_record_node(old_parent_id);
         }
@@ -1205,6 +1222,9 @@ impl DocumentMutator<'_> {
             for child_id in child_ids {
                 self.doc.custom_elements_connected(*child_id);
             }
+        }
+        for child_id in child_ids {
+            self.doc.form_associated_moved(*child_id);
         }
 
         // Transfer :focus-within from the old ancestor chain to the new one (the
@@ -1439,6 +1459,9 @@ impl<'doc> DocumentMutator<'doc> {
             }
         }
 
+        if mem::take(&mut self.has_other_forms) {
+            self.form_nodes.extend(self.doc.form_associated_elements());
+        }
         for id in self.form_nodes.drain() {
             if self.doc.get_node(id).is_some() {
                 self.doc.reset_form_owner(id);
@@ -1527,6 +1550,9 @@ impl<'doc> DocumentMutator<'doc> {
 
             if element.can_be_disabled() {
                 disableable_nodes.push(node_id);
+            }
+            if element.is_form_associated {
+                self.form_nodes.insert(node_id);
             }
 
             // Custom post-processing by element tag name

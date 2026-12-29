@@ -9,9 +9,10 @@ use boa_engine::{Context, JsNativeError, JsResult};
 
 use super::collections::{Query, live_list};
 use super::{
-    define_accessor, define_method, dom_ctx, js_str, node_id_of_value, node_or_null, node_wrapper,
-    this_node_id, to_rust_string,
+    define_accessor, define_method, dom_ctx, event_handlers, js_str, node_id_of_value,
+    node_or_null, node_wrapper, this_node_id, to_rust_string,
 };
+use crate::runtime::EventTarget;
 use crate::state::Listener;
 
 pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
@@ -59,11 +60,6 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     define_method(proto, "insertBefore", 2, insert_before, context);
     define_method(proto, "removeChild", 1, remove_child, context);
     define_method(proto, "replaceChild", 2, replace_child, context);
-    define_method(proto, "remove", 0, remove, context);
-    // ChildNode mixin
-    define_method(proto, "before", 1, before, context);
-    define_method(proto, "after", 1, after, context);
-    define_method(proto, "replaceWith", 1, replace_with, context);
     define_method(proto, "hasChildNodes", 0, has_child_nodes, context);
     define_method(proto, "contains", 1, contains, context);
     define_method(proto, "cloneNode", 1, clone_node, context);
@@ -82,6 +78,14 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
         remove_event_listener,
         context,
     );
+}
+
+/// The `ChildNode` mixin
+pub(crate) fn init_child_methods(proto: &JsObject, context: &mut Context) {
+    define_method(proto, "remove", 0, remove, context);
+    define_method(proto, "before", 1, before, context);
+    define_method(proto, "after", 1, after, context);
+    define_method(proto, "replaceWith", 1, replace_with, context);
 }
 
 /// `name`, `publicId` and `systemId`
@@ -109,6 +113,7 @@ pub(crate) fn init_doctype_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(proto, "name", Some(name), None, context);
     define_accessor(proto, "publicId", Some(public), None, context);
     define_accessor(proto, "systemId", Some(system), None, context);
+    init_child_methods(proto, context);
 }
 
 pub(crate) fn init_character_data_proto(proto: &JsObject, context: &mut Context) {
@@ -120,6 +125,7 @@ pub(crate) fn init_character_data_proto(proto: &JsObject, context: &mut Context)
         context,
     );
     super::tree::init_character_data_methods(proto, context);
+    init_child_methods(proto, context);
 }
 
 /// The first argument as a string, with an empty one for `null`
@@ -295,7 +301,7 @@ pub(crate) fn load_detached_image(ctx: &crate::state::DomCtx, node_id: NodeId) {
 }
 
 /// Whether custom elements in the same tree as `node_id` stay as they are
-fn is_inert(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
+pub(crate) fn is_inert(ctx: &crate::state::DomCtx, node_id: NodeId) -> bool {
     let root_id = ctx.doc.borrow().composed_tree_root(node_id);
     let state = ctx.state.borrow();
     state.template_contents.contains(&root_id)
@@ -1066,6 +1072,9 @@ fn add_event_listener(
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     if let Some((event_type, listener)) = Listener::from_args(args, context)? {
+        if let Some(event) = event_handlers::handled_event(&event_type) {
+            event_handlers::find_attribute(&ctx, EventTarget::Node(node_id), event);
+        }
         let mut state = ctx.state.borrow_mut();
         let listeners = state.node_listeners.entry(node_id).or_default();
         listener.add_to(listeners.entry(event_type).or_default());

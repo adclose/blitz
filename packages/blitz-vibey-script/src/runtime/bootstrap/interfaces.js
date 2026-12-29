@@ -17,6 +17,44 @@
         return iface;
     };
 
+    // A list of nodes for text in which `<br>` elements stand for line breaks
+    const linesOf = (text, document) => {
+        const nodes = [];
+        for (const [index, line] of text.split(/\r\n|\r|\n/).entries()) {
+            if (index > 0) nodes.push(document.createElement("br"));
+            if (line !== "") nodes.push(document.createTextNode(line));
+        }
+        return nodes;
+    };
+    const textArgument = (value) => value === null ? "" : `${value}`;
+    const defineTextSetters = (proto) => {
+        // https://html.spec.whatwg.org/#dom-innertext
+        const { get } = Object.getOwnPropertyDescriptor(proto, "innerText");
+        const setInnerText = function (value) {
+            const text = textArgument(value);
+            if (/[\r\n]/.test(text)) this.replaceChildren(...linesOf(text, this.ownerDocument));
+            else this.textContent = text;
+        };
+        const setOuterText = function (value) {
+            const { parentNode: parent, previousSibling: previous, nextSibling: next } = this;
+            if (!parent) throw new DOMException("The element has no parent", "NoModificationAllowedError");
+            const nodes = linesOf(textArgument(value), this.ownerDocument);
+            if (nodes.length === 0) nodes.push(this.ownerDocument.createTextNode(""));
+            this.replaceWith(...nodes);
+            const isText = (node) => node?.nodeType === Node.TEXT_NODE;
+            const merge = (first, second) => {
+                if (!isText(first) || !isText(second)) return;
+                first.appendData(second.data);
+                second.remove();
+            };
+            if (next) merge(next.previousSibling, next);
+            merge(previous, previous?.nextSibling);
+        };
+        for (const [name, set] of [["innerText", setInnerText], ["outerText", setOuterText]]) {
+            Object.defineProperty(proto, name, { get, set, configurable: true });
+        }
+    };
+
     const documentProto = Object.getPrototypeOf(document);
     const nodeProto = Object.getPrototypeOf(documentProto);
     globalThis.Node = makeInterface("Node", nodeProto);
@@ -46,6 +84,7 @@
         ProcessingInstruction: (...args) => document.createProcessingInstruction(...args, ...(args.length === 1 ? [""] : [])),
     };
     for (const [name, proto, parent] of __blitz_interfaces) {
+        if (name === "HTMLElement") defineTextSetters(proto);
         const isHtml = name.startsWith("HTML");
         const iface = isHtml
             ? function () { return constructElement(new.target, iface); }
@@ -178,12 +217,16 @@
         // Constraint validation
         const checkValidity = (el, onInvalid) => {
             const controls = el.localName === "form"
-                ? [...el.querySelectorAll("input, select, textarea, button")]
+                ? controlsOf(el).map((control) => internalsOf.get(control) ?? control)
                 : [el];
             let valid = true;
             for (const control of controls) {
                 if (!control.willValidate || control.validity.valid) continue;
                 valid = false;
+                if (control instanceof ElementInternals) {
+                    control.checkValidity();
+                    continue;
+                }
                 const event = new Event("invalid", { cancelable: true });
                 if (control.dispatchEvent(event)) onInvalid?.(control);
             }
@@ -195,7 +238,9 @@
         ], {
             get form() {
                 const id = this.localName === "form" ? null : this.getAttribute("form");
-                const form = id === null ? this.parentNode?.closest?.("form") : document.getElementById(id);
+                const form = id === null
+                    ? (this.localName === "form" ? null : parsedOwner(this)) ?? this.parentNode?.closest?.("form")
+                    : document.getElementById(id);
                 return form?.localName === "form" ? form : null;
             },
             checkValidity() {

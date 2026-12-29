@@ -16,6 +16,8 @@ pub(crate) struct StyleFeatures {
     pub(crate) first_letter: Flag,
     pub(crate) first_line: Flag,
     pub(crate) counter_styles: Flag,
+    /// `:has()`
+    pub(crate) has_selectors: Flag,
     /// Whether `@counter-style` rules may have been added since the last layout
     pub(crate) new_counter_styles: Flag,
 }
@@ -57,6 +59,9 @@ impl StyleFeatures {
         if css.contains("@counter-style") {
             self.counter_styles.set();
             self.new_counter_styles.set();
+        }
+        if css.contains(":has(") {
+            self.has_selectors.set();
         }
         if css.contains("first-line") {
             self.first_line.set();

@@ -297,7 +297,7 @@ pub(super) fn set_selection_range(
 
 // === Constraint validation ===
 
-pub(super) fn get_validity(
+pub(crate) fn get_validity(
     this: &JsValue,
     _: &[JsValue],
     context: &mut Context,
@@ -324,7 +324,7 @@ pub(super) fn get_validity(
     Ok(object.build().into())
 }
 
-pub(super) fn get_will_validate(
+pub(crate) fn get_will_validate(
     this: &JsValue,
     _: &[JsValue],
     context: &mut Context,
@@ -335,7 +335,7 @@ pub(super) fn get_will_validate(
     Ok(will_validate.into())
 }
 
-pub(super) fn get_validation_message(
+pub(crate) fn get_validation_message(
     this: &JsValue,
     _: &[JsValue],
     context: &mut Context,

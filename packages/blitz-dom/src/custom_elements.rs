@@ -6,8 +6,12 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use blitz_traits::net::EntryValue;
 use markup5ever::{LocalName, QualName, local_name, ns};
+use style::invalidation::element::restyle_hints::RestyleHint;
 use style_dom::ElementState;
+
+use crate::validity::ValidityState;
 
 use crate::{BaseDocument, NodeId};
 
@@ -41,12 +45,28 @@ pub enum CustomElementReaction {
         old_value: Option<String>,
         new_value: Option<String>,
     },
+    /// The form that the element belongs to is another one, or there is none any more.
+    FormAssociated(Option<NodeId>),
+    FormDisabled(bool),
+    FormReset,
+}
+
+/// What a form-associated custom element has told by means of its `ElementInternals`
+#[derive(Default)]
+pub(crate) struct FormAssociatedElement {
+    /// What is submitted. Those without a name of their own have that of the element.
+    pub(crate) entries: Vec<(Option<String>, EntryValue)>,
+    pub(crate) validity: ValidityState,
+    pub(crate) message: String,
+    /// The form that the class knows of
+    form: Option<NodeId>,
 }
 
 struct Definition {
     /// The name of the elements, which differs from that of the definition if these have an `is`
     local_name: LocalName,
     observed_attributes: Vec<LocalName>,
+    is_form_associated: bool,
 }
 
 struct CustomElement {
@@ -59,6 +79,7 @@ struct CustomElement {
 pub(crate) struct CustomElements {
     definitions: HashMap<LocalName, Definition>,
     elements: HashMap<NodeId, CustomElement>,
+    pub(crate) form_associated: HashMap<NodeId, FormAssociatedElement>,
     /// The `is` that elements were created with
     is_values: HashMap<NodeId, LocalName>,
     reactions: HashMap<NodeId, VecDeque<CustomElementReaction>>,
@@ -92,6 +113,7 @@ impl CustomElements {
         if !self.definitions.is_empty() {
             self.elements.remove(&node_id);
             self.reactions.remove(&node_id);
+            self.form_associated.remove(&node_id);
         }
     }
 }
@@ -104,10 +126,12 @@ impl BaseDocument {
         name: LocalName,
         local_name: LocalName,
         observed_attributes: Vec<LocalName>,
+        is_form_associated: bool,
     ) {
         let definition = Definition {
             local_name,
             observed_attributes,
+            is_form_associated,
         };
         self.custom_elements.definitions.insert(name, definition);
         self.upgrade_custom_elements(self.root_node_id);
@@ -197,6 +221,10 @@ impl BaseDocument {
 
     /// The constructor of the class called `definition` has succeeded for the element.
     pub fn finish_custom_element(&mut self, node_id: NodeId, definition: LocalName) {
+        let definitions = &self.custom_elements.definitions;
+        let is_form_associated = definitions
+            .get(&definition)
+            .is_some_and(|definition| definition.is_form_associated);
         let element = CustomElement {
             definition,
             is_custom: true,
@@ -208,6 +236,131 @@ impl BaseDocument {
             }
             node.mark_ancestors_dirty();
         });
+        if is_form_associated {
+            self.associate_custom_element(node_id);
+        }
+    }
+
+    /// From now on, the element is a form control.
+    fn associate_custom_element(&mut self, node_id: NodeId) {
+        let elements = &mut self.custom_elements.form_associated;
+        elements.entry(node_id).or_default();
+        let states = ElementState::ENABLED | ElementState::DISABLED;
+        self.snapshot_node_and(node_id, states, |node| {
+            if let Some(element) = node.element_data_mut() {
+                element.is_form_associated = true;
+                element.element_state.insert(ElementState::ENABLED);
+            }
+        });
+        // The lists of controls change without the tree doing so.
+        self.tree_version += 1;
+        self.reset_form_owner(node_id);
+        self.refresh_disabled_state(node_id);
+        self.form_control_changed(node_id);
+        self.flush_form_states();
+    }
+
+    /// Whether the element is a custom one that is a form control
+    pub fn is_form_associated(&self, node_id: NodeId) -> bool {
+        self.custom_elements.form_associated.contains_key(&node_id)
+    }
+
+    /// Tell the class about the form, if that isn't the one it knows.
+    pub(crate) fn note_form_owner(&mut self, node_id: NodeId) {
+        let form = self.controls_to_form.get(&node_id).copied();
+        let elements = &mut self.custom_elements.form_associated;
+        if let Some(element) = elements.get_mut(&node_id)
+            && element.form != form
+        {
+            element.form = form;
+            let reaction = CustomElementReaction::FormAssociated(form);
+            self.custom_elements.push(node_id, reaction);
+        }
+    }
+
+    pub(crate) fn form_associated_elements(&self) -> Vec<NodeId> {
+        let elements = self.custom_elements.form_associated.keys();
+        elements.copied().collect()
+    }
+
+    /// The subtree has got another parent, or has none any more.
+    pub(crate) fn form_associated_moved(&mut self, root_id: NodeId) {
+        if self.custom_elements.form_associated.is_empty() {
+            return;
+        }
+        let subtree = self.light_subtree(root_id);
+        let is_form = |id: &NodeId| {
+            let node = self.get_node(*id);
+            node.is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("form")))
+        };
+        // The attributes of others can refer to a form.
+        let elements = match subtree.iter().any(is_form) {
+            true => self.form_associated_elements(),
+            false => subtree,
+        };
+        for id in elements {
+            if self.is_form_associated(id) {
+                self.reset_form_owner(id);
+                self.refresh_disabled_state(id);
+            }
+        }
+    }
+
+    pub(crate) fn note_form_reaction(&mut self, node_id: NodeId, reaction: CustomElementReaction) {
+        if self.is_form_associated(node_id) {
+            self.custom_elements.push(node_id, reaction);
+        }
+    }
+
+    /// `ElementInternals.setFormValue()`
+    pub fn set_form_entries(
+        &mut self,
+        node_id: NodeId,
+        entries: Vec<(Option<String>, EntryValue)>,
+    ) {
+        if let Some(element) = self.custom_elements.form_associated.get_mut(&node_id) {
+            element.entries = entries;
+        }
+    }
+
+    /// `ElementInternals.setValidity()`
+    pub fn set_custom_element_validity(
+        &mut self,
+        node_id: NodeId,
+        validity: ValidityState,
+        message: String,
+    ) {
+        if let Some(element) = self.custom_elements.form_associated.get_mut(&node_id) {
+            element.validity = validity;
+            element.message = message;
+            self.form_control_changed(node_id);
+            self.flush_form_states();
+            self.shell_provider.request_redraw();
+        }
+    }
+
+    /// `ElementInternals.states`, which `:state()` matches
+    pub fn set_custom_states(&mut self, node_id: NodeId, states: Vec<String>) {
+        let Some(node) = self.nodes.get_mut(node_id) else {
+            return;
+        };
+        if let Some(element) = node.element_data_mut() {
+            element.custom_states = states;
+            // The selectors of siblings and ancestors can depend on it, too.
+            let root = match self.style_features.has_selectors.get() {
+                true => self.try_root_element().map(|root| root.id),
+                false => self.nodes[node_id].parent,
+            };
+            let node = &mut self.nodes[root.unwrap_or(node_id)];
+            node.set_restyle_hint(RestyleHint::restyle_subtree());
+            node.mark_ancestors_dirty();
+            self.shell_provider.request_redraw();
+        }
+    }
+
+    /// The form of a form-associated custom element
+    pub fn form_owner(&self, node_id: NodeId) -> Option<NodeId> {
+        self.controls_to_form.get(&node_id).copied()
     }
 
     /// The constructor has failed. The element will stay as it is.

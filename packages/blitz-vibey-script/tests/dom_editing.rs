@@ -437,3 +437,29 @@ fn attribute_nodes() {
         )]
     );
 }
+
+#[test]
+fn inner_text_has_lines_and_tabs() {
+    let html = "<div id=box></div><pre id=code>\tone\n  two\t\tthree</pre><p id=words>a\t b</p>
+        <script>
+        const log = (...values) => __blitz_send_message(values.map(String).join('|'));
+        box.innerText = 'first\\n\\r\\nsecond<';
+        log(box.innerHTML, JSON.stringify(box.innerText));
+        box.innerText = undefined;
+        log(box.innerHTML);
+        log(JSON.stringify(code.innerText), JSON.stringify(words.innerText));
+        box.innerHTML = 'before <b>bold</b> after';
+        box.querySelector('b').outerText = 'plain';
+        log(box.innerHTML, box.childNodes.length);
+        </script>";
+    let mut doc = ScriptDocument::from_html(html, DocumentConfig::default());
+    doc.execute_scripts();
+    assert_eq!(doc.take_js_errors(), Vec::<String>::new());
+    let expected = [
+        "first<br><br>second&lt;|\"first\\n\\nsecond<\"",
+        "undefined",
+        "\"\\tone\\n  two\\t\\tthree\"|\"a b\"",
+        "before plain after|1",
+    ];
+    assert_eq!(doc.take_messages(), expected);
+}

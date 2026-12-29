@@ -252,7 +252,7 @@ fn selects_across_inline_roots_and_anonymous_blocks() {
         __blitz_send_message(String(s));
     "#
         ),
-        ["fore middle aft", "fore middle aft"]
+        ["fore\n\nmiddle\n\naft", "fore\n\nmiddle\n\naft"]
     );
 }
 
@@ -301,7 +301,7 @@ fn element_boundaries_map_across_block_children() {
         __blitz_send_message(String(s));
     "#
         ),
-        ["abc def", "def"]
+        ["abc\n\ndef", "def"]
     );
 }
 

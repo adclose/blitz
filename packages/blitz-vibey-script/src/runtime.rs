@@ -23,7 +23,9 @@ mod bodies;
 mod bootstrap;
 mod css;
 mod events;
-pub(crate) use events::{dispatch_event, dispatch_event_with, dispatch_load, dispatch_slotchange};
+pub(crate) use events::{
+    EventTarget, dispatch_event, dispatch_event_with, dispatch_load, dispatch_slotchange,
+};
 mod fetch;
 pub(crate) use fetch::NetworkRequests;
 mod media;

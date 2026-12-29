@@ -430,7 +430,9 @@ impl EventHandler for DioxusEventHandler<'_> {
                     .map(|Entry { name, value }| {
                         let form_value = match value {
                             EntryValue::String(s) => FormValue::Text(s.clone()),
-                            EntryValue::File(_) | EntryValue::EmptyFile => FormValue::File(None),
+                            EntryValue::File(_)
+                            | EntryValue::Blob { .. }
+                            | EntryValue::EmptyFile => FormValue::File(None),
                         };
                         (name.clone(), form_value)
                     })

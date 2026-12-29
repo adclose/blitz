@@ -1,8 +1,9 @@
 //! What `bootstrap/custom_elements.js` is built on, and calling the classes of custom elements.
 
 use blitz_dom::{CustomElementReaction, LocalName, NodeId, is_valid_custom_element_name};
+use blitz_traits::net::EntryValue;
 use boa_engine::object::JsObject;
-use boa_engine::object::builtins::JsArray;
+use boa_engine::object::builtins::{JsArray, JsUint8Array};
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
 
 use super::{dom_ctx, js_str, node_id_of_value, node_wrapper, qual_name, to_rust_string};
@@ -59,6 +60,15 @@ pub(crate) fn run_reactions(context: &mut Context) {
                     text(new_value),
                     text((!name.ns.is_empty()).then(|| name.ns.to_string())),
                 ],
+                CustomElementReaction::FormAssociated(form) => {
+                    let form = form.map(|form| node_wrapper(&ctx, form, context).into());
+                    let form = form.unwrap_or(JsValue::null());
+                    vec![element, js_str("formAssociatedCallback"), form]
+                }
+                CustomElementReaction::FormDisabled(is_disabled) => {
+                    vec![element, js_str("formDisabledCallback"), is_disabled.into()]
+                }
+                CustomElementReaction::FormReset => vec![element, js_str("formResetCallback")],
             };
             let result = callbacks.react.call(&JsValue::undefined(), &args, context);
             if let Err(error) = result {
@@ -117,7 +127,133 @@ pub(crate) const FUNCTIONS: &[super::NativeFnPtr] = &[
     finish,
     fail,
     upgrade,
+    set_form_value,
+    set_validity,
+    set_states,
+    form_owner,
+    super::element::form_controls::get_validity,
+    super::element::form_controls::get_will_validate,
+    super::element::form_controls::get_validation_message,
+    report_validity,
+    parsed_form_owner,
+    has_parsed_controls,
 ];
+
+/// `(element, entries)`: each is `[name, value, type, bytes]`. The name is `null` for that of the
+/// element. The value is the name of a file if there are bytes.
+fn set_form_value(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = node_arg(args, 0)?;
+    let list = JsArray::from_object(args.get_or_undefined(1).to_object(context)?)?;
+    let mut entries = Vec::new();
+    for index in 0..list.length(context)? {
+        let entry = list.get(index, context)?.to_object(context)?;
+        let [name, value] = [entry.get(0, context)?, entry.get(1, context)?];
+        let name = match name.is_null() {
+            true => None,
+            false => Some(to_rust_string(&name, context)?),
+        };
+        let value = to_rust_string(&value, context)?;
+        let bytes = entry.get(3, context)?;
+        let value = match bytes.as_object() {
+            Some(bytes) => EntryValue::Blob {
+                name: value,
+                content_type: to_rust_string(&entry.get(2, context)?, context)?,
+                bytes: JsUint8Array::from_object(bytes)?
+                    .iter(context)
+                    .collect::<Vec<u8>>()
+                    .into(),
+            },
+            None => EntryValue::String(value),
+        };
+        entries.push((name, value));
+    }
+    ctx.doc.borrow_mut().set_form_entries(node_id, entries);
+    Ok(JsValue::undefined())
+}
+
+/// `(element, flags, message)`, with the flags in the order of `ValidityState`
+fn set_validity(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = node_arg(args, 0)?;
+    let flags = args.get_or_undefined(1).to_object(context)?;
+    let mut values = [false; 10];
+    for (index, value) in values.iter_mut().enumerate() {
+        *value = flags.get(index, context)?.to_boolean();
+    }
+    let [
+        value_missing,
+        type_mismatch,
+        pattern_mismatch,
+        too_long,
+        too_short,
+        range_underflow,
+        range_overflow,
+        step_mismatch,
+        bad_input,
+        custom_error,
+    ] = values;
+    let validity = blitz_dom::ValidityState {
+        value_missing,
+        type_mismatch,
+        pattern_mismatch,
+        too_long,
+        too_short,
+        range_underflow,
+        range_overflow,
+        step_mismatch,
+        bad_input,
+        custom_error,
+    };
+    let message = to_rust_string(args.get_or_undefined(2), context)?;
+    let mut doc = ctx.doc.borrow_mut();
+    doc.set_custom_element_validity(node_id, validity, message);
+    Ok(JsValue::undefined())
+}
+
+/// `(element, names)`
+fn set_states(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = node_arg(args, 0)?;
+    let list = JsArray::from_object(args.get_or_undefined(1).to_object(context)?)?;
+    let names = (0..list.length(context)?)
+        .map(|index| {
+            let name = list.get(index, context)?;
+            to_rust_string(&name, context)
+        })
+        .collect::<JsResult<_>>()?;
+    ctx.doc.borrow_mut().set_custom_states(node_id, names);
+    Ok(JsValue::undefined())
+}
+
+/// `(element)`
+fn form_owner(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let form = ctx.doc.borrow().form_owner(node_arg(args, 0)?);
+    Ok(super::node_or_null(&ctx, form, context))
+}
+
+/// `(element)`: the form that the parser has associated a control with
+fn parsed_form_owner(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let form = ctx.doc.borrow().parsed_form_owner(node_arg(args, 0)?);
+    Ok(super::node_or_null(&ctx, form, context))
+}
+
+/// `(form)`: whether there are controls outside of the form that the parser has put there
+fn has_parsed_controls(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let has_controls = ctx.doc.borrow().has_parsed_controls(node_arg(args, 0)?);
+    Ok(has_controls.into())
+}
+
+/// `(element)`: show what is wrong with a control
+fn report_validity(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let mut doc = ctx.doc.borrow_mut();
+    doc.show_validation_message(node_arg(args, 0)?);
+    Ok(JsValue::undefined())
+}
 
 /// `(construct, react)`
 fn set_callbacks(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -152,7 +288,7 @@ fn prototype_for_name(_: &JsValue, args: &[JsValue], context: &mut Context) -> J
         .into())
 }
 
-/// `(name, localName, observedAttributes)`
+/// `(name, localName, observedAttributes, isFormAssociated)`
 fn define(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let name = name_arg(args, 0, context)?;
@@ -169,7 +305,8 @@ fn define(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
         state.custom_element_names.insert(name.to_string());
     }
     let mut doc = ctx.doc.borrow_mut();
-    doc.define_custom_element(name, local_name, observed);
+    let is_form_associated = args.get_or_undefined(3).to_boolean();
+    doc.define_custom_element(name, local_name, observed, is_form_associated);
     Ok(JsValue::undefined())
 }
 

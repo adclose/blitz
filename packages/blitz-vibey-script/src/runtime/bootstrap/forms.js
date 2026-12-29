@@ -1,4 +1,5 @@
     // Forms and their controls: https://html.spec.whatwg.org/multipage/forms.html
+    let controlsOf;
     {
         const [optionsOf, selectedOptionsOf, setSelectedIndex, isSelected, setSelected, gauge,
             submit, reset] = __blitz_forms;
@@ -6,10 +7,14 @@
         const listed = "button, fieldset, input, object, output, select, textarea";
         const labelable = "button, input:not([type=hidden i]), meter, output, progress, select, textarea";
 
-        const controlsOf = (form) => {
-            const root = form.id ? form.getRootNode() : form;
-            return Array.prototype.filter.call(root.querySelectorAll(listed), (control) =>
-                control.form === form && control.type !== "image");
+        // Custom elements can be controls, too. Those that aren't upgraded yet have no form.
+        const withCustom = (selector) => formAssociatedNames ? `${selector}, ${formAssociatedNames}` : selector;
+        const isCustom = (element) => formAssociatedNames !== "" && isFormAssociated(element);
+        const formOf = (control) => isCustom(control) ? internalsFormOf(control) : control.form;
+        controlsOf = (form) => {
+            const root = form.id || hasOuterControls(form) ? form.getRootNode() : form;
+            return Array.prototype.filter.call(root.querySelectorAll(withCustom(listed)), (control) =>
+                formOf(control) === form && control.type !== "image");
         };
         const formElements = (form) =>
             liveListOf(form, "elements", HTMLFormControlsCollection, () => controlsOf(form));
@@ -62,7 +67,9 @@
         defineProperties(["HTMLFieldSetElement"], {
             get type() { return "fieldset"; },
             get elements() {
-                return liveListOf(this, "elements", HTMLCollection, () => [...this.querySelectorAll(listed)]);
+                return liveListOf(this, "elements", HTMLCollection, () =>
+                    Array.prototype.filter.call(this.querySelectorAll(withCustom(listed)), (element) =>
+                        isCustom(element) || element.matches(listed)));
             },
         });
         defineProperties([
@@ -79,14 +86,14 @@
         defineProperties(["HTMLLabelElement"], {
             get control() {
                 const id = this.getAttribute("for");
-                const isLabelable = (element) => element.matches(labelable) || element.constructor.formAssociated;
+                const isLabelable = (element) => element.matches(labelable) || isCustom(element);
                 if (id === null) {
                     return Array.prototype.find.call(this.querySelectorAll("*"), isLabelable) ?? null;
                 }
                 const element = this.getRootNode().getElementById?.(id);
                 return element && isLabelable(element) ? element : null;
             },
-            get form() { return this.control?.form ?? null; },
+            get form() { return this.control ? formOf(this.control) ?? null : null; },
         });
         defineProperties(["HTMLLegendElement"], {
             get form() { return this.parentElement?.localName === "fieldset" ? this.parentElement.form : null; },

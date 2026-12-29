@@ -128,6 +128,10 @@ pub struct ElementData {
     /// [`Node`](super::Node) is constructed.
     pub guard: Option<SharedRwLock>,
     pub element_state: ElementState,
+    /// Whether this is a custom element that is a form control
+    pub is_form_associated: bool,
+    /// The states of a custom element that its class has made up
+    pub custom_states: Vec<String>,
     pub has_snapshot: bool,
     pub snapshot_handled: AtomicBool,
     /// Whether any descendant of this node needs restyling.
@@ -341,6 +345,9 @@ impl Clone for ElementData {
     /// styled or laid out.
     fn clone(&self) -> Self {
         Self {
+            // Clones aren't custom yet.
+            is_form_associated: false,
+            custom_states: Vec::new(),
             name: self.name.clone(),
             id: self.id.clone(),
             classes: self.classes.clone(),
@@ -526,6 +533,8 @@ impl ElementData {
 
         let element_state = initial_state(&name);
         let mut data = ElementData {
+            is_form_associated: false,
+            custom_states: Vec::new(),
             name,
             id: id_attr_atom,
             classes,
@@ -676,10 +685,11 @@ impl ElementData {
     }
 
     pub fn can_be_disabled(&self) -> bool {
-        local_names!(
-            "button", "input", "select", "textarea", "fieldset", "optgroup", "option"
-        )
-        .contains(&self.name.local)
+        self.is_form_associated
+            || local_names!(
+                "button", "input", "select", "textarea", "fieldset", "optgroup", "option"
+            )
+            .contains(&self.name.local)
     }
 
     /// Whether the element is disabled, by its own `disabled` attribute or by that of an

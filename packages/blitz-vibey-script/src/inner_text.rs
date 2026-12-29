@@ -197,6 +197,8 @@ impl InnerTextCollector {
             }
             let node = root.with(brush.id);
             let included = !is_generated_pseudo(node)
+                // The brush of alternative text is that of the image.
+                && !node.data.is_element_with_tag_name(&local_name!("img"))
                 && filter.is_none_or(|target| is_inclusive_descendant_of(node, target))
                 && node
                     .primary_styles()
@@ -219,11 +221,16 @@ impl InnerTextCollector {
                     while let Some((_, id)) = boxes.next_if(|(index, _)| *index <= range.start) {
                         self.visit_inline_box(root, id, filter);
                     }
-                    if range.start >= marker_len
-                        && !layout.is_inline_box_char(range.start)
-                        && include(&cluster.style().brush)
+                    if range.start < marker_len
+                        || layout.is_inline_box_char(range.start)
+                        || !include(&cluster.style().brush)
                     {
+                        continue;
+                    }
+                    if &text[range.clone()] != " " {
                         self.push_str(&text[range]);
+                    } else if let Some(space) = layout.source_char(root, range.start) {
+                        self.push_str(space.encode_utf8(&mut [0; 4]));
                     }
                 }
             }
