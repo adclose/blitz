@@ -449,7 +449,8 @@ impl LayoutPassState<'_> {
             && !style
                 .flags
                 .intersects(StyleFlags::IS_BUTTON | StyleFlags::IS_BUTTON_INPUT);
-        let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
+        let contain_layout =
+            stylo_taffy::convert::containment(&style.style).contains(Contain::LAYOUT);
         let exports_baseline = !(contain_layout
             || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
         let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);

@@ -130,6 +130,76 @@ impl<LengthPercentage: Parse> Parse for LengthPercentageOrAuto<LengthPercentage>
     }
 }
 
+/// What the `size` keyword stands for in a `calc-size()`.
+#[allow(missing_docs)]
+#[derive(
+    Clone,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(C, u8)]
+pub enum GenericCalcSizeBasis<LengthPercent> {
+    Any,
+    Auto,
+    Content,
+    MinContent,
+    MaxContent,
+    FitContent,
+    Stretch,
+    WebkitFillAvailable,
+    LengthPercentage(LengthPercent),
+    CalcSize(Box<GenericCalcSize<LengthPercent>>),
+}
+
+pub use self::GenericCalcSizeBasis as CalcSizeBasis;
+
+/// `calc-size( <calc-size-basis>, <calc-sum> )`
+/// <https://drafts.csswg.org/css-values-5/#calc-size>
+#[derive(
+    Clone,
+    Debug,
+    MallocSizeOf,
+    PartialEq,
+    ToComputedValue,
+    ToResolvedValue,
+    ToShmem,
+)]
+#[repr(C)]
+pub struct GenericCalcSize<LengthPercent> {
+    /// What the size is relative to
+    pub basis: GenericCalcSizeBasis<LengthPercent>,
+    /// The size
+    pub calculation: LengthPercent,
+}
+
+impl<L> crate::values::ToTyped for GenericCalcSize<L> {}
+
+pub use self::GenericCalcSize as CalcSize;
+
+impl<LengthPercent: ToCss> ToCss for CalcSize<LengthPercent> {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> std::fmt::Result
+    where
+        W: std::fmt::Write,
+    {
+        dest.write_str("calc-size(")?;
+        self.basis.to_css(dest)?;
+        dest.write_str(", ")?;
+        // It is a `<calc-sum>` that needs no `calc()` around it.
+        let calculation = self.calculation.to_css_string();
+        let sum = calculation
+            .strip_prefix("calc(")
+            .and_then(|sum| sum.strip_suffix(')'));
+        dest.write_str(sum.unwrap_or(&calculation))?;
+        dest.write_char(')')
+    }
+}
+
 /// A generic value for the `width`, `height`, `min-width`, or `min-height` property.
 ///
 /// Unlike `max-width` or `max-height` properties, a Size can be `auto`,
@@ -138,13 +208,11 @@ impl<LengthPercentage: Parse> Parse for LengthPercentageOrAuto<LengthPercentage>
 /// Note that it only accepts non-negative values.
 #[allow(missing_docs)]
 #[derive(
-    Animate,
     ComputeSquaredDistance,
     Clone,
     Debug,
     MallocSizeOf,
     PartialEq,
-    ToAnimatedValue,
     ToAnimatedZero,
     ToComputedValue,
     ToCss,
@@ -172,6 +240,11 @@ pub enum GenericSize<LengthPercent> {
     #[animation(error)]
     #[css(function = "fit-content")]
     FitContentFunction(LengthPercent),
+    #[animation(error)]
+    #[css(function = "stretch")]
+    StretchFunction(LengthPercent),
+    #[animation(error)]
+    CalcSize(Box<GenericCalcSize<LengthPercent>>),
     AnchorSizeFunction(Box<GenericAnchorSizeFunction<Self>>),
     AnchorContainingCalcFunction(LengthPercent),
 }
@@ -222,13 +295,11 @@ impl<LengthPercentage> Size<LengthPercentage> {
 /// A generic value for the `max-width` or `max-height` property.
 #[allow(missing_docs)]
 #[derive(
-    Animate,
     Clone,
     ComputeSquaredDistance,
     Debug,
     MallocSizeOf,
     PartialEq,
-    ToAnimatedValue,
     ToAnimatedZero,
     ToComputedValue,
     ToCss,
@@ -256,6 +327,11 @@ pub enum GenericMaxSize<LengthPercent> {
     #[animation(error)]
     #[css(function = "fit-content")]
     FitContentFunction(LengthPercent),
+    #[animation(error)]
+    #[css(function = "stretch")]
+    StretchFunction(LengthPercent),
+    #[animation(error)]
+    CalcSize(Box<GenericCalcSize<LengthPercent>>),
     AnchorSizeFunction(Box<GenericAnchorSizeFunction<Self>>),
     AnchorContainingCalcFunction(LengthPercent),
 }
@@ -463,7 +539,7 @@ where
 {
     fn to_css<W>(&self, dest: &mut CssWriter<W>) -> std::fmt::Result
     where
-        W: Write,
+        W: std::fmt::Write,
     {
         dest.write_str("anchor-size(")?;
         let mut previous_entry_printed = false;

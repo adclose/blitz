@@ -13,7 +13,7 @@ use crate::values::generics::calc::{self, CalcType, SimplificationResult};
 use debug_unreachable::debug_unreachable;
 use serde::{Deserialize, Serialize};
 
-pub use crate::values::generics::calc::CalcPercentageLeaf;
+pub use crate::values::generics::calc::{CalcPercentageLeaf, CalcSizeLeaf};
 
 /// The computed leaf of a calc() expression.
 #[derive(
@@ -37,6 +37,7 @@ pub enum ComputedLeaf {
     Angle(Angle),
     Time(Time),
     Resolution(Resolution),
+    Size(CalcSizeLeaf),
 }
 
 impl ComputedLeaf {
@@ -47,7 +48,8 @@ impl ComputedLeaf {
             | Self::Number(..)
             | Self::Angle(..)
             | Self::Time(..)
-            | Self::Resolution(..) => false,
+            | Self::Resolution(..)
+            | Self::Size(..) => false,
         }
     }
 }
@@ -55,7 +57,7 @@ impl ComputedLeaf {
 impl calc::CalcNodeLeaf for ComputedLeaf {
     fn numeric_type(&self) -> NumericType {
         match self {
-            Self::Length(_) => NumericType::length(),
+            Self::Length(_) | Self::Size(_) => NumericType::length(),
             Self::Percentage(p) => p.numeric_type(),
             Self::Number(_) => NumericType::number(),
             Self::Angle(_) => NumericType::angle(),
@@ -64,10 +66,15 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
         }
     }
 
+    fn is_product(&self) -> bool {
+        matches!(*self, Self::Size(size) if size.0 != 1.)
+    }
+
     fn unitless_value(&self) -> Option<f32> {
         Some(match *self {
             Self::Length(ref l) => l.px(),
             Self::Percentage(ref p) => p.get(),
+            Self::Size(size) => size.0,
             Self::Number(n) => n,
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
@@ -85,6 +92,7 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
                 Optional::Some(NumericBaseType::Percent) => p.get(),
                 _ => return None,
             },
+            Self::Size(_) => return None,
             Self::Number(n) => n,
             Self::Angle(ref a) => a.degrees(),
             Self::Time(ref t) => t.seconds(),
@@ -102,7 +110,8 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             | Self::Percentage(_)
             | Self::Angle(_)
             | Self::Time(_)
-            | Self::Resolution(_) => None,
+            | Self::Resolution(_)
+            | Self::Size(_) => None,
             Self::Number(value) => Some(value),
         }
     }
@@ -170,10 +179,11 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             (Angle(one), Angle(other)) => one.partial_cmp(other),
             (Time(one), Time(other)) => one.partial_cmp(other),
             (Resolution(one), Resolution(other)) => one.partial_cmp(other),
+            (Size(one), Size(other)) => one.partial_cmp(other),
             _ => unsafe {
                 match *self {
                     Length(..) | Percentage(..) | Number(..) | Angle(..) | Time(..)
-                    | Resolution(..) => {},
+                    | Resolution(..) | Size(..) => {},
                 }
                 debug_unreachable!("Forgot to handle unit in compare()")
             },
@@ -216,10 +226,13 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             (&mut Resolution(ref mut one), Resolution(other)) => {
                 *one += *other;
             },
+            (&mut Size(ref mut one), Size(other)) => {
+                one.0 += other.0;
+            },
             _ => unsafe {
                 match *other {
                     Length(..) | Percentage(..) | Number(..) | Angle(..) | Time(..)
-                    | Resolution(..) => {},
+                    | Resolution(..) | Size(..) => {},
                 }
                 debug_unreachable!("Forgot to handle unit in try_sum_in_place()")
             },
@@ -280,10 +293,11 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             (Resolution(one), Resolution(other)) => {
                 Self::Resolution(super::Resolution::from_dppx(op(one.dppx(), other.dppx())))
             },
+            (Size(one), Size(other)) => Self::Size(CalcSizeLeaf(op(one.0, other.0))),
             _ => unsafe {
                 match *self {
                     Length(..) | Percentage(..) | Number(..) | Angle(..) | Time(..)
-                    | Resolution(..) => {},
+                    | Resolution(..) | Size(..) => {},
                 }
                 debug_unreachable!("Forgot to handle unit in try_op()")
             },
@@ -310,6 +324,9 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             Self::Resolution(value) => {
                 *value = Resolution::from_dppx(op(value.dppx()));
             },
+            Self::Size(size) => {
+                size.0 = op(size.0);
+            },
         };
         Ok(())
     }
@@ -326,6 +343,7 @@ impl calc::CalcNodeLeaf for ComputedLeaf {
             Self::Angle(..) => calc::SortKey::Deg,
             Self::Time(..) => calc::SortKey::S,
             Self::Resolution(..) => calc::SortKey::Dppx,
+            Self::Size(..) => calc::SortKey::Size,
         }
     }
 }

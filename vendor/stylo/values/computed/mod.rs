@@ -67,7 +67,7 @@ pub use self::border::{
 pub use self::box_::{
     AlignmentBaseline, Appearance, BackfaceVisibility, BaselineShift, BaselineSource, BoxAlign,
     BoxCollapse, BoxDirection, BoxOrient, BoxPack, BreakBetween, BreakWithin, Clear, Contain,
-    ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty,
+    ContainIntrinsicSize, ContainerName, ContainerType, ContentVisibility, DirectionProperty, InterpolateSize,
     Display, DominantBaseline, Float, ImageOrientation, Isolation, LineClamp, MarginTrim, Orient,
     Overflow, OverflowAnchor, OverflowClipMargin, OverscrollBehavior, Perspective,
     PositionProperty, Resize, ScrollBehavior, ScrollSnapAlign, ScrollSnapAxis, ScrollSnapStop,

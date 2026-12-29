@@ -20,7 +20,7 @@ use crate::values::generics::NonNegative;
 use crate::values::generics::length as generics;
 use crate::values::generics::length::{
     GenericAnchorSizeFunction, GenericFitTolerance, GenericLengthOrNumber,
-    GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize, GenericSize,
+    GenericLengthPercentageOrNormal, GenericMargin, GenericMaxSize, GenericSize, GenericCalcSize, GenericCalcSizeBasis,
 };
 use crate::values::specified::NonNegativeNumber;
 use crate::values::specified::calc::{
@@ -1727,6 +1727,9 @@ pub type LengthOrNumber = GenericLengthOrNumber<Length, Number>;
 /// A specified value for `min-width`, `min-height`, `width` or `height` property.
 pub type Size = GenericSize<NonNegativeLengthPercentage>;
 
+/// A specified `calc-size()`
+pub type CalcSize = GenericCalcSize<NonNegativeLengthPercentage>;
+
 impl Parse for Size {
     fn parse(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
         Size::parse_quirky(context, input, AllowQuirks::No)
@@ -1768,6 +1771,77 @@ fn is_webkit_fill_available_enabled_in_all_size_properties() -> bool {
 
 fn is_stretch_enabled() -> bool {
     crate::pref!("layout.css.stretch-size-keyword.enabled")
+}
+
+/// Parses `stretch( <length-percentage> )`.
+fn parse_stretch_function(
+    context: &ParserContext,
+    input: &mut Parser,
+) -> Result<NonNegativeLengthPercentage, ParseError> {
+    input.expect_function_matching("stretch")?;
+    input.parse_nested_block(|input| NonNegativeLengthPercentage::parse(context, input))
+}
+
+/// The keywords that a property allows as the basis of a `calc-size()`, besides those that all do
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalcSizeKeywords {
+    None,
+    Auto,
+    AutoAndContent,
+}
+
+impl CalcSize {
+    fn parse(
+        context: &ParserContext,
+        input: &mut Parser,
+        keywords: CalcSizeKeywords,
+    ) -> Result<Self, ParseError> {
+        input.expect_function_matching("calc-size")?;
+        input.parse_nested_block(|input| {
+            let basis = Self::parse_basis(context, input, keywords)?;
+            input.expect_comma()?;
+            let allows_size = !matches!(basis, GenericCalcSizeBasis::Any);
+            let calculation = CalcNode::parse_calc_size(context, input, allows_size)?;
+            Ok(Self {
+                basis,
+                calculation: NonNegative(LengthPercentage::Calc(Box::new(calculation))),
+            })
+        })
+    }
+
+    fn parse_basis(
+        context: &ParserContext,
+        input: &mut Parser,
+        keywords: CalcSizeKeywords,
+    ) -> Result<GenericCalcSizeBasis<NonNegativeLengthPercentage>, ParseError> {
+        let keyword = input.try_parse(|input| -> Result<_, ParseError> {
+            Ok(try_match_ident_ignore_ascii_case! { input,
+                "any" => GenericCalcSizeBasis::Any,
+                "auto" if keywords != CalcSizeKeywords::None => GenericCalcSizeBasis::Auto,
+                "content" if keywords == CalcSizeKeywords::AutoAndContent => GenericCalcSizeBasis::Content,
+                "min-content" => GenericCalcSizeBasis::MinContent,
+                "max-content" => GenericCalcSizeBasis::MaxContent,
+                "fit-content" => GenericCalcSizeBasis::FitContent,
+                "-webkit-fill-available" => GenericCalcSizeBasis::WebkitFillAvailable,
+                "stretch" => GenericCalcSizeBasis::Stretch,
+            })
+        });
+        if let Ok(keyword) = keyword {
+            return Ok(keyword);
+        }
+        if let Ok(calc_size) = input.try_parse(|input| Self::parse(context, input, keywords)) {
+            return Ok(GenericCalcSizeBasis::CalcSize(Box::new(calc_size)));
+        }
+        // Even zero needs a unit.
+        let location = input.state();
+        if matches!(input.next(), Ok(Token::Number { .. })) {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        input.reset(&location);
+        Ok(GenericCalcSizeBasis::LengthPercentage(
+            NonNegativeLengthPercentage::parse(context, input)?,
+        ))
+    }
 }
 
 fn is_fit_content_function_enabled() -> bool {
@@ -1840,6 +1914,17 @@ impl Size {
         parse_size_non_length!(Size, input, allow_webkit_fill_available,
                                "auto" => Auto);
         parse_fit_content_function!(Size, input, context, allow_quirks);
+        if let Ok(length) = input.try_parse(|input| parse_stretch_function(context, input)) {
+            return Ok(Self::StretchFunction(length));
+        }
+        // The other one is for `flex-basis`.
+        let keywords = match allow_anchor_functions {
+            ParseAnchorFunctions::Yes => CalcSizeKeywords::Auto,
+            ParseAnchorFunctions::No => CalcSizeKeywords::AutoAndContent,
+        };
+        if let Ok(calc_size) = input.try_parse(|input| CalcSize::parse(context, input, keywords)) {
+            return Ok(Self::CalcSize(Box::new(calc_size)));
+        }
 
         let allow_anchor = allow_anchor_functions == ParseAnchorFunctions::Yes
             && crate::pref!("layout.css.anchor-positioning.enabled", gecko = true);
@@ -1930,6 +2015,13 @@ impl MaxSize {
         parse_size_non_length!(MaxSize, input, allow_webkit_fill_available,
                                "none" => None);
         parse_fit_content_function!(MaxSize, input, context, allow_quirks);
+        if let Ok(length) = input.try_parse(|input| parse_stretch_function(context, input)) {
+            return Ok(Self::StretchFunction(length));
+        }
+        let keywords = CalcSizeKeywords::None;
+        if let Ok(calc_size) = input.try_parse(|input| CalcSize::parse(context, input, keywords)) {
+            return Ok(Self::CalcSize(Box::new(calc_size)));
+        }
 
         match input
             .try_parse(|i| NonNegativeLengthPercentage::parse_quirky(context, i, allow_quirks))

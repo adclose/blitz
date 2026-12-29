@@ -256,6 +256,14 @@ const FRAME: Duration = Duration::from_millis(16);
 /// browser would between frames, with animations driven by the document's
 /// (virtual) clock.
 fn wait_for_screenshot_ready(document: &mut ScriptDocument) {
+    if has_reftest_wait(&document.inner_mut()) {
+        // Tests change the page after this event, which is sent once it has been rendered.
+        document.eval(
+            "requestAnimationFrame(() => requestAnimationFrame(() =>
+                document.documentElement.dispatchEvent(
+                    new Event('TestRendered', { bubbles: true }))));",
+        );
+    }
     let mut settle_start = document.clock_now();
     let mut waiting = false;
     pump_timers(document, REFTEST_TIMER_BUDGET, |doc| {

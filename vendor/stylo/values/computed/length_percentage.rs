@@ -39,7 +39,7 @@ use style_traits::values::specified::AllowedNumericType;
 use style_traits::{CssWriter, ToCss};
 use thin_vec::ThinVec;
 
-pub use super::calc::{CalcPercentageLeaf, ComputedLeaf};
+pub use super::calc::{CalcPercentageLeaf, CalcSizeLeaf, ComputedLeaf};
 
 /// The discriminator used for inline LengthPercentage variants.
 #[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq, ToShmem)]
@@ -159,6 +159,81 @@ impl LengthPercentage {
         }
     }
 
+    /// This calculation of a `calc-size()` with its basis in the place of the `size` keyword.
+    /// Returns `None` if it gets too long.
+    pub fn with_size(&self, size: &Self) -> Option<Self> {
+        const MAX_LEAVES: usize = 1000;
+        let Unpacked::Calc(calc) = self.unpack() else {
+            return Some(self.clone());
+        };
+        let count = |node: &CalcNode| {
+            let mut count = 0;
+            node.map_leaves(|leaf: &ComputedLeaf| {
+                count += 1;
+                leaf.clone()
+            });
+            count
+        };
+        let size = size.to_calc_node();
+        let size_leaves = count(&size);
+        let mut leaves = count(&calc.node);
+        let mut node = calc.node.clone();
+        node.map_node(|node| {
+            let CalcNode::Leaf(ComputedLeaf::Size(times)) = node else {
+                return Ok(None);
+            };
+            leaves += size_leaves;
+            if leaves > MAX_LEAVES {
+                return Err(());
+            }
+            let number = CalcNode::Leaf(ComputedLeaf::Number(times.0));
+            Ok(Some(match times.0 {
+                1. => size.clone(),
+                _ => CalcNode::Product(vec![number, size.clone()].into()),
+            }))
+        })
+        .ok()?;
+        Some(Self::new_calc(node, calc.clamping_mode))
+    }
+
+    /// The `size` keyword in a `calc-size()`
+    pub fn size_keyword() -> Self {
+        Self::new_calc(
+            CalcNode::Leaf(ComputedLeaf::Size(CalcSizeLeaf(1.))),
+            AllowedNumericType::NonNegative,
+        )
+    }
+
+    /// Whether the `size` keyword is in it
+    pub fn has_size_keyword(&self) -> bool {
+        self.has_leaf(|leaf| matches!(leaf, ComputedLeaf::Size(_)))
+    }
+
+    /// Whether it depends on what percentages are relative to
+    pub fn depends_on_percentage(&self) -> bool {
+        matches!(self.unpack(), Unpacked::Percentage(_))
+            || self.has_leaf(|leaf| matches!(leaf, ComputedLeaf::Percentage(_)))
+    }
+
+    fn has_leaf(&self, is_wanted: impl Fn(&ComputedLeaf) -> bool) -> bool {
+        let mut found = false;
+        if let Unpacked::Calc(calc) = self.unpack() {
+            calc.node.map_leaves(|leaf: &ComputedLeaf| {
+                found |= is_wanted(leaf);
+                leaf.clone()
+            });
+        }
+        found
+    }
+
+    /// The smaller or the larger of two values
+    pub fn min_max(one: &Self, other: &Self, op: calc::MinMaxOp) -> Self {
+        Self::new_calc(
+            CalcNode::MinMax(vec![one.to_calc_node(), other.to_calc_node()].into(), op),
+            AllowedNumericType::NonNegative,
+        )
+    }
+
     fn map_lengths(&self, mut map_fn: impl FnMut(Length) -> Length) -> Self {
         match self.unpack() {
             Unpacked::Length(l) => Self::new_length(map_fn(l)),
@@ -229,13 +304,27 @@ impl LengthPercentage {
         Self::new_calc(CalcNode::Sum(new_list.into()), clamping_mode)
     }
 
+    /// This size without those in the list, but not less than zero
+    pub fn minus(&self, list: &[Self]) -> Self {
+        let mut nodes = vec![self.to_calc_node()];
+        nodes.extend(list.iter().map(|size| {
+            let mut node = size.to_calc_node();
+            node.negate();
+            node
+        }));
+        Self::new_calc(
+            CalcNode::Sum(nodes.into()),
+            AllowedNumericType::NonNegative,
+        )
+    }
+
     /// Constructs a `calc()` value.
     #[inline]
     pub fn new_calc(mut node: CalcNode, clamping_mode: AllowedNumericType) -> Self {
         node.simplify_and_sort();
 
         match node {
-            CalcNode::Leaf(l) => match l {
+            CalcNode::Leaf(l) if !matches!(l, ComputedLeaf::Size(_)) => match l {
                 ComputedLeaf::Length(l) => {
                     Self::new_length(Length::new(clamping_mode.clamp(l.px())).finite())
                 },
@@ -256,6 +345,7 @@ impl LengthPercentage {
                     );
                     Self::zero()
                 },
+                ComputedLeaf::Size(_) => unreachable!("Checked above"),
             },
             _ => Self::new_calc_unchecked(Box::new(CalcLengthPercentage {
                 clamping_mode,
@@ -649,6 +739,9 @@ impl CalcLengthPercentage {
             .resolve_map(|leaf| {
                 Ok(if let ComputedLeaf::Percentage(p) = leaf {
                     ComputedLeaf::Length(Length::new(basis.px() * p.get()))
+                } else if let ComputedLeaf::Size(_) = leaf {
+                    debug_assert!(false, "Nothing is known about the basis of the calc-size()");
+                    ComputedLeaf::Length(Length::zero())
                 } else {
                     leaf.clone()
                 })
@@ -844,6 +937,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Number(t.to_computed_value(context) as f32)
             },
             Leaf::RandomKey(ref key) => ComputedLeaf::Number(*key.to_computed_value(context)),
+            Leaf::Size(size) => ComputedLeaf::Size(size),
         });
 
         LengthPercentage::new_calc(node, self.0.clamping_mode)
@@ -957,6 +1051,7 @@ impl specified::CalcLengthPercentage {
                 ComputedLeaf::Resolution(r) => {
                     Leaf::Resolution(NoCalcResolution::from_dppx(r.dppx()))
                 },
+                ComputedLeaf::Size(size) => Leaf::Size(*size),
             }),
         })
     }

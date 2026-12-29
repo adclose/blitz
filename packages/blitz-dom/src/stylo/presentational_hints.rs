@@ -708,8 +708,11 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
         }
 
         if *name == local_name!("hidden") {
-            use style::values::specified::Display;
-            hints.push(PropertyDeclaration::Display(Display::None));
+            use style::values::specified::{ContentVisibility, Display};
+            hints.push(match value.eq_ignore_ascii_case("until-found") {
+                true => PropertyDeclaration::ContentVisibility(ContentVisibility::Hidden),
+                false => PropertyDeclaration::Display(Display::None),
+            });
         }
     }
 

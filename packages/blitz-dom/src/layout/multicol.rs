@@ -762,7 +762,7 @@ fn content_of(tree: &LayoutPassState<'_>, node_id: NodeId) -> Content {
                 parent.get_inherited_box().writing_mode != style.get_inherited_box().writing_mode
             })
         })
-        || style.clone_contain().contains(Contain::SIZE)
+        || stylo_taffy::convert::containment(&style).contains(Contain::SIZE)
         || style_overflow.x != Overflow::Visible
         || style_overflow.y != Overflow::Visible
         || !style.get_box().transform.0.is_empty()

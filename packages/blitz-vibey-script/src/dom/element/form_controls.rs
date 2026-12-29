@@ -409,7 +409,8 @@ pub(super) fn focus(this: &JsValue, args: &[JsValue], context: &mut Context) -> 
     } else {
         let accepts_focus = doc
             .get_node(node_id)
-            .is_some_and(|node| node.accepts_focus());
+            .is_some_and(|node| node.accepts_focus())
+            && !doc.is_in_skipped_content(node_id);
         accepts_focus.then_some(node_id)
     };
     if let Some(target) = target {

@@ -623,6 +623,7 @@ class Longhand(Property):
                 "BaselineSource",
                 "BreakBetween",
                 "BreakWithin",
+                "InterpolateSize",
                 "BackgroundRepeat",
                 "BorderImageRepeat",
                 "BorderStyle",

@@ -103,7 +103,7 @@ impl MathFunction {
     }
 }
 
-pub use crate::values::generics::calc::CalcPercentageLeaf;
+pub use crate::values::generics::calc::{CalcPercentageLeaf, CalcSizeLeaf};
 
 /// A leaf node inside a `Calc` expression's AST.
 #[derive(Clone, Debug, MallocSizeOf, PartialEq, ToCss, ToShmem)]
@@ -127,6 +127,8 @@ pub enum Leaf {
     TreeCountingFunction(TreeCountingFunction),
     /// `<random-key>`
     RandomKey(Box<RandomKey>),
+    /// The `size` keyword
+    Size(CalcSizeLeaf),
 }
 
 impl ToTyped for Leaf {
@@ -187,6 +189,7 @@ impl Leaf {
             | Self::Time(..)
             | Self::Resolution(..)
             | Self::Percentage(..)
+            | Self::Size(..)
             | Self::Number(..) => self.clone(),
         })
     }
@@ -345,6 +348,9 @@ pub struct CalcParseFlags {
     pub color_components: ChannelKeyword,
     /// Additional functions allowed to be parsed in this context.
     pub additional_functions: AdditionalFunctions,
+    /// Whether this is the calculation of a `calc-size()` with a basis, so that the `size` keyword is
+    /// allowed.
+    pub allows_size: bool,
     /// Whether or not in place operations should be performed. Normally, we aggressive
     /// simplify via in-place operations, but it is disabled for generating a trace of steps.
     pub in_place_operations: CalcNodeParseInPlaceOperations,
@@ -366,6 +372,7 @@ impl Default for CalcParseFlags {
             percentage_context: PercentageContext::not_allowed(),
             color_components: ChannelKeyword::empty(),
             additional_functions: AdditionalFunctions::empty(),
+            allows_size: false,
             in_place_operations: CalcNodeParseInPlaceOperations::Yes,
         }
     }
@@ -374,7 +381,7 @@ impl Default for CalcParseFlags {
 impl generic::CalcNodeLeaf for Leaf {
     fn numeric_type(&self) -> NumericType {
         match self {
-            Leaf::Length(_) => NumericType::length(),
+            Leaf::Length(_) | Leaf::Size(_) => NumericType::length(),
             Leaf::Angle(_) => NumericType::angle(),
             Leaf::Time(_) => NumericType::time(),
             Leaf::Resolution(_) => NumericType::resolution(),
@@ -386,10 +393,15 @@ impl generic::CalcNodeLeaf for Leaf {
         }
     }
 
+    fn is_product(&self) -> bool {
+        matches!(*self, Self::Size(size) if size.0 != 1.)
+    }
+
     fn unitless_value(&self) -> Option<f32> {
         Some(match *self {
             Self::Length(ref l) => l.unitless_value(),
             Self::Percentage(ref p) => p.get(),
+            Self::Size(size) => size.0,
             Self::Number(ref n) => n.value(),
             Self::Resolution(ref r) => r.dppx(),
             Self::Angle(ref a) => a.degrees(),
@@ -424,7 +436,9 @@ impl generic::CalcNodeLeaf for Leaf {
                     RandomKey::CacheKey(_) => None,
                 };
             },
-            Self::ColorComponent(_) | Self::TreeCountingFunction(_) => return None,
+            Self::ColorComponent(_) | Self::TreeCountingFunction(_) | Self::Size(_) => {
+                return None;
+            },
         })
     }
 
@@ -444,7 +458,8 @@ impl generic::CalcNodeLeaf for Leaf {
             | (Percentage(_), Percentage(_))
             | (Number(_), Number(_))
             | (TreeCountingFunction(_), TreeCountingFunction(_))
-            | (RandomKey(_), RandomKey(_)) => true,
+            | (RandomKey(_), RandomKey(_))
+            | (Size(_), Size(_)) => true,
             _ => {
                 match *other {
                     Number(..)
@@ -455,7 +470,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Length(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size(..) => {},
                 }
                 unsafe {
                     debug_unreachable!();
@@ -531,6 +547,8 @@ impl generic::CalcNodeLeaf for Leaf {
             (ColorComponent(one), ColorComponent(other)) => one.partial_cmp(other),
             (TreeCountingFunction(one), TreeCountingFunction(other)) => one.partial_cmp(other),
             (RandomKey(_), RandomKey(_)) => None,
+            // It isn't known, but not negative.
+            (Size(one), Size(other)) => one.partial_cmp(other),
             _ => {
                 match *self {
                     Length(..)
@@ -541,7 +559,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Resolution(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size(..) => {},
                 }
                 unsafe {
                     debug_unreachable!("Forgot a branch?");
@@ -559,7 +578,8 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Percentage(_)
             | Leaf::ColorComponent(_)
             | Leaf::TreeCountingFunction(_)
-            | Leaf::RandomKey(_) => None,
+            | Leaf::RandomKey(_)
+            | Leaf::Size(_) => None,
             Leaf::Number(n) => Some(n.value()),
         }
     }
@@ -572,6 +592,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Self::Resolution(..) => SortKey::Dppx,
             Self::Angle(..) => SortKey::Deg,
             Self::Length(ref l) => l.sort_key(),
+            Self::Size(..) => SortKey::Size,
             Self::ColorComponent(..) => SortKey::ColorComponent,
             Self::TreeCountingFunction(..) | Self::RandomKey(..) => SortKey::Other,
         }
@@ -632,6 +653,9 @@ impl generic::CalcNodeLeaf for Leaf {
             (&mut Length(ref mut one), Length(other)) => {
                 *one = one.try_op(other, std::ops::Add::add)?;
             },
+            (&mut Size(ref mut one), Size(other)) => {
+                one.0 += other.0;
+            },
             (&mut ColorComponent(_), &ColorComponent(_)) => {
                 // Can not get the sum of color components, because they haven't been resolved yet.
                 return Err(());
@@ -654,7 +678,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Length(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size(..) => {},
                 }
                 unsafe {
                     debug_unreachable!();
@@ -724,6 +749,7 @@ impl generic::CalcNodeLeaf for Leaf {
                 other.seconds(),
             )))),
             (Length(one), Length(other)) => Ok(Leaf::Length(one.try_op(other, op)?)),
+            (Size(one), Size(other)) => Ok(Leaf::Size(CalcSizeLeaf(op(one.0, other.0)))),
             (&ColorComponent(..), &ColorComponent(..)) => Err(()),
             (&TreeCountingFunction(_), &TreeCountingFunction(_)) => Err(()),
             (&RandomKey(_), &RandomKey(_)) => Err(()),
@@ -737,7 +763,8 @@ impl generic::CalcNodeLeaf for Leaf {
                     | Resolution(..)
                     | ColorComponent(..)
                     | TreeCountingFunction(..)
-                    | RandomKey(..) => {},
+                    | RandomKey(..)
+                    | Size(..) => {},
                 }
                 unsafe {
                     debug_unreachable!();
@@ -754,6 +781,7 @@ impl generic::CalcNodeLeaf for Leaf {
             Leaf::Resolution(one) => *one = NoCalcResolution::from_dppx(op(one.dppx())),
             Leaf::Percentage(one) => *one = CalcPercentageLeaf::new(op(one.get()), one.hint),
             Leaf::Number(one) => *one = NoCalcNumber::new(op(one.value())),
+            Leaf::Size(one) => one.0 = op(one.0),
             Leaf::ColorComponent(..) | Leaf::TreeCountingFunction(..) | Leaf::RandomKey(..) => {
                 return Err(());
             },
@@ -769,6 +797,7 @@ impl generic::CalcNodeLeaf for Leaf {
             | Leaf::Resolution(_)
             | Leaf::ColorComponent(_)
             | Leaf::Percentage(_)
+            | Leaf::Size(_)
             | Leaf::Number(_) => true,
             Leaf::TreeCountingFunction(_) | Leaf::RandomKey(_) => false,
         }
@@ -977,6 +1006,7 @@ impl CalcNode {
                     "infinity" => Leaf::Number(NoCalcNumber::new(f32::INFINITY)),
                     "-infinity" => Leaf::Number(NoCalcNumber::new(f32::NEG_INFINITY)),
                     "nan" => Leaf::Number(NoCalcNumber::new(f32::NAN)),
+                    "size" if flags.allows_size => Leaf::Size(CalcSizeLeaf(1.)),
                     _ => {
                         match ChannelKeyword::from_ident(ident) {
                             Ok(channel_keyword) if flags.color_components.contains(channel_keyword) => Leaf::ColorComponent(channel_keyword),
@@ -1618,6 +1648,23 @@ impl CalcNode {
         };
         Self::parse(context, input, function, flags)?
             .into_length_or_percentage(clamping_mode)
+            .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))
+    }
+
+    /// Parses the calculation of a `calc-size()`, a `<calc-sum>`.
+    pub fn parse_calc_size(
+        context: &ParserContext,
+        input: &mut Parser,
+        allows_size: bool,
+    ) -> Result<CalcLengthPercentage, ParseError> {
+        let flags = CalcParseFlags {
+            allows_size,
+            ..CalcParseFlags::new(PercentageContext::allowed_with_hint(
+                NumericBaseType::Length,
+            ))
+        };
+        Self::parse_argument(context, input, flags)?
+            .into_length_or_percentage(AllowedNumericType::NonNegative)
             .map_err(|()| ParseError::custom(StyleParseErrorKind::UnspecifiedError))
     }
 

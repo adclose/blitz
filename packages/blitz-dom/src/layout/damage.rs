@@ -409,6 +409,7 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             || old_box.position != new_box.position
             || old_box.contain != new_box.contain
             || old_box.container_type != new_box.container_type
+            || old_box.content_visibility != new_box.content_visibility
             || old.clone_visibility() != new.clone_visibility()
         {
             return true;

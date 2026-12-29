@@ -49,6 +49,7 @@ pub(crate) mod round;
 mod select;
 pub(crate) mod subgrid;
 pub(crate) mod table;
+mod used_sizes;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 
@@ -268,7 +269,14 @@ impl LayoutPassState<'_> {
             element.column_rules = None;
         }
         self.apply_size_containment(dom_node_id(node_id), &mut inputs);
-        let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
+        self.prepare_used_sizes(dom_node_id(node_id));
+        let output = self.apply_content_heights(dom_node_id(node_id), inputs, |tree, inputs| {
+            tree.dispatch_child_layout(node_id, inputs, None)
+        });
+        let mut output = match output {
+            Some(output) => output,
+            None => self.dispatch_child_layout(node_id, inputs, block_ctx),
+        };
         if inputs.run_mode == RunMode::PerformLayout {
             let parent_area = self.anchor_area;
             self.anchor_area = output

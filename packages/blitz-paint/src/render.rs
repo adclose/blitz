@@ -37,7 +37,7 @@ use style::{
         style_structs::Font,
     },
     values::{
-        computed::{CSSPixelLength, Contain, Overflow},
+        computed::{CSSPixelLength, Overflow},
         specified::box_::{DisplayInside, DisplayOutside},
         specified::image::ImageRendering,
     },
@@ -338,8 +338,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
         if self.root_element_id == Some(node.id) {
             return BlitzPoint { x: false, y: false };
         }
-        let box_style = styles.get_box();
-        let contain_paint = box_style.slow_clone_contain().contains(Contain::PAINT) && {
+        let contain_paint = node.has_paint_containment() && {
             let display = styles.clone_display();
             let is_internal_table_box_other_than_cell = display.outside()
                 == DisplayOutside::InternalTable
@@ -1252,7 +1251,7 @@ impl ElementCx<'_, '_> {
     }
 
     fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {
-        if self.node.flags.is_inline_root() {
+        if self.node.flags.is_inline_root() && !self.node.skips_content() {
             let text_layout = self.element
                 .inline_layout_data
                 .as_ref()

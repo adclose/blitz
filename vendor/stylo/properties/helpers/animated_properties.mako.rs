@@ -653,6 +653,43 @@ impl ToAnimatedZero for Visibility {
     }
 }
 
+/// https://drafts.csswg.org/css-contain-3/#content-visibility-animation
+impl Animate for crate::values::computed::ContentVisibility {
+    #[inline]
+    fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
+        match procedure {
+            Procedure::Interpolate { .. } => {
+                let (this_weight, other_weight) = procedure.weights();
+                match (*self, *other) {
+                    (one, other) if one == other => Ok(one),
+                    (one, crate::values::computed::ContentVisibility::Hidden) => {
+                        Ok(if this_weight > 0.0 { one } else { crate::values::computed::ContentVisibility::Hidden })
+                    },
+                    (crate::values::computed::ContentVisibility::Hidden, other) => {
+                        Ok(if other_weight > 0.0 { other } else { *self })
+                    },
+                    _ => Err(()),
+                }
+            },
+            _ => Err(()),
+        }
+    }
+}
+
+impl ComputeSquaredDistance for crate::values::computed::ContentVisibility {
+    #[inline]
+    fn compute_squared_distance(&self, other: &Self) -> Result<SquaredDistance, ()> {
+        Ok(SquaredDistance::from_sqrt(if *self == *other { 0. } else { 1. }))
+    }
+}
+
+impl ToAnimatedZero for crate::values::computed::ContentVisibility {
+    #[inline]
+    fn to_animated_zero(&self) -> Result<Self, ()> {
+        Err(())
+    }
+}
+
 /// https://drafts.csswg.org/css-display-4/#display-animation
 impl Animate for Display {
     #[inline]
@@ -690,17 +727,17 @@ impl ToAnimatedZero for Display {
 
 /// <https://drafts.csswg.org/css-contain-3/#content-visibility-animation>
 #[cfg(feature = "gecko")]
-impl Animate for ContentVisibility {
+impl Animate for crate::values::computed::ContentVisibility {
     #[inline]
     fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
         match procedure {
             Procedure::Interpolate { .. } => {
                 let (this_weight, other_weight) = procedure.weights();
                 match (*self, *other) {
-                    (ContentVisibility::Hidden, _) => {
+                    (crate::values::computed::ContentVisibility::Hidden, _) => {
                         Ok(if other_weight > 0.0 { *other } else { *self })
                     },
-                    (_, ContentVisibility::Hidden) => {
+                    (_, crate::values::computed::ContentVisibility::Hidden) => {
                         Ok(if this_weight > 0.0 { *self } else { *other })
                     },
                     _ => Err(()),
@@ -712,7 +749,7 @@ impl Animate for ContentVisibility {
 }
 
 #[cfg(feature = "gecko")]
-impl ComputeSquaredDistance for ContentVisibility {
+impl ComputeSquaredDistance for crate::values::computed::ContentVisibility {
     #[inline]
     fn compute_squared_distance(&self, other: &Self) -> Result<SquaredDistance, ()> {
         Ok(SquaredDistance::from_sqrt(if *self == *other { 0. } else { 1. }))
@@ -720,7 +757,7 @@ impl ComputeSquaredDistance for ContentVisibility {
 }
 
 #[cfg(feature = "gecko")]
-impl ToAnimatedZero for ContentVisibility {
+impl ToAnimatedZero for crate::values::computed::ContentVisibility {
     #[inline]
     fn to_animated_zero(&self) -> Result<Self, ()> {
         Err(())

@@ -2079,6 +2079,32 @@ impl BreakBetween {
     }
 }
 
+/// Whether sizes that are keywords can be animated like lengths
+///
+/// https://drafts.csswg.org/css-values-5/#interpolate-size
+#[allow(missing_docs)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToCss,
+    ToComputedValue,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(u8)]
+pub enum InterpolateSize {
+    NumericOnly,
+    AllowKeywords,
+}
+
 /// A kind of break within a box.
 ///
 /// https://drafts.csswg.org/css-break/#break-within

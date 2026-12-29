@@ -29,7 +29,7 @@ impl LayoutPassState<'_> {
         let node = &self.nodes[id];
         let style = node.layout_style();
         let computed = node.primary_styles().unwrap();
-        let containment = computed.get_box().contain;
+        let containment = stylo_taffy::convert::containment(&computed);
         let layout = node
             .element_data()
             .unwrap()

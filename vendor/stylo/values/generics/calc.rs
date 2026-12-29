@@ -223,6 +223,8 @@ pub enum SortKey {
     Vmin,
     Vw,
     #[css(skip)]
+    Size,
+    #[css(skip)]
     ColorComponent,
     #[css(skip)]
     Other,
@@ -513,6 +515,38 @@ impl CalcPercentageLeaf {
     }
 }
 
+/// A multiple of the `size` keyword, which stands for the basis of a `calc-size()`.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    MallocSizeOf,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    ToAnimatedZero,
+    ToResolvedValue,
+    ToShmem,
+)]
+#[repr(C)]
+pub struct CalcSizeLeaf(pub f32);
+
+impl ToCss for CalcSizeLeaf {
+    fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+    where
+        W: Write,
+    {
+        if self.0 != 1. {
+            self.0.to_css(dest)?;
+            dest.write_str(" * ")?;
+        }
+        dest.write_str("size")
+    }
+}
+
+impl ToTyped for CalcSizeLeaf {}
+
 macro_rules! compare_helpers {
     () => {
         /// Return whether a leaf is greater than another.
@@ -542,6 +576,11 @@ macro_rules! compare_helpers {
 pub trait CalcNodeLeaf: Clone + Sized + PartialEq + ToCss + ToTyped + fmt::Debug {
     /// Returns the type of the leaf.
     fn numeric_type(&self) -> NumericType;
+
+    /// Whether it is serialized as a product, which needs parentheses in other operations.
+    fn is_product(&self) -> bool {
+        false
+    }
 
     /// Returns the unitless value of this leaf if one is available.
     fn unitless_value(&self) -> Option<f32>;
@@ -2660,6 +2699,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                         false
                     }
                 },
+                ArgumentLevel::Nested if leaf.is_product() => {
+                    dest.write_str("(")?;
+                    true
+                },
                 ArgumentLevel::ArgumentRoot | ArgumentLevel::Nested => false,
             },
             Self::Anchor(_) | Self::AnchorSize(_) => false,
@@ -2685,7 +2728,10 @@ impl<L: CalcNodeLeaf> CalcNode<L> {
                     if !first {
                         match child {
                             Self::Leaf(l) => {
-                                if let Ok(true) = l.is_negative() {
+                                if l.is_product() {
+                                    dest.write_str(" + ")?;
+                                    child.to_css_impl(dest, ArgumentLevel::Nested)?;
+                                } else if let Ok(true) = l.is_negative() {
                                     dest.write_str(" - ")?;
                                     let mut negated = l.clone();
                                     // We can unwrap here, because we already

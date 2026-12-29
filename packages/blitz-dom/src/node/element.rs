@@ -103,6 +103,8 @@ pub struct ElementData {
     pub collapsed_border: Option<Box<taffy::Rect<f32>>>,
     /// The tracks of the grid around this one that it uses
     pub subgrid_tracks: Option<Box<SubgridTracks>>,
+    /// Its sizes that are neither lengths nor percentages
+    pub used_sizes: Option<std::sync::Arc<stylo_taffy::UsedSizes>>,
     /// The pieces of a box that is in several columns
     pub pieces: Option<Box<[BoxPiece]>>,
     /// The lines between the columns of a multi-column container
@@ -369,6 +371,7 @@ impl Clone for ElementData {
             list_item_data: self.list_item_data.clone(),
             collapsed_border: self.collapsed_border.clone(),
             subgrid_tracks: None,
+            used_sizes: None,
             pieces: None,
             column_rules: None,
             first_letter: None,
@@ -557,6 +560,7 @@ impl ElementData {
             list_item_data: None,
             collapsed_border: None,
             subgrid_tracks: None,
+            used_sizes: None,
             pieces: None,
             column_rules: None,
             first_letter: None,

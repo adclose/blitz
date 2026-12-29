@@ -7,12 +7,13 @@ use std::ops::Deref;
 use style::logical_geometry::WritingMode;
 use style::properties::ComputedValues;
 use style::values::CustomIdent;
+use style::values::computed::LengthPercentage;
 use style::{Atom, OwnedSlice};
 use taffy::ResolveOrZero;
 
 #[cfg(feature = "grid")]
 use style::values::{
-    computed::{GridTemplateAreas, LengthPercentage},
+    computed::GridTemplateAreas,
     generics::grid::{TrackListValue, TrackRepeat, TrackSize},
     specified::position::NamedArea,
 };
@@ -41,6 +42,18 @@ bitflags! {
     }
 }
 
+/// Sizes in place of those in the style that are neither lengths nor percentages
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UsedSizes {
+    pub width: Option<LengthPercentage>,
+    pub height: Option<LengthPercentage>,
+    pub min_width: Option<LengthPercentage>,
+    pub min_height: Option<LengthPercentage>,
+    pub max_width: Option<LengthPercentage>,
+    pub max_height: Option<LengthPercentage>,
+    pub flex_basis: Option<LengthPercentage>,
+}
+
 /// A wrapper struct for anything that `Deref`s to a [`stylo::ComputedValues`](ComputedValues) (can be pointed to by an `&` reference, [`Arc`](std::sync::Arc),
 /// [`Ref`](std::cell::Ref), etc). It implements [`taffy`]'s [layout traits](taffy::traits) and can used with Taffy's [layout algorithms](taffy::compute).
 pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
@@ -52,6 +65,8 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
     pub anchor_values: Option<Box<crate::anchor::AnchorUsedValues>>,
     /// The widths of the borders by physical side, if the table around this box collapses them
     pub collapsed_border: Option<taffy::Rect<f32>>,
+    /// Sizes that depend on the content or the space for the box
+    pub used_sizes: Option<std::sync::Arc<UsedSizes>>,
     /// The height in place of the one in the style, and one that it has at least
     pub quirky_heights: (Option<f32>, Option<f32>),
     /// The writing mode of the algorithm laying this box out, whose inline/block axes the Taffy
@@ -97,6 +112,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             flags,
             anchor_values: None,
             collapsed_border: None,
+            used_sizes: None,
             quirky_heights: (None, None),
             #[cfg(feature = "writing-mode")]
             layout_wm,
@@ -116,6 +132,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             flags,
             anchor_values: None,
             collapsed_border: None,
+            used_sizes: None,
             quirky_heights: (None, None),
             #[cfg(feature = "writing-mode")]
             layout_wm,
@@ -254,8 +271,7 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
 
     #[inline]
     fn contain(&self) -> taffy::Contain {
-        let box_styles = self.style.get_box();
-        convert::contain(box_styles.contain, self.effective_display())
+        convert::contain(convert::containment(&self.style), self.effective_display())
     }
 
     #[inline]
@@ -285,12 +301,19 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             return self.size(values.size());
         }
         let position_styles = self.style.get_position();
+        let used = self.used_sizes.as_deref();
         self.size(taffy::Size {
-            width: convert::dimension(&position_styles.width),
+            width: match used.and_then(|used| used.width.as_ref()) {
+                Some(width) => convert::length_percentage(width).into(),
+                None => convert::dimension(&position_styles.width),
+            },
             height: match self.quirky_heights.0 {
                 Some(height) => taffy::style_helpers::length(height),
                 None if self.is_table_cell() => taffy::style_helpers::auto(),
-                None => convert::dimension(&position_styles.height),
+                None => match used.and_then(|used| used.height.as_ref()) {
+                    Some(height) => convert::length_percentage(height).into(),
+                    None => convert::dimension(&position_styles.height),
+                },
             },
         })
     }
@@ -301,7 +324,11 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             return self.size(values.min_size());
         }
         let position_styles = self.style.get_position();
-        let mut height = convert::min_size(&position_styles.min_height);
+        let used = self.used_sizes.as_deref();
+        let mut height = match used.and_then(|used| used.min_height.as_ref()) {
+            Some(height) => convert::length_percentage(height).into(),
+            None => convert::min_size(&position_styles.min_height),
+        };
         if self.is_table_cell() {
             // A cell grows with its row, and is at least as high as its content.
             let own = convert::dimension(&position_styles.height).into_raw();
@@ -316,7 +343,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             height = taffy::style_helpers::length(min);
         }
         self.size(taffy::Size {
-            width: convert::min_size(&position_styles.min_width),
+            width: match used.and_then(|used| used.min_width.as_ref()) {
+                Some(width) => convert::length_percentage(width).into(),
+                None => convert::min_size(&position_styles.min_width),
+            },
             height,
         })
     }
@@ -327,9 +357,16 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             return self.size(values.max_size());
         }
         let position_styles = self.style.get_position();
+        let used = self.used_sizes.as_deref();
         self.size(taffy::Size {
-            width: convert::max_size(&position_styles.max_width),
-            height: convert::max_size(&position_styles.max_height),
+            width: match used.and_then(|used| used.max_width.as_ref()) {
+                Some(width) => convert::length_percentage(width).into(),
+                None => convert::max_size(&position_styles.max_width),
+            },
+            height: match used.and_then(|used| used.max_height.as_ref()) {
+                Some(height) => convert::length_percentage(height).into(),
+                None => convert::max_size(&position_styles.max_height),
+            },
         })
     }
 
@@ -649,7 +686,11 @@ impl<T: Deref<Target = ComputedValues>> taffy::FlexboxContainerStyle for TaffySt
 impl<T: Deref<Target = ComputedValues>> taffy::FlexboxItemStyle for TaffyStyloStyle<T> {
     #[inline]
     fn flex_basis(&self) -> taffy::Dimension {
-        convert::flex_basis(&self.style.get_position().flex_basis)
+        let used = self.used_sizes.as_deref();
+        match used.and_then(|used| used.flex_basis.as_ref()) {
+            Some(basis) => convert::length_percentage(basis).into(),
+            None => convert::flex_basis(&self.style.get_position().flex_basis),
+        }
     }
 
     #[inline]

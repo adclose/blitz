@@ -3,7 +3,8 @@
 
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
-use style::values::computed::{Contain, ContainerType};
+use style::values::computed::{Contain, ContainIntrinsicSize, ContainerType};
+use style::values::generics::position::PreferredRatio;
 use taffy::{LayoutInput, Size};
 
 use super::replaced::{
@@ -22,26 +23,54 @@ impl LayoutPassState<'_> {
         let Some(style) = node.primary_styles() else {
             return;
         };
-        let box_style = style.get_box();
-        let (contain, container) = (box_style.contain, box_style.container_type);
+        let contain = stylo_taffy::convert::containment(&style);
+        let container = style.get_box().container_type;
         let both = contain.contains(Contain::SIZE) || container.contains(ContainerType::SIZE);
         let inline = contain.contains(Contain::INLINE_SIZE)
             || container.contains(ContainerType::INLINE_SIZE);
         // Drop-downs still have room for their arrow.
-        let is_special = node.element_data().is_some_and(|element| {
-            let tag = &element.name.local;
-            is_replaced_element(tag) || *tag == local_name!("select")
-        });
+        let is_replaced = node
+            .element_data()
+            .is_some_and(|element| is_replaced_element(&element.name.local));
+        let is_special = (is_replaced && !both)
+            || node
+                .element_data()
+                .is_some_and(|element| element.name.local == local_name!("select"));
         if !(both || inline) || is_special || node.is_anonymous() {
             return;
         }
+        let position = style.get_position();
+        let size_of = |size: &ContainIntrinsicSize| match size {
+            ContainIntrinsicSize::None | ContainIntrinsicSize::AutoNone => 0.0,
+            ContainIntrinsicSize::Length(length) | ContainIntrinsicSize::AutoLength(length) => {
+                length.0.px()
+            }
+        };
+        let mut size = Size {
+            width: size_of(&position.contain_intrinsic_width),
+            height: size_of(&position.contain_intrinsic_height),
+        };
+        if style.writing_mode.is_vertical() {
+            size = Size {
+                width: size.height,
+                height: size.width,
+            };
+        }
+        let ratio = match &position.aspect_ratio.ratio {
+            // It is ignored for others with `auto`, but nothing else is known here.
+            PreferredRatio::Ratio(ratio) if is_replaced => {
+                let ratio = ratio.0.0 / ratio.1.0;
+                (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+            }
+            _ => None,
+        };
         let without_content = ReplacedContext {
             intrinsic_sizes: IntrinsicSizes {
-                width: Some(0.0),
-                height: Some(0.0),
-                ratio: None,
+                width: ratio.is_none().then_some(size.width),
+                height: ratio.is_none().then_some(size.height),
+                ratio,
             },
-            default_object_size: Size::ZERO,
+            default_object_size: size,
         };
         let style = node.layout_style();
         let size =

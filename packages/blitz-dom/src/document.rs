@@ -3097,6 +3097,14 @@ impl BaseDocument {
         }
     }
 
+    /// Whether something around the node keeps its content from being shown with
+    /// `content-visibility: hidden`
+    pub fn is_in_skipped_content(&self, node_id: NodeId) -> bool {
+        let parent = |id: NodeId| self.nodes.get(id)?.layout_parent.get();
+        std::iter::successors(parent(node_id), |id| parent(*id))
+            .any(|id| self.nodes.get(id).is_some_and(Node::skips_content))
+    }
+
     pub fn focus_next_node(&mut self) -> Option<NodeId> {
         self.focus_next_node_at(self.frame_time())
     }
@@ -3104,7 +3112,9 @@ impl BaseDocument {
     pub(crate) fn focus_next_node_at(&mut self, timestamp: Timestamp) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id().unwrap_or(self.root_node_id);
         let id = self.next_node(&self.nodes[focussed_node_id], |node| {
-            node.is_focussable() && !self.is_blocked_by_modal(node.id)
+            node.is_focussable()
+                && !self.is_blocked_by_modal(node.id)
+                && !self.is_in_skipped_content(node.id)
         })?;
         self.set_focus_to_with_source_at(id, FocusSource::Keyboard, timestamp);
         Some(id)
@@ -3118,7 +3128,9 @@ impl BaseDocument {
     pub(crate) fn focus_prev_node_at(&mut self, timestamp: Timestamp) -> Option<NodeId> {
         let focussed_node_id = self.get_focussed_node_id().unwrap_or(self.root_node_id);
         let id = self.prev_node(&self.nodes[focussed_node_id], |node| {
-            node.is_focussable() && !self.is_blocked_by_modal(node.id)
+            node.is_focussable()
+                && !self.is_blocked_by_modal(node.id)
+                && !self.is_in_skipped_content(node.id)
         })?;
         self.set_focus_to_with_source_at(id, FocusSource::Keyboard, timestamp);
         Some(id)

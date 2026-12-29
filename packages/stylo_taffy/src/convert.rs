@@ -120,6 +120,9 @@ pub fn dimension(val: &stylo::Size) -> taffy::Dimension {
             ),
         },
 
+        // These depend on the content or the space for the box.
+        stylo::Size::CalcSize(_) | stylo::Size::StretchFunction(_) => taffy::Dimension::AUTO,
+
         stylo::Size::Stretch => taffy::Dimension::stretch(),
         stylo::Size::WebkitFillAvailable => taffy::Dimension::stretch(),
 
@@ -141,7 +144,9 @@ pub fn min_size(val: &stylo::Size) -> taffy::LengthPercentageAuto {
         stylo::Size::MinContent => taffy::LengthPercentageAuto::AUTO,
         stylo::Size::FitContent => taffy::LengthPercentageAuto::AUTO,
         stylo::Size::FitContentFunction(_) => taffy::LengthPercentageAuto::AUTO,
-        stylo::Size::Stretch => taffy::LengthPercentageAuto::AUTO,
+        stylo::Size::Stretch | stylo::Size::StretchFunction(_) | stylo::Size::CalcSize(_) => {
+            taffy::LengthPercentageAuto::AUTO
+        }
         stylo::Size::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
 
         stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
@@ -161,7 +166,9 @@ pub fn max_size(val: &stylo::MaxSize) -> taffy::LengthPercentageAuto {
         stylo::MaxSize::MinContent => taffy::LengthPercentageAuto::AUTO,
         stylo::MaxSize::FitContent => taffy::LengthPercentageAuto::AUTO,
         stylo::MaxSize::FitContentFunction(_) => taffy::LengthPercentageAuto::AUTO,
-        stylo::MaxSize::Stretch => taffy::LengthPercentageAuto::AUTO,
+        stylo::MaxSize::Stretch
+        | stylo::MaxSize::StretchFunction(_)
+        | stylo::MaxSize::CalcSize(_) => taffy::LengthPercentageAuto::AUTO,
         stylo::MaxSize::WebkitFillAvailable => taffy::LengthPercentageAuto::AUTO,
 
         stylo::MaxSize::AnchorSizeFunction(_) | stylo::MaxSize::AnchorContainingCalcFunction(_) => {
@@ -342,10 +349,7 @@ pub fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool
     ) {
         return true;
     }
-    if box_style
-        .contain
-        .intersects(Contain::LAYOUT | Contain::PAINT)
-    {
+    if containment(style).intersects(Contain::LAYOUT | Contain::PAINT) {
         return true;
     }
     if box_style
@@ -420,6 +424,21 @@ pub fn overflow(input: stylo::Overflow) -> taffy::Overflow {
         // TODO: Support Overflow::Auto in Taffy
         stylo::Overflow::Auto => taffy::Overflow::Scroll,
     }
+}
+
+/// The `contain` property, with what `content-visibility` adds to it
+#[inline]
+pub fn containment(style: &stylo::ComputedValues) -> stylo::Contain {
+    use style::values::specified::box_::ContentVisibility;
+
+    let box_style = style.get_box();
+    let mut contain = box_style.contain;
+    match box_style.content_visibility {
+        ContentVisibility::Visible => {}
+        ContentVisibility::Auto => contain.insert(stylo::Contain::CONTENT),
+        ContentVisibility::Hidden => contain.insert(stylo::Contain::CONTENT | stylo::Contain::SIZE),
+    }
+    contain
 }
 
 #[inline]
@@ -1033,7 +1052,7 @@ pub fn to_taffy_style(style: &stylo::ComputedValues) -> taffy::Style<Atom> {
         },
         direction: self::direction(style.clone_direction()),
         scrollbar_width: 0.0,
-        contain: self::contain(style.clone_contain(), style.clone_display()),
+        contain: self::contain(containment(style), style.clone_display()),
 
         #[cfg(feature = "floats")]
         float: self::float(style.clone_float(), style.writing_mode.is_bidi_ltr()),

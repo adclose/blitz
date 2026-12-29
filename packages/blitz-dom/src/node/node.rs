@@ -1583,6 +1583,9 @@ impl Node {
         #[cfg(not(feature = "writing-mode"))]
         let mut style = stylo_taffy::TaffyStyloStyle::new(styles, flags);
         style.collapsed_border = collapsed_border;
+        style.used_sizes = self
+            .element_data()
+            .and_then(|element| element.used_sizes.clone());
         style.quirky_heights = (quirky_heights.height, quirky_heights.min_height);
         style
     }
@@ -1606,6 +1609,29 @@ impl Node {
         let mut style = self.layout_style();
         style.layout_wm = layout_wm;
         style
+    }
+
+    /// Whether it has paint containment, also because of `content-visibility`
+    pub fn has_paint_containment(&self) -> bool {
+        self.primary_styles().is_some_and(|style| {
+            stylo_taffy::convert::containment(&style)
+                .contains(style::values::computed::Contain::PAINT)
+        })
+    }
+
+    /// Whether only the box itself is shown, because of `content-visibility: hidden`
+    pub fn skips_content(&self) -> bool {
+        use style::values::specified::box_::{ContentVisibility, DisplayInside, DisplayOutside};
+
+        self.primary_styles().is_some_and(|style| {
+            // It has no effect if size containment has none.
+            style.get_box().content_visibility == ContentVisibility::Hidden && {
+                let display = style.clone_display();
+                display.outside() != DisplayOutside::InternalTable
+                    && !(display.outside() == DisplayOutside::Inline
+                        && display.inside() == DisplayInside::Flow)
+            }
+        })
     }
 
     /// Whether the node has any `contain` value, which blocks `writing-mode` propagation from
@@ -1953,6 +1979,15 @@ impl Node {
             )
         {
             *scrollbar = Some(sb);
+        }
+
+        if self.skips_content() {
+            return (matches_self && !pointer_events_none).then_some(HitResult {
+                node_id: self.id,
+                x,
+                y,
+                is_text: false,
+            });
         }
 
         // Text clusters and callers of the returned coordinates work in the

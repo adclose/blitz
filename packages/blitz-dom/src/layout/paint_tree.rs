@@ -501,6 +501,10 @@ impl BaseDocument {
                 .take()
                 .unwrap_or_default();
             paint_children.clear();
+            if self.nodes[node_id].skips_content() {
+                self.scratch.keyed_children.truncate(keyed_base);
+                entries.clear();
+            }
             paint_children.extend(
                 self.scratch
                     .keyed_children
@@ -577,10 +581,9 @@ impl Node {
         let Some(style) = self.primary_styles() else {
             return true;
         };
-        let box_style = style.get_box();
         style.clone_position() != Position::Static
             || self.clips_overflow()
-            || box_style.slow_clone_contain().contains(Contain::PAINT)
+            || stylo_taffy::convert::containment(&style).contains(Contain::PAINT)
             || self.element_data().is_some_and(|e| {
                 e.raster_image_data().is_some()
                     || e.sub_doc_data().is_some()
