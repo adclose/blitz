@@ -314,17 +314,30 @@ impl Provider {
         self.script_clients.clear_cache().await;
     }
 }
+/// The response to a request
+pub struct Page {
+    /// Where it is after redirects
+    pub url: String,
+    /// The `Content-Type`, if there is one
+    pub content_type: Option<String>,
+    pub bytes: Bytes,
+}
+
 impl Provider {
     async fn fetch_inner(
         client: Client,
         request: Request,
         per_host_limits: HostLimits,
-    ) -> Result<(String, Bytes), ProviderError> {
+    ) -> Result<Page, ProviderError> {
         match request.url.scheme() {
             "data" => {
                 let data_url = DataUrl::process(request.url.as_str())?;
                 let decoded = data_url.decode_to_vec()?;
-                Ok((request.url.to_string(), Bytes::from(decoded.0)))
+                Ok(Page {
+                    url: request.url.to_string(),
+                    content_type: Some(data_url.mime_type().to_string()),
+                    bytes: Bytes::from(decoded.0),
+                })
             }
             "file" => {
                 // The URL's path is `/C:/...` on Windows, which is no file
@@ -337,7 +350,11 @@ impl Provider {
                 #[cfg(target_arch = "wasm32")]
                 let path = request.url.path();
                 let file_content = std::fs::read(path)?;
-                Ok((request.url.to_string(), Bytes::from(file_content)))
+                Ok(Page {
+                    url: request.url.to_string(),
+                    content_type: None,
+                    bytes: Bytes::from(file_content),
+                })
             }
             _ => Self::fetch_http(client, request, per_host_limits).await,
         }
@@ -347,7 +364,7 @@ impl Provider {
         client: Client,
         mut request: Request,
         per_host_limits: HostLimits,
-    ) -> Result<(String, Bytes), ProviderError> {
+    ) -> Result<Page, ProviderError> {
         // Acquire a per-host permit, held for the duration of the request, to
         // keep total in-flight requests per origin bounded.
         let mut redirects = 0;
@@ -390,7 +407,13 @@ impl Provider {
             return Err(ProviderError::Blocked(reason));
         }
         if status.is_success() {
-            return Ok((final_url, limit_body(response).bytes().await?));
+            let content_type = response.headers().get(reqwest::header::CONTENT_TYPE);
+            let content_type = content_type.and_then(|value| value.to_str().ok());
+            return Ok(Page {
+                url: final_url,
+                content_type: content_type.map(str::to_owned),
+                bytes: limit_body(response).bytes().await?,
+            });
         }
 
         #[cfg(feature = "tracing")]
@@ -410,6 +433,18 @@ impl Provider {
         &self,
         request: Request,
         callback: Box<dyn FnOnce(Result<(String, Bytes), ProviderError>) + Send + Sync + 'static>,
+    ) {
+        let callback = move |result: Result<Page, ProviderError>| {
+            callback(result.map(|page| (page.url, page.bytes)))
+        };
+        self.fetch_page_with_callback(request, Box::new(callback));
+    }
+
+    /// Like [`fetch_with_callback`](Self::fetch_with_callback), with the type of the content
+    pub fn fetch_page_with_callback(
+        &self,
+        request: Request,
+        callback: Box<dyn FnOnce(Result<Page, ProviderError>) + Send + Sync + 'static>,
     ) {
         #[cfg(feature = "tracing")]
         let url = request.url.to_string();
@@ -433,6 +468,12 @@ impl Provider {
     }
 
     pub async fn fetch_async(&self, request: Request) -> Result<(String, Bytes), ProviderError> {
+        let page = self.fetch_page(request).await?;
+        Ok((page.url, page.bytes))
+    }
+
+    /// Like [`fetch_async`](Self::fetch_async), with the type of the content
+    pub async fn fetch_page(&self, request: Request) -> Result<Page, ProviderError> {
         #[cfg(feature = "tracing")]
         let url = request.url.to_string();
 
@@ -479,8 +520,8 @@ impl NetProvider for Provider {
             };
 
             match result {
-                Ok((response_url, bytes)) => {
-                    handler.bytes(response_url, bytes);
+                Ok(page) => {
+                    handler.response(page.url, page.content_type, page.bytes);
                     #[cfg(feature = "tracing")]
                     tracing::info!(url = url.as_str(), "Success fetching");
                 }

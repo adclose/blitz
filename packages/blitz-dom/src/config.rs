@@ -33,6 +33,9 @@ pub enum StyleThreading {
 pub struct DocumentConfig {
     /// The initial `Viewport`
     pub viewport: Option<Viewport>,
+    /// The encoding that the document was decoded from. Defaults to UTF-8.
+    /// See [`decode_html`](crate::encoding::decode_html).
+    pub encoding: Option<&'static crate::encoding::Encoding>,
     /// The base url which relative URLs are resolved against
     pub base_url: Option<String>,
     /// User Agent stylesheets, in cascade order. Defaults to `vec![UserAgentStylesheet::default_sheet()]`.
@@ -86,6 +89,7 @@ impl Default for DocumentConfig {
     fn default() -> Self {
         Self {
             viewport: None,
+            encoding: None,
             base_url: None,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
             net_provider: None,

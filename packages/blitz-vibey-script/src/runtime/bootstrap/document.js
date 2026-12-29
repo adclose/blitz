@@ -1,6 +1,7 @@
     // What documents and elements have besides the tree
+    let createDocumentType;
     {
-        const [, , , , , capture, imageState, doctypeOf] = __blitz_environment;
+        const [, , , , , capture, imageState, createDoctype, createInstruction] = __blitz_environment;
         const define = (proto, properties) => {
             const descriptors = Object.getOwnPropertyDescriptors(properties);
             for (const [name, descriptor] of Object.entries(descriptors)) {
@@ -10,55 +11,116 @@
         };
         const notSupported = (message) => Promise.reject(new TypeError(message));
 
-        // The parser doesn't keep these in the tree.
-        class DocumentType {
-            #document; #name; #publicId; #systemId;
-            constructor(document, name, publicId, systemId) {
-                if (!(document instanceof Document)) throw new TypeError("Illegal constructor");
-                [this.#document, this.#name, this.#publicId, this.#systemId] = [document, name, publicId, systemId];
+        // https://www.w3.org/TR/xml/#NT-Name
+        const nameStart = ":A-Z_a-z\\u{C0}-\\u{D6}\\u{D8}-\\u{F6}\\u{F8}-\\u{2FF}\\u{370}-\\u{37D}\\u{37F}-\\u{1FFF}" +
+            "\\u{200C}\\u{200D}\\u{2070}-\\u{218F}\\u{2C00}-\\u{2FEF}\\u{3001}-\\u{D7FF}\\u{F900}-\\u{FDCF}" +
+            "\\u{FDF0}-\\u{FFFD}\\u{10000}-\\u{EFFFF}";
+        const xmlName = `[${nameStart}][${nameStart}\\-.0-9\\u{B7}\\u{300}-\\u{36F}\\u{203F}\\u{2040}]*`;
+        const isXmlName = (text) => new RegExp(`^${xmlName}$`, "u").test(text);
+        const checkXmlName = (name) => {
+            if (!isXmlName(name)) throw new DOMException("The name isn't valid", "InvalidCharacterError");
+        };
+        const isXmlText = (text) => /^[\t\n\r\u{20}-\u{D7FF}\u{E000}-\u{FFFD}\u{10000}-\u{10FFFF}]*$/u.test(text);
+
+        // The data of a processing instruction as attributes. There are none if any of it is wrong.
+        // https://www.w3.org/TR/xml-stylesheet/#dt-parsing
+        const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+        const parsePseudoAttributes = (data) => {
+            const attributes = new Map();
+            const pattern = new RegExp(`(^|[\\t\\n\\r ]+)(${xmlName})[\\t\\n\\r ]*=[\\t\\n\\r ]*(?:"([^"<]*)"|'([^'<]*)')`, "uy");
+            const end = data.replace(/[\t\n\r ]+$/, "").length;
+            const start = /^[\t\n\r ]*/.exec(data)[0].length;
+            const text = data.slice(start, end);
+            while (pattern.lastIndex < text.length) {
+                const match = pattern.exec(text);
+                if (!match || attributes.has(match[2])) return new Map();
+                let isValid = true;
+                const value = (match[3] ?? match[4]).replace(/&(?:#([0-9]+);|#x([0-9a-fA-F]+);|(amp|lt|gt|quot|apos);)?/g,
+                    (reference, decimal, hexadecimal, name) => {
+                        if (name) return entities[name];
+                        const code = decimal ? Number(decimal) : hexadecimal ? parseInt(hexadecimal, 16) : NaN;
+                        const character = code <= 0x10FFFF ? String.fromCodePoint(code) : "";
+                        if (character === "" || !isXmlText(character)) isValid = false;
+                        return character;
+                    });
+                if (!isValid) return new Map();
+                attributes.set(match[2], value);
             }
-            get name() { return this.#name; }
-            get publicId() { return this.#publicId; }
-            get systemId() { return this.#systemId; }
-            get nodeName() { return this.#name; }
-            get nodeType() { return 10; }
-            get nodeValue() { return null; }
-            get textContent() { return null; }
-            get ownerDocument() { return this.#document; }
-            get parentNode() { return this.#document; }
-            get parentElement() { return null; }
-            get childNodes() { return []; }
-            get firstChild() { return null; }
-            get lastChild() { return null; }
-            get previousSibling() { return null; }
-            get nextSibling() { return this.#document.documentElement; }
-            get isConnected() { return true; }
-            hasChildNodes() { return false; }
-            contains(node) { return node === this; }
-            isSameNode(node) { return node === this; }
-            isEqualNode(node) {
-                return node instanceof DocumentType && node.name === this.name &&
-                    node.publicId === this.publicId && node.systemId === this.systemId;
+            return attributes;
+        };
+        const updateData = (instruction, attributes) => {
+            instruction.data = [...attributes].map(([name, value]) => `${name}="${value.replaceAll("&", "&amp;")
+                .replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")}"`).join(" ");
+        };
+        const need = (args, count) => {
+            if (args.length < count) throw new TypeError(`${count} arguments are required`);
+        };
+        define(ProcessingInstruction.prototype, {
+            get target() { return this.nodeName; },
+            hasAttributes() { return parsePseudoAttributes(this.data).size > 0; },
+            getAttributeNames() { return [...parsePseudoAttributes(this.data).keys()]; },
+            getAttribute(name) {
+                need(arguments, 1);
+                return parsePseudoAttributes(this.data).get(String(name)) ?? null;
+            },
+            hasAttribute(name) {
+                need(arguments, 1);
+                return parsePseudoAttributes(this.data).has(String(name));
+            },
+            setAttribute(name, value) {
+                need(arguments, 2);
+                [name, value] = [String(name), String(value)];
+                checkXmlName(name);
+                if (!isXmlText(value)) throw new DOMException("The value isn't valid", "InvalidCharacterError");
+                updateData(this, parsePseudoAttributes(this.data).set(name, value));
+            },
+            removeAttribute(name) {
+                need(arguments, 1);
+                const attributes = parsePseudoAttributes(this.data);
+                if (attributes.delete(String(name))) updateData(this, attributes);
+            },
+            toggleAttribute(name, force) {
+                need(arguments, 1);
+                name = String(name);
+                checkXmlName(name);
+                const attributes = parsePseudoAttributes(this.data);
+                const has = attributes.has(name);
+                const shouldHave = force === undefined ? !has : Boolean(force);
+                if (has !== shouldHave) {
+                    if (shouldHave) attributes.set(name, "");
+                    else attributes.delete(name);
+                    updateData(this, attributes);
+                }
+                return shouldHave;
+            },
+        });
+        define(documentProto, {
+            createProcessingInstruction(target, data) {
+                need(arguments, 2);
+                [target, data] = [String(target), String(data)];
+                checkXmlName(target);
+                if (data.includes("?>")) {
+                    throw new DOMException("The data can't contain its end", "InvalidCharacterError");
+                }
+                return createInstruction.call(this, target, data);
+            },
+        });
+        createDocumentType = (document, name, publicId, systemId) => {
+            [name, publicId, systemId] = [String(name), String(publicId), String(systemId)];
+            if (/[\t\n\f\r \0>]/.test(name)) {
+                throw new DOMException("The name isn't valid", "InvalidCharacterError");
             }
-            cloneNode() { return new DocumentType(this.#document, this.#name, this.#publicId, this.#systemId); }
-            remove() { doctypes.set(this.#document, null); }
-        }
-        Object.setPrototypeOf(DocumentType, Node);
-        Object.setPrototypeOf(DocumentType.prototype, Node.prototype);
-        Object.defineProperty(DocumentType.prototype, Symbol.toStringTag, { value: "DocumentType", configurable: true });
-        Object.defineProperty(globalThis, "DocumentType", { value: DocumentType, writable: true, configurable: true });
-        const doctypes = new WeakMap();
+            return createDoctype.call(document, name, publicId, systemId);
+        };
 
         const two = (number) => String(number).padStart(2, "0");
         const noCommand = () => false;
         define(documentProto, {
             get doctype() {
-                if (!doctypes.has(this)) {
-                    const fields = this === document ? doctypeOf()
-                        : this.contentType === "text/html" ? ["html", "", ""] : null;
-                    doctypes.set(this, fields && new DocumentType(this, ...fields));
+                for (let node = this.firstChild; node; node = node.nextSibling) {
+                    if (node.nodeType === 10) return node;
                 }
-                return doctypes.get(this);
+                return null;
             },
             get hidden() { return false; },
             get visibilityState() { return "visible"; },
@@ -68,7 +130,7 @@
             hasFocus() { return this === document; },
             get dir() { return this.documentElement?.dir ?? ""; },
             set dir(value) { if (this.documentElement) this.documentElement.dir = value; },
-            get domain() { try { return new URL(this.URL).hostname; } catch { return ""; } },
+            get domain() { try { return new URL(document.URL).hostname; } catch { return ""; } },
             // Origins don't change by means of this.
             set domain(value) {
                 const { domain } = this;
@@ -366,11 +428,18 @@
                 }
                 case 3: output.push(escapeText(node.data)); return;
                 case 8: output.push(`<!--${node.data}-->`); return;
+                case 7: output.push(`<?${node.target} ${node.data}?>`); return;
                 case 9:
-                    if (node.doctype) output.push(`<!DOCTYPE ${node.doctype.name}>`);
-                    // fallthrough
                 case 11: children(node, namespace); return;
-                case 10: output.push(`<!DOCTYPE ${node.name}>`); return;
+                case 10: {
+                    const { name, publicId, systemId } = node;
+                    output.push(`<!DOCTYPE ${name}`);
+                    if (publicId) output.push(` PUBLIC "${publicId}"`);
+                    else if (systemId) output.push(" SYSTEM");
+                    if (systemId) output.push(` "${systemId}"`);
+                    output.push(">");
+                    return;
+                }
                 case 2: output.push(escapeAttribute(node.value)); return;
             }
         };

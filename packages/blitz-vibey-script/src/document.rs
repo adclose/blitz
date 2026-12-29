@@ -297,7 +297,8 @@ impl ScriptDocument {
                     let result = if is_own {
                         self.runtime.ctx.sources().load(&url)
                     } else if document_may_load(self.frame.base_url.as_ref(), &url) {
-                        let result = self.page.fetcher.borrow().fetch(&url);
+                        let encoding = script.charset.unwrap_or(self.inner.borrow().encoding());
+                        let result = self.page.fetcher.borrow().fetch_text(&url, encoding);
                         result.map_err(|error| error.to_string())
                     } else {
                         Err(FetchError::Forbidden(url.clone()).to_string())

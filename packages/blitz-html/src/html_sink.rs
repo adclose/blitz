@@ -6,7 +6,7 @@ use html5ever::tree_builder::TreeBuilderOpts;
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell, RefMut};
 
-use blitz_dom::node::Attribute;
+use blitz_dom::node::{Attribute, DoctypeData};
 use blitz_dom::{DocumentMutator, HtmlParserProvider, NodeId, ShadowRootOptions};
 use html5ever::{
     QualName,
@@ -307,8 +307,8 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         self.mutr().create_comment_node(&text)
     }
 
-    fn create_pi(&self, _target: StrTendril, _data: StrTendril) -> Self::Handle {
-        self.mutr().create_comment_node("")
+    fn create_pi(&self, target: StrTendril, data: StrTendril) -> Self::Handle {
+        self.mutr().create_processing_instruction(&target, &data)
     }
 
     fn append(&self, parent_id: &Self::Handle, child: NodeOrText<Self::Handle>) {
@@ -376,8 +376,13 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
         public_id: StrTendril,
         system_id: StrTendril,
     ) {
-        let fields = [name, public_id, system_id].map(|field| field.to_string());
-        self.mutr().doc.doctype = Some(fields);
+        let mut mutr = self.mutr();
+        let doctype = mutr.create_doctype(DoctypeData {
+            name: name.to_string(),
+            public_id: public_id.to_string(),
+            system_id: system_id.to_string(),
+        });
+        mutr.append_children(self.document_id, &[doctype]);
     }
 
     fn get_template_contents(&self, target: &Self::Handle) -> Self::Handle {

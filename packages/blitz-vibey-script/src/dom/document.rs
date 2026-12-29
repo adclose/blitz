@@ -1,11 +1,12 @@
 //! The `Document` prototype: node creation and lookup.
 
-use blitz_dom::{BaseDocument, NodeId};
+use blitz_dom::{BaseDocument, DoctypeData, NodeId};
 use blitz_html::DocumentHtmlParser;
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::value::JsValue;
-use boa_engine::{Context, JsArgs, JsResult};
+use boa_engine::{Context, JsArgs, JsError, JsResult};
+use markup5ever::{Prefix, QualName};
 
 use super::collections::{Query, live_list};
 use super::{
@@ -123,8 +124,17 @@ pub(super) fn url(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
     Ok(super::js_str(&state.url))
 }
 
-fn character_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(super::js_str("UTF-8"))
+fn character_set(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let doc = ctx.doc.borrow();
+    // Those that scripts have made aren't decoded from anything.
+    let is_shown = this_node_id(this).is_ok_and(|id| id == doc.root_node().id);
+    let name = if is_shown {
+        doc.encoding().name()
+    } else {
+        "UTF-8"
+    };
+    Ok(super::js_str(name))
 }
 
 fn compat_mode(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -137,13 +147,36 @@ fn compat_mode(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<Js
     Ok(super::js_str(mode))
 }
 
-/// `[name, publicId, systemId]` of the document type, or `null`
-pub(crate) fn doctype(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let doctype = dom_ctx(context)?.doc.borrow().doctype.clone();
-    Ok(doctype.map_or(JsValue::null(), |fields| {
-        let fields = fields.map(|field| super::js_str(&field));
-        boa_engine::object::builtins::JsArray::from_iter(fields, context).into()
-    }))
+/// `(name, publicId, systemId)`, with the document as `this`
+pub(crate) fn create_doctype(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let doctype = DoctypeData {
+        name: to_rust_string(args.get_or_undefined(0), context)?,
+        public_id: to_rust_string(args.get_or_undefined(1), context)?,
+        system_id: to_rust_string(args.get_or_undefined(2), context)?,
+    };
+    let node_id = ctx.doc.borrow_mut().mutate().create_doctype(doctype);
+    created(&ctx, this, node_id, context)
+}
+
+/// `(target, data)`, with the document as `this`. The arguments have been checked.
+pub(crate) fn create_processing_instruction(
+    this: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let target = to_rust_string(args.get_or_undefined(0), context)?;
+    let data = to_rust_string(args.get_or_undefined(1), context)?;
+    let node_id = {
+        let mut doc = ctx.doc.borrow_mut();
+        doc.mutate().create_processing_instruction(&target, &data)
+    };
+    created(&ctx, this, node_id, context)
 }
 
 pub(crate) fn base_uri(
@@ -419,9 +452,19 @@ fn current_script(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsRes
 
 fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let tag = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?
-        .to_ascii_lowercase();
-    let is_main = other_document(&ctx.doc.borrow(), this)?.is_none();
+    let mut tag = to_rust_string(args.get_or_undefined(0), context)?;
+    if !is_valid_element_name(&tag) {
+        return Err(invalid_name(&tag, context));
+    }
+    let other = other_document(&ctx.doc.borrow(), this)?;
+    let is_main = other.is_none();
+    let content_type = other.and_then(|id| ctx.state.borrow().other_documents.get(&id).cloned());
+    let mut name = None;
+    match content_type.as_deref() {
+        None | Some("text/html") => tag.make_ascii_lowercase(),
+        Some("application/xhtml+xml") => {}
+        Some(_) => name = Some(qual_name_ns(&tag, "")),
+    }
     let options = args.get(1).and_then(JsValue::as_object);
     let is = match options.filter(|_| is_main) {
         Some(options) => options.get(boa_engine::js_string!("is"), context)?,
@@ -435,7 +478,8 @@ fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
     }
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
-        doc.mutate().create_element(qual_name(&tag), Vec::new())
+        let name = name.unwrap_or_else(|| qual_name(&tag));
+        doc.mutate().create_element(name, Vec::new())
     };
     if !is.is_undefined() {
         let is = to_rust_string(&is, context)?;
@@ -446,10 +490,61 @@ fn create_element(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
     created(&ctx, this, node_id, context)
 }
 
+/// <https://dom.spec.whatwg.org/#valid-element-local-name>
+fn is_valid_element_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphabetic() => {
+            !chars.any(|c| matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ' | '\0' | '/' | '>'))
+        }
+        Some(first) if matches!(first, ':' | '_') || !first.is_ascii() => chars.all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '_') || !c.is_ascii()
+        }),
+        _ => false,
+    }
+}
+
+fn invalid_name(name: &str, context: &mut Context) -> JsError {
+    let message = format!("{name:?} is not a valid name");
+    super::dom_exception(context, "InvalidCharacterError", &message)
+}
+
+/// The name of an element from a namespace and a qualified name.
+/// <https://dom.spec.whatwg.org/#validate-and-extract>
+fn element_name(namespace: &str, qualified: &str, context: &mut Context) -> JsResult<QualName> {
+    let (prefix, local) = match qualified.split_once(':') {
+        Some((prefix, local)) => (Some(prefix), local),
+        None => (None, qualified),
+    };
+    let is_valid_prefix = prefix.is_none_or(|prefix| {
+        let is_bad = |c| matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ' | '\0' | '/' | '>');
+        !prefix.is_empty() && !prefix.contains(is_bad)
+    });
+    if !is_valid_prefix || !is_valid_element_name(local) {
+        return Err(invalid_name(qualified, context));
+    }
+    let is_xmlns = prefix == Some("xmlns") || qualified == "xmlns";
+    if (prefix.is_some() && namespace.is_empty())
+        || (prefix == Some("xml") && namespace != &*markup5ever::ns!(xml))
+        || is_xmlns != (namespace == &*markup5ever::ns!(xmlns))
+    {
+        let message = "the prefix doesn't fit the namespace";
+        return Err(super::dom_exception(context, "NamespaceError", message));
+    }
+    Ok(QualName {
+        prefix: prefix.map(Prefix::from),
+        ..qual_name_ns(local, namespace)
+    })
+}
+
 fn create_element_ns(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    let ns = to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-    let tag = to_rust_string(args.get(1).unwrap_or(&JsValue::undefined()), context)?;
+    let ns = match args.get_or_undefined(0) {
+        value if value.is_null_or_undefined() => String::new(),
+        value => to_rust_string(value, context)?,
+    };
+    let tag = to_rust_string(args.get_or_undefined(1), context)?;
+    let name = element_name(&ns, &tag, context)?;
     if ns == "http://www.w3.org/1999/xhtml"
         && other_document(&ctx.doc.borrow(), this)?.is_none()
         && let Some(element) = super::custom_elements::construct(&ctx, &tag, context)?
@@ -458,8 +553,7 @@ fn create_element_ns(this: &JsValue, args: &[JsValue], context: &mut Context) ->
     }
     let node_id = {
         let mut doc = ctx.doc.borrow_mut();
-        doc.mutate()
-            .create_element(qual_name_ns(&tag, &ns), Vec::new())
+        doc.mutate().create_element(name, Vec::new())
     };
     created(&ctx, this, node_id, context)
 }

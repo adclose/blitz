@@ -9,6 +9,7 @@ use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::ShellProvider;
 
 use crate::document::DocumentEvent;
+use crate::encoding::Encoding;
 use crate::net::{DocumentSrcHandler, RequestContext, ResourceHandler};
 use crate::{BaseDocument, DocumentConfig, UserAgentStylesheet, local_name};
 
@@ -80,8 +81,8 @@ pub(crate) enum FrameContent<'a> {
         is_initial: bool,
     },
     Srcdoc(&'a str),
-    /// The URL that a page was loaded from, and its HTML
-    Page(Option<String>, &'a str),
+    /// The URL that a page was loaded from, its HTML and what that was decoded from
+    Page(Option<String>, &'a str, &'static Encoding),
     /// It couldn't be loaded.
     Failed,
 }
@@ -162,7 +163,7 @@ impl BaseDocument {
         let (url, base_url, origin) = match content {
             FrameContent::Blank { .. } => (Some("about:blank"), inherited, None),
             FrameContent::Srcdoc(_) => (Some("about:srcdoc"), inherited, None),
-            FrameContent::Page(url, _) => {
+            FrameContent::Page(url, ..) => {
                 let origin = url.as_ref().and_then(|url| Url::parse(url).ok());
                 let origin = origin.map_or_else(Origin::new_opaque, |url| url.origin());
                 (None, url.clone(), Some(origin))
@@ -185,8 +186,13 @@ impl BaseDocument {
             is_initial: matches!(content, FrameContent::Blank { is_initial: true }),
             ancestor_urls,
         };
+        let encoding = match content {
+            FrameContent::Page(.., encoding) => Some(*encoding),
+            _ => None,
+        };
         DocumentConfig {
             viewport: None,
+            encoding,
             base_url,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
             net_provider: Some(self.net_provider.clone()),
@@ -278,7 +284,7 @@ impl BaseDocument {
         let config = self.iframe_document_config(node_id, &content, abort_signal);
         let html = match content {
             FrameContent::Blank { .. } | FrameContent::Failed => "",
-            FrameContent::Srcdoc(html) | FrameContent::Page(_, html) => html,
+            FrameContent::Srcdoc(html) | FrameContent::Page(_, html, _) => html,
         };
         let sub_doc = self
             .html_parser_provider
@@ -325,7 +331,9 @@ impl BaseDocument {
             Some(node_id),
             url.clone(),
             self.shell_provider.clone(),
-            DocumentSrcHandler,
+            DocumentSrcHandler {
+                container: (self.security_origin.clone(), self.encoding()),
+            },
         );
         let signal = self.new_iframe_generation(node_id, Some(handler.request_id()));
         // Cookies are for this site only, whoever starts to load the page.
@@ -378,9 +386,10 @@ impl BaseDocument {
         request_id: usize,
         resolved_url: Option<String>,
         html: &str,
+        encoding: &'static Encoding,
     ) {
         if let Some(signal) = self.finish_iframe_load(node_id, request_id) {
-            let content = FrameContent::Page(resolved_url, html);
+            let content = FrameContent::Page(resolved_url, html, encoding);
             self.attach_iframe_document(node_id, content, signal);
         }
     }

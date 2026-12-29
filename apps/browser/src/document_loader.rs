@@ -155,17 +155,24 @@ impl DocumentLoader {
 
         let req = req.signal(signal.clone());
 
-        let response = net_provider.fetch_async(req).await;
+        let response = net_provider.fetch_page(req).await;
 
         match response {
-            Ok((resolved_url, bytes)) => {
+            Ok(page) => {
+                let resolved_url = page.url;
                 tracing::info!("Loaded {}", resolved_url);
                 let base_url = resolved_url.clone();
                 // The page may be somewhere else after redirects. Forms don't show it either.
                 if let Ok(url) = Url::parse(&resolved_url) {
                     history.set_url(load, &url);
                 }
-                let config = make_doc_config(
+                let (body_text, encoding) = blitz_dom::encoding::page_of_response(
+                    &resolved_url,
+                    &page.bytes,
+                    page.content_type.as_deref(),
+                    None,
+                );
+                let mut config = make_doc_config(
                     Some(resolved_url),
                     Arc::clone(&net_provider),
                     history,
@@ -174,11 +181,10 @@ impl DocumentLoader {
                     page_viewport(),
                 );
 
-                let body_text;
-                let (html, is_error) = if bytes.is_empty() {
+                config.encoding = Some(encoding);
+                let (html, is_error) = if page.bytes.is_empty() {
                     (include_str!("../assets/404.html"), true)
                 } else {
-                    body_text = String::from_utf8_lossy(&bytes);
                     (&*body_text, false)
                 };
 
@@ -320,13 +326,13 @@ impl DocumentLoader {
 async fn fetch_scripts(
     requests: Vec<Request>,
     net_provider: &StdNetProvider,
-) -> std::collections::HashMap<Url, String> {
+) -> std::collections::HashMap<Url, blitz_net::Page> {
     let mut responses = std::collections::HashMap::new();
     for request in requests {
         responses.entry(request.url.clone()).or_insert_with(|| {
             let (sender, receiver) = tokio::sync::oneshot::channel();
             let callback = Box::new(move |result| drop(sender.send(result)));
-            net_provider.fetch_with_callback(request, callback);
+            net_provider.fetch_page_with_callback(request, callback);
             receiver
         });
     }
@@ -334,8 +340,8 @@ async fn fetch_scripts(
     let mut scripts = std::collections::HashMap::new();
     for (url, response) in responses {
         match response.await {
-            Ok(Ok((_, bytes))) => {
-                scripts.insert(url, String::from_utf8_lossy(&bytes).into_owned());
+            Ok(Ok(page)) => {
+                scripts.insert(url, page);
             }
             Ok(Err(err)) => tracing::error!("Failed to fetch script {url}: {err:?}"),
             Err(_) => tracing::error!("Failed to fetch script {url}"),
@@ -363,17 +369,29 @@ impl blitz_vibey_script::CookieProvider for PageCookies {
 /// A [`blitz_vibey_script::ScriptFetcher`] which serves prefetched script sources from
 /// memory, falling back to the default fetcher (`file:` and `data:` URLs)
 #[cfg(feature = "javascript")]
+use blitz_dom::encoding::{Encoding, decode_text};
+
+#[cfg(feature = "javascript")]
 struct PrefetchedScriptFetcher {
-    scripts: std::collections::HashMap<Url, String>,
+    scripts: std::collections::HashMap<Url, blitz_net::Page>,
 }
 
 #[cfg(feature = "javascript")]
 impl blitz_vibey_script::ScriptFetcher for PrefetchedScriptFetcher {
     fn fetch(&self, url: &Url) -> Result<String, blitz_vibey_script::FetchError> {
-        if let Some(source) = self.scripts.get(url) {
-            return Ok(source.clone());
+        self.fetch_text(url, blitz_dom::encoding::UTF_8)
+    }
+
+    fn fetch_text(
+        &self,
+        url: &Url,
+        fallback: &'static Encoding,
+    ) -> Result<String, blitz_vibey_script::FetchError> {
+        if let Some(page) = self.scripts.get(url) {
+            let content_type = page.content_type.as_deref();
+            return Ok(decode_text(&page.bytes, content_type, fallback).into_owned());
         }
-        blitz_vibey_script::DefaultScriptFetcher.fetch(url)
+        blitz_vibey_script::DefaultScriptFetcher.fetch_text(url, fallback)
     }
 
     fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, blitz_vibey_script::FetchError> {
@@ -441,6 +459,6 @@ mod tests {
         });
         server.join().unwrap();
         assert_eq!(scripts.len(), COUNT - 1);
-        assert_eq!(scripts[&base.join("3").unwrap()], "/3");
+        assert_eq!(&*scripts[&base.join("3").unwrap()].bytes, b"/3");
     }
 }

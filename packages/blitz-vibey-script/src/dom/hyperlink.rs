@@ -127,10 +127,8 @@ fn set_src(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<
 fn resolved_url(ctx: &DomCtx, node_id: NodeId) -> Option<Url> {
     let href = read_attr(ctx, node_id, "href")?;
     let base_url = ctx.base_url();
-    match base_url {
-        Some(base) => base.join(&href).ok(),
-        None => Url::parse(&href).ok(),
-    }
+    let encoding = ctx.doc.borrow().encoding();
+    blitz_dom::encoding::resolve_url(base_url.as_ref(), &href, encoding)
 }
 
 fn get_href(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

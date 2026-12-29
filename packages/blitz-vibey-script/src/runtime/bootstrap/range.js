@@ -12,7 +12,7 @@
         const registry = customElements;
 
         const isText = (node) => node.nodeType === 3;
-        const isCharacterData = (node) => isText(node) || node.nodeType === 8;
+        const isCharacterData = (node) => isText(node) || node.nodeType === 8 || node.nodeType === 7;
         const lengthOf = (node) => isCharacterData(node) ? node.length : node.childNodes.length;
         const fail = (name, message) => { throw new DOMException(message, name); };
         const parentOf = (node) => node.parentNode ?? fail("InvalidNodeTypeError", "The node has no parent");
@@ -173,7 +173,7 @@
             insertNode(node) {
                 if (!(node instanceof Node)) throw new TypeError("The argument is not a node");
                 const [start, startOffset] = this.#points;
-                if (start.nodeType === 8 || (isText(start) && !start.parentNode) || node === start) {
+                if (start.nodeType === 8 || start.nodeType === 7 || (isText(start) && !start.parentNode) || node === start) {
                     fail("HierarchyRequestError", "The node can't be inserted here");
                 }
                 let reference = isText(start) ? start : start.childNodes[startOffset] ?? null;

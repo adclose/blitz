@@ -872,7 +872,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
             // The children of a shadow root are painted as those of its host.
             NodeData::Document(_) | NodeData::ShadowRoot(_) => {}
             // NodeData::Doctype => {}
-            NodeData::Comment { .. } => {} // NodeData::ProcessingInstruction { .. } => {}
+            NodeData::Comment { .. }
+            | NodeData::Doctype(_)
+            | NodeData::ProcessingInstruction(_) => {}
         }
     }
 

@@ -130,6 +130,8 @@ pub(crate) fn node_wrapper(ctx: &DomCtx, node_id: NodeId, context: &mut Context)
             Some(NodeData::ShadowRoot(_)) => protos.shadow_root.clone(),
             Some(NodeData::Text(_)) => protos.text.clone(),
             Some(NodeData::Comment { .. }) => protos.comment.clone(),
+            Some(NodeData::ProcessingInstruction(_)) => protos.processing_instruction.clone(),
+            Some(NodeData::Doctype(_)) => protos.doctype.clone(),
             None => protos.node.clone(),
         };
         let is_body = matches!(
@@ -524,11 +526,15 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
     let character_data_proto = JsObject::with_object_proto(context.intrinsics());
     character_data_proto.set_prototype(Some(node_proto.clone()));
     node::init_character_data_proto(&character_data_proto, context);
-    let [text_proto, comment_proto] = [(); 2].map(|_| {
+    let [text_proto, comment_proto, processing_instruction_proto] = [(); 3].map(|_| {
         let proto = JsObject::with_object_proto(context.intrinsics());
         proto.set_prototype(Some(character_data_proto.clone()));
         proto
     });
+
+    let doctype_proto = JsObject::with_object_proto(context.intrinsics());
+    doctype_proto.set_prototype(Some(node_proto.clone()));
+    node::init_doctype_proto(&doctype_proto, context);
 
     let document_proto = JsObject::with_object_proto(context.intrinsics());
     document_proto.set_prototype(Some(node_proto.clone()));
@@ -554,6 +560,8 @@ pub(crate) fn init_protos(ctx: &DomCtx, context: &mut Context) {
         character_data: character_data_proto,
         text: text_proto,
         comment: comment_proto,
+        processing_instruction: processing_instruction_proto,
+        doctype: doctype_proto,
         document: document_proto,
         event: event_proto,
         style: style_proto,

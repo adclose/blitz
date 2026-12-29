@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use blitz_dom::{BaseDocument, NodeData};
+use blitz_dom::BaseDocument;
 use blitz_traits::devtools::{
     AttributeChanged, CharacterDataChanged, MutationRecord, NodeInserted, NodeRemoved,
 };
@@ -145,10 +145,8 @@ impl Session {
                     {
                         continue;
                     }
-                    let data = match doc.get_node(node_id).map(|n| &n.data) {
-                        Some(NodeData::Text(text)) => &text.content,
-                        Some(NodeData::Comment { contents }) => contents,
-                        _ => continue,
+                    let Some(data) = doc.character_data(node_id) else {
+                        continue;
                     };
                     writer.event(
                         "DOM.characterDataModified",

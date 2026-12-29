@@ -74,6 +74,8 @@ fn are_equal(doc: &BaseDocument, a: NodeId, b: NodeId) -> bool {
             (NodeData::ShadowRoot(_), NodeData::ShadowRoot(_)) => true,
             (NodeData::Text(a), NodeData::Text(b)) => a.content == b.content,
             (NodeData::Comment { contents: a }, NodeData::Comment { contents: b }) => a == b,
+            (NodeData::ProcessingInstruction(a), NodeData::ProcessingInstruction(b)) => a == b,
+            (NodeData::Doctype(a), NodeData::Doctype(b)) => a == b,
             (NodeData::Element(a), NodeData::Element(b)) => {
                 a.name == b.name
                     && a.attrs().len() == b.attrs().len()

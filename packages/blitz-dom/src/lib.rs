@@ -49,6 +49,7 @@ mod control_value;
 mod cssom;
 mod custom_elements;
 mod debug;
+pub mod encoding;
 mod events;
 mod form;
 mod html;
@@ -133,7 +134,10 @@ pub use markup5ever::{
 };
 pub use media::{ParsedMediaQuery, parse_media_query};
 pub use mutator::DocumentMutator;
-pub use node::{Attribute, DocumentData, ElementData, Node, NodeData, TextNodeData};
+pub use node::{
+    Attribute, DoctypeData, DocumentData, ElementData, Node, NodeData, ProcessingInstructionData,
+    TextNodeData,
+};
 pub use parley::FontContext;
 pub use scrolling::{ScrollBehavior, ScrollLogicalPosition};
 pub use stylo::{MAX_RENDERED_DEPTH, UserAgentStylesheet};

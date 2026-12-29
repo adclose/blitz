@@ -1,10 +1,12 @@
 use blitz_traits::node_id::NodeId;
 use selectors::context::QuirksMode;
+use std::borrow::Cow;
 use std::sync::atomic::Ordering as Ao;
 use std::{
     io::Cursor,
     sync::{Arc, Mutex, atomic::AtomicUsize, mpsc::Sender},
 };
+use style::stylesheets::AllowImportRules;
 use style::{
     font_face::{FontFaceSourceFormat, FontFaceSourceFormatKeyword, Source, SourceList},
     media_queries::MediaList,
@@ -26,6 +28,8 @@ use parley::FontContext;
 use url::Url;
 
 use crate::animated_image::AnimatedImage;
+use crate::encoding::{Encoding, encoding_of_content_type, page_of_response};
+use crate::stylo::features::StyleFeatures;
 use crate::text::FaceDescriptors;
 pub use crate::text::FontFaceOverrides;
 use crate::{document::DocumentEvent, util::ImageType};
@@ -72,7 +76,7 @@ pub enum Resource {
     ImportedCss(ServoArc<Locked<ImportRule>>, ServoArc<Stylesheet>),
     Font(Bytes, FontFaceOverrides),
     /// HTML fetched for an `<iframe>` element's `src`
-    DocumentSrc(String),
+    DocumentSrc(String, &'static Encoding),
     None,
 }
 
@@ -155,9 +159,34 @@ pub struct ResourceLoadResponse {
 }
 
 pub struct StylesheetHandler {
+    pub(crate) features: Arc<StyleFeatures>,
+    /// For styles that don't say which encoding they have
+    pub(crate) encoding: &'static Encoding,
     pub guard: SharedRwLock,
     pub net_provider: Arc<dyn NetProvider>,
     pub request_context: RequestContext,
+}
+
+/// Turns the bytes of a stylesheet into text.
+/// <https://drafts.csswg.org/css-syntax-3/#input-byte-stream>
+fn decode_css<'a>(
+    bytes: &'a [u8],
+    content_type: Option<&str>,
+    fallback: &'static Encoding,
+) -> (Cow<'a, str>, &'static Encoding) {
+    let declared = || {
+        let rest = bytes.strip_prefix(b"@charset \"")?;
+        let end = rest.windows(2).take(100).position(|it| it == b"\";")?;
+        let encoding = Encoding::for_label(&rest[..end])?;
+        // It can't be in UTF-16, as it could be read.
+        Some(encoding.output_encoding())
+    };
+    let encoding = content_type
+        .and_then(encoding_of_content_type)
+        .or_else(declared)
+        .unwrap_or(fallback);
+    let (css, encoding, _) = encoding.decode(bytes);
+    (css, encoding)
 }
 
 impl NetHandler for ResourceHandler<StylesheetHandler> {
@@ -166,18 +195,23 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        self.response(resolved_url, None, bytes);
+    }
+
+    fn response(self: Box<Self>, resolved_url: String, content_type: Option<String>, bytes: Bytes) {
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
+        let (css, encoding) = decode_css(&bytes, content_type.as_deref(), self.data.encoding);
 
-        let sheet = Stylesheet::from_bytes(
-            &bytes,
+        let sheet = Stylesheet::from_str(
+            &self.data.features.prepare(&css),
             self.request_url.clone().into(),
-            None,
-            None,
             Origin::Author,
             ServoArc::new(self.data.guard.wrap(MediaList::empty())),
             self.data.guard.clone(),
             Some(&StylesheetLoader {
+                features: self.data.features.clone(),
+                encoding,
                 tx: self.tx.clone(),
                 doc_id: self.doc_id,
                 net_provider: self.data.net_provider.clone(),
@@ -187,6 +221,7 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
             }),
             None, // error_reporter
             QuirksMode::NoQuirks,
+            AllowImportRules::Yes,
         );
 
         self.respond(
@@ -204,6 +239,9 @@ const MAX_IMPORT_DEPTH: usize = 16;
 
 #[derive(Clone)]
 pub(crate) struct StylesheetLoader {
+    pub(crate) features: Arc<StyleFeatures>,
+    /// The encoding of what contains the imports
+    pub(crate) encoding: &'static Encoding,
     pub(crate) tx: Sender<DocumentEvent>,
     pub(crate) doc_id: usize,
     pub(crate) net_provider: Arc<dyn NetProvider>,
@@ -285,20 +323,28 @@ struct NestedStylesheetHandler {
 
 impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        self.response(resolved_url, None, bytes);
+    }
+
+    fn response(self: Box<Self>, resolved_url: String, content_type: Option<String>, bytes: Bytes) {
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
+        let fallback = self.data.loader.encoding;
+        let (css, encoding) = decode_css(&bytes, content_type.as_deref(), fallback);
 
-        let sheet = ServoArc::new(Stylesheet::from_bytes(
-            &bytes,
+        let sheet = ServoArc::new(Stylesheet::from_str(
+            &self.data.loader.features.prepare(&css),
             self.request_url.clone().into(),
-            None,
-            None,
             Origin::Author,
             self.data.media.clone(),
             self.data.lock.clone(),
-            Some(&self.data.loader),
+            Some(&StylesheetLoader {
+                encoding,
+                ..self.data.loader.clone()
+            }),
             None, // error_reporter
             QuirksMode::NoQuirks,
+            AllowImportRules::Yes,
         ));
 
         // Fetch @font-face fonts
@@ -571,7 +617,10 @@ fn font_format_from_extension(url: &Url) -> FontFaceSourceFormatKeyword {
 }
 
 /// Handles HTML fetched for an `<iframe>` element's `src`
-pub(crate) struct DocumentSrcHandler;
+pub(crate) struct DocumentSrcHandler {
+    /// That of the document with the frame, which counts if both have the same origin
+    pub(crate) container: (url::Origin, &'static Encoding),
+}
 
 impl NetHandler for ResourceHandler<DocumentSrcHandler> {
     fn error(self: Box<Self>, url: String, error: String) {
@@ -579,8 +628,17 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
     }
 
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
-        let html = String::from_utf8_lossy(&bytes).into_owned();
-        self.respond(resolved_url, Ok(Resource::DocumentSrc(html)));
+        self.response(resolved_url, None, bytes);
+    }
+
+    fn response(self: Box<Self>, resolved_url: String, content_type: Option<String>, bytes: Bytes) {
+        let (origin, encoding) = &self.data.container;
+        let url = Url::parse(&resolved_url).ok();
+        let container = url.filter(|url| url.origin() == *origin).map(|_| *encoding);
+        let (html, encoding) =
+            page_of_response(&resolved_url, &bytes, content_type.as_deref(), container);
+        let resource = Resource::DocumentSrc(html.into_owned(), encoding);
+        self.respond(resolved_url, Ok(resource));
     }
 }
 
@@ -751,6 +809,8 @@ mod tests {
         let net = Arc::new(CountingNetProvider::default());
         let (tx, _rx) = std::sync::mpsc::channel();
         let loader = StylesheetLoader {
+            features: Default::default(),
+            encoding: encoding_rs::UTF_8,
             tx,
             doc_id: 0,
             net_provider: net.clone(),

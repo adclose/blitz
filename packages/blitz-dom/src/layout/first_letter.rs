@@ -1,8 +1,6 @@
 //! `::first-letter`, which gets a box, and `::first-line`. See
 //! <https://drafts.csswg.org/css-pseudo-4/#first-line-pseudo>.
 
-use std::sync::atomic::Ordering;
-
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use style::data::ElementData as StyloElementData;
@@ -48,7 +46,7 @@ impl BaseDocument {
     /// Makes the box for the first letter in the inline formatting context of `root`, if there is
     /// a style for it.
     pub(crate) fn update_first_letter(&mut self, root: NodeId) {
-        if !self.uses_first_letter.load(Ordering::Relaxed) {
+        if !self.style_features.first_letter.get() {
             return;
         }
         let mut owner = None;
@@ -87,7 +85,7 @@ impl BaseDocument {
 
     /// The style of the first line of the inline formatting context of `root`, if there is one
     pub(crate) fn first_line_style(&self, root: NodeId) -> Option<Arc<ComputedValues>> {
-        if !self.uses_first_line.load(Ordering::Relaxed) {
+        if !self.style_features.first_line.get() {
             return None;
         }
         let blocks = self.blocks_starting_with(root).into_iter();

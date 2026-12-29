@@ -1,4 +1,5 @@
 use crate::NodeTree;
+use crate::encoding::Encoding;
 use crate::events::{DragMode, EventQueue, ImeComposition, WheelGesture, handle_dom_event};
 use crate::intersection::IntersectionObservers;
 use crate::layout::construct::ConstructionTask;
@@ -51,7 +52,7 @@ use std::collections::{BTreeMap, Bound, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLockReadGuard, RwLockWriteGuard};
 use std::task::{Context as TaskContext, Waker};
@@ -480,8 +481,6 @@ pub struct BaseDocument {
     /// The URL of the document, if `url` is another one because of a `<base>` element
     pub(crate) address: Option<Url>,
     pub(crate) has_base_element: bool,
-    /// The name, public identifier and system identifier of the document type
-    pub doctype: Option<[String; 3]>,
     /// Whether the document is in quirks mode, which only scripts are told
     pub is_quirky: bool,
     /// The links to parts of this document that the user has clicked, if someone wants to know
@@ -531,15 +530,8 @@ pub struct BaseDocument {
     pub(crate) image_playbacks: Vec<crate::animated_image::Playback>,
     pub(crate) image_cache: crate::image_cache::ImageCache,
     pub(crate) generated_text: crate::layout::counters::GeneratedText,
-    pub(crate) uses_containers: crate::stylo::containers::UsesContainers,
-    /// Whether some stylesheet could have `::first-letter`
-    pub(crate) uses_first_letter: AtomicBool,
-    /// Whether some stylesheet could have `@counter-style` rules, and whether one was added since
-    /// the last layout
-    pub(crate) uses_counter_styles: AtomicBool,
-    pub(crate) has_new_counter_styles: AtomicBool,
-    /// Whether some stylesheet could have `::first-line`
-    pub(crate) uses_first_line: AtomicBool,
+    /// What stylesheets of this document use
+    pub(crate) style_features: Arc<crate::stylo::features::StyleFeatures>,
 
     /// Tracks in-flight image requests. When an image is being fetched, additional
     /// requests for the same URL are queued here instead of starting new fetches.
@@ -658,10 +650,11 @@ impl BaseDocument {
         let guard = SharedRwLock::new();
         let nodes_to_id = HashMap::new();
 
-        let base_url = config
+        let mut base_url = config
             .base_url
             .and_then(|url| DocumentUrl::from_str(&url).ok())
             .unwrap_or_default();
+        base_url.encoding = config.encoding.unwrap_or(encoding_rs::UTF_8);
 
         let net_provider = config
             .net_provider
@@ -757,11 +750,7 @@ impl BaseDocument {
             image_playbacks: Vec::new(),
             image_cache: Default::default(),
             generated_text: Default::default(),
-            uses_containers: Default::default(),
-            uses_first_letter: Default::default(),
-            uses_first_line: Default::default(),
-            uses_counter_styles: Default::default(),
-            has_new_counter_styles: Default::default(),
+            style_features: Default::default(),
             pending_images: HashMap::new(),
             pending_style_image_nodes: Vec::new(),
             pending_critical_resources: HashSet::new(),
@@ -771,7 +760,6 @@ impl BaseDocument {
             fragment_target: None,
             address: None,
             has_base_element: false,
-            doctype: None,
             is_quirky: false,
             clicked_fragments: None,
             image_sources: HashMap::new(),
@@ -902,7 +890,7 @@ impl BaseDocument {
             self.update_base_element();
         } else {
             self.address = None;
-            self.url = DocumentUrl::from(url);
+            self.replace_url(DocumentUrl::from(url));
         }
     }
 
@@ -927,11 +915,11 @@ impl BaseDocument {
         });
         match base {
             Some(base) => {
-                self.url = DocumentUrl::from(base);
+                self.replace_url(DocumentUrl::from(base));
                 self.address = Some(address);
             }
             None => {
-                self.url = DocumentUrl::from(address);
+                self.replace_url(DocumentUrl::from(address));
                 self.address = None;
             }
         }
@@ -1698,7 +1686,7 @@ impl BaseDocument {
         let guard = self.guard.clone();
         // Its quotation marks are generated.
         if node_data.is_element_with_tag_name(&local_name!("q")) {
-            self.generated_text.require();
+            self.style_features.generated_text.set();
         }
 
         let id = self
@@ -1975,13 +1963,13 @@ impl BaseDocument {
 
     /// The stylist, if there could be `@counter-style` rules
     pub(crate) fn custom_counter_stylist(&self) -> Option<&Stylist> {
-        let is_used = self.uses_counter_styles.load(Ordering::Relaxed);
+        let is_used = self.style_features.counter_styles.get();
         is_used.then_some(&self.stylist)
     }
 
     /// Makes the markers of all lists again if there are new styles for them.
     pub(crate) fn apply_new_counter_styles(&mut self) {
-        if !self.has_new_counter_styles.swap(false, Ordering::Relaxed) {
+        if !self.style_features.new_counter_styles.take() {
             return;
         }
         let ids: Vec<NodeId> = self.nodes.iter().map(|(id, _)| id).collect();
@@ -2028,6 +2016,18 @@ impl BaseDocument {
         node
     }
 
+    /// The base URL changes, but not the encoding.
+    fn replace_url(&mut self, url: DocumentUrl) {
+        let encoding = self.url.encoding;
+        self.url = url;
+        self.url.encoding = encoding;
+    }
+
+    /// The encoding that the document was decoded from
+    pub fn encoding(&self) -> &'static Encoding {
+        self.url.encoding
+    }
+
     pub(crate) fn resolve_url(&self, raw: &str) -> Option<url::Url> {
         self.url.resolve_relative(raw)
     }
@@ -2063,6 +2063,8 @@ impl BaseDocument {
                                 resolved_href,
                                 self.shell_provider.clone(),
                                 StylesheetHandler {
+                                    features: self.style_features.clone(),
+                                    encoding: self.encoding(),
                                     guard: self.guard.clone(),
                                     net_provider: self.net_provider.clone(),
                                     request_context: self.request_context(),
@@ -2133,28 +2135,19 @@ impl BaseDocument {
         origin: Origin,
         allow_imports: AllowImportRules,
     ) -> DocumentStyleSheet {
-        let css = &*crate::stylo::with_standard_names(css);
-        if origin != Origin::UserAgent {
-            self.generated_text.check_stylesheet(css);
-            self.uses_containers.check_stylesheet(css);
-            if css.contains("@counter-style") {
-                self.uses_counter_styles.store(true, Ordering::Relaxed);
-                self.has_new_counter_styles.store(true, Ordering::Relaxed);
-            }
-            if css.contains("first-line") {
-                self.uses_first_line.store(true, Ordering::Relaxed);
-            }
-            if css.contains("first-letter") {
-                self.uses_first_letter.store(true, Ordering::Relaxed);
-            }
-        }
+        let css = match origin {
+            Origin::UserAgent => css.into(),
+            _ => self.style_features.prepare(css),
+        };
         let data = Stylesheet::from_str(
-            css,
+            &css,
             self.url.url_extra_data(),
             origin,
             ServoArc::new(self.guard.wrap(MediaList::empty())),
             self.guard.clone(),
             Some(&StylesheetLoader {
+                features: self.style_features.clone(),
+                encoding: self.encoding(),
                 tx: self.tx.clone(),
                 doc_id: self.id,
                 net_provider: self.net_provider.clone(),
@@ -2320,11 +2313,11 @@ impl BaseDocument {
                 let image = ImageData::Svg(svg);
                 self.apply_loaded_image(&res.request_url, res.request_id, image);
             }
-            Resource::DocumentSrc(html) => {
+            Resource::DocumentSrc(html, encoding) => {
                 let Some(node_id) = res.node_id else {
                     return;
                 };
-                self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html);
+                self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html, encoding);
             }
             Resource::Font(bytes, overrides) => {
                 let font = Blob::new(Arc::new(bytes));

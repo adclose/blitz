@@ -208,6 +208,8 @@ impl Buffers {
     }
 }
 struct ThreadCtx {
+    /// Of the page that was read last
+    encoding: &'static blitz_dom::encoding::Encoding,
     worker_index: usize,
     run_quarantined: bool,
     viewport: Viewport,
@@ -441,6 +443,7 @@ fn main() {
                     let navigation_provider = Arc::new(DummyNavigationProvider);
 
                     RefCell::new(ThreadCtx {
+                        encoding: blitz_dom::encoding::UTF_8,
                         worker_index,
                         run_quarantined,
                         viewport,

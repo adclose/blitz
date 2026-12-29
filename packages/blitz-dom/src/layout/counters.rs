@@ -2,7 +2,6 @@
 //! <https://drafts.csswg.org/css-lists-3/#auto-numbering>.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
@@ -22,23 +21,11 @@ const BEFORE: usize = 1;
 
 #[derive(Default)]
 pub(crate) struct GeneratedText {
-    /// Whether some stylesheet could use counters
-    is_needed: AtomicBool,
     /// The text of pseudo-elements, by their index
     texts: HashMap<(NodeId, usize), String>,
 }
 
 impl GeneratedText {
-    pub(crate) fn check_stylesheet(&self, css: &str) {
-        if css.contains("counter") || css.contains("-quote") {
-            self.is_needed.store(true, Ordering::Relaxed);
-        }
-    }
-
-    pub(crate) fn require(&self) {
-        self.is_needed.store(true, Ordering::Relaxed);
-    }
-
     pub(crate) fn get(&self, element: NodeId, pseudo: usize) -> Option<&str> {
         self.texts.get(&(element, pseudo)).map(String::as_str)
     }
@@ -199,8 +186,8 @@ fn quote(style: &ComputedValues, depth: usize, is_opening: bool) -> String {
 impl BaseDocument {
     /// Computes the text of all pseudo-elements with counters or quotation marks.
     pub(crate) fn update_generated_text(&mut self, root: NodeId) {
-        let is_needed = &self.generated_text.is_needed;
-        if !is_needed.load(Ordering::Relaxed) || !self.nodes[root].has_damaged_descendants() {
+        let is_needed = self.style_features.generated_text.get();
+        if !is_needed || !self.nodes[root].has_damaged_descendants() {
             return;
         }
         let guard = self.guard.read();

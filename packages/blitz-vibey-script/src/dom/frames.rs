@@ -246,6 +246,10 @@ fn copy_subtree(from: &BaseDocument, root: NodeId, to: &mut BaseDocument) -> Vec
             }
             NodeData::Text(text) => mutator.create_text_node(&text.content),
             NodeData::Comment { contents } => mutator.create_comment_node(contents),
+            NodeData::ProcessingInstruction(data) => {
+                mutator.create_processing_instruction(&data.target, &data.contents)
+            }
+            NodeData::Doctype(data) => mutator.create_doctype((**data).clone()),
             _ => continue,
         };
         if let Some(parent) = parent {

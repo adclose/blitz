@@ -1,6 +1,7 @@
 //! Serialization of nodes to HTML, and of inline `<svg>` subtrees to SVG source for usvg.
 
 use crate::ElementData;
+use crate::node::NodeKind;
 use crate::nsname;
 use html_escape::{encode_quoted_attribute_to_string, encode_text_to_string};
 use markup5ever::{Namespace, QualName, local_name, ns};
@@ -140,6 +141,19 @@ fn write_html_escaped(text: &str, is_attribute: bool, writer: &mut String) {
     writer.push_str(rest);
 }
 
+/// Elements that are neither HTML, SVG nor MathML have their prefix in the markup.
+fn write_element_name(name: &QualName, opts: SerializeOpts, writer: &mut String) {
+    let is_known = matches!(name.ns, ns!(html) | ns!(svg) | ns!(mathml));
+    if let Some(prefix) = name.prefix.as_ref().filter(|prefix| !prefix.is_empty())
+        && !is_known
+        && !opts.xml_namespaces
+    {
+        writer.push_str(prefix);
+        writer.push(':');
+    }
+    writer.push_str(&name.local);
+}
+
 const INDENT: &str = "  ";
 
 impl Node {
@@ -248,7 +262,7 @@ impl Node {
                         }
                     }
                     writer.push_str("</");
-                    writer.push_str(&element.name.local);
+                    write_element_name(&element.name, opts, writer);
                     writer.push('>');
                     if is_pretty {
                         writer.push('\n');
@@ -285,22 +299,33 @@ impl Node {
         match &self.data {
             NodeData::Document(_) | NodeData::ShadowRoot(_) => {}
             // Images don't need them.
-            NodeData::Comment { .. } if opts.xml_namespaces => {}
-            NodeData::Comment { contents } => {
+            _ if opts.xml_namespaces && self.data.kind() == NodeKind::Comment => {}
+            NodeData::Comment { .. }
+            | NodeData::Doctype(_)
+            | NodeData::ProcessingInstruction(_) => {
                 if matches!(style, OutputStyle::Pretty) {
                     for _ in 0..nesting {
                         writer.push_str(INDENT);
                     }
                 }
-                writer.push_str("<!--");
-                writer.push_str(contents);
-                writer.push_str("-->");
+                let (start, text, end) = match &self.data {
+                    NodeData::Doctype(data) => ("<!DOCTYPE ", data.name.as_str(), ">"),
+                    NodeData::ProcessingInstruction(data) => {
+                        writer.push_str("<?");
+                        writer.push_str(&data.target);
+                        (" ", data.contents.as_str(), "?>")
+                    }
+                    NodeData::Comment { contents } => ("<!--", contents.as_str(), "-->"),
+                    _ => unreachable!(),
+                };
+                writer.push_str(start);
+                writer.push_str(text);
+                writer.push_str(end);
                 if matches!(style, OutputStyle::Pretty) {
                     writer.push('\n');
                 }
             }
             NodeData::AnonymousBlock(_) => {}
-            // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
             NodeData::Text(data) => {
                 if matches!(style, OutputStyle::Pretty) {
                     for _ in 0..nesting {
@@ -342,7 +367,7 @@ impl Node {
                     }
                 }
                 writer.push('<');
-                writer.push_str(&data.name.local);
+                write_element_name(&data.name, opts, writer);
 
                 if opts.xml_namespaces {
                     let parent_ns = (nesting > 0)

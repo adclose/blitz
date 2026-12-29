@@ -2,7 +2,7 @@
 //! querying, box model, outer HTML, attribute/character-data editing and
 //! structural edits (node removal, replacement and moves)
 
-use blitz_dom::{LocalName, NodeData, QualName, ns};
+use blitz_dom::{LocalName, QualName, ns};
 use serde_json::json;
 
 use super::{
@@ -165,8 +165,8 @@ pub(super) fn dispatch(
             let node_id = node_id_param(params, "nodeId")?;
             let value = str_param(params, "value")?;
             with_doc(docs, doc_id, |doc| {
-                let node = doc.get_node(node_id).ok_or_else(no_node)?;
-                if !matches!(node.data, NodeData::Text(_) | NodeData::Comment { .. }) {
+                doc.get_node(node_id).ok_or_else(no_node)?;
+                if doc.character_data(node_id).is_none() {
                     return Err(CdpError::server_error("Node is not a character data node"));
                 }
                 doc.mutate().set_node_text(node_id, &value);

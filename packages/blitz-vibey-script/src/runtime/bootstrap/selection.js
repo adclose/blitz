@@ -4,7 +4,7 @@
     const [select, clear, read, text, positionAt, caretRect] = natives;
     const fail = (name, message) => { throw new DOMException(message, name); };
     const isText = (node) => node.nodeType === 3;
-    const lengthOf = (node) => (node.nodeType === 3 || node.nodeType === 8 ? node.length : node.childNodes.length);
+    const lengthOf = (node) => ([3, 7, 8].includes(node.nodeType) ? node.length : node.childNodes.length);
     const indexOf = (node) => [].indexOf.call(node.parentNode.childNodes, node);
     const comparePoints = (a, b) => compare(a[0], a[1], b[0], b[1]) ?? 0;
 

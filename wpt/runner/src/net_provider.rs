@@ -63,7 +63,8 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
                 let decoded = data_url.decode_to_vec().inspect_err(|_| {
                     callback.queue.record_failure(request_id);
                 })?;
-                handler.bytes(url, Bytes::from(decoded.0));
+                let content_type = data_url.mime_type().to_string();
+                handler.response(url, Some(content_type), Bytes::from(decoded.0));
 
                 callback.queue.record_success(None, request_id);
             }
@@ -85,7 +86,8 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
                     }
                 };
                 catch_unwind(AssertUnwindSafe(|| {
-                    handler.bytes(request.url.to_string(), Bytes::from(file_content))
+                    let url = request.url.to_string();
+                    handler.response(url, content_type(&path), Bytes::from(file_content))
                 }))
                 .map_err(|err| {
                     let str_msg = err.downcast_ref::<&str>().map(|s| s.to_string());
@@ -116,6 +118,18 @@ impl<D: Send + Sync + 'static> NetProvider for WptNetProvider<D> {
             // }
         }
     }
+}
+
+/// The type that a test server is told to send for a file, in one with `.headers` after its name
+pub fn content_type(path: &Path) -> Option<String> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".headers");
+    let headers = std::fs::read_to_string(name).ok()?;
+    headers.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        let is_type = name.trim().eq_ignore_ascii_case("content-type");
+        is_type.then(|| value.trim().to_string())
+    })
 }
 
 /// Fill in what wptserve does in files with `.sub.` in their name, as far as the names of hosts are

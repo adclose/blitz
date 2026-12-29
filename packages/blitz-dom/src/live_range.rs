@@ -251,11 +251,12 @@ impl BaseDocument {
         })
     }
 
-    /// The text of a text or comment node
+    /// The text of a text node, comment or processing instruction
     pub fn character_data(&self, node_id: NodeId) -> Option<&str> {
         match &self.get_node(node_id)?.data {
             NodeData::Text(text) => Some(&text.content),
             NodeData::Comment { contents } => Some(contents),
+            NodeData::ProcessingInstruction(data) => Some(&data.contents),
             _ => None,
         }
     }

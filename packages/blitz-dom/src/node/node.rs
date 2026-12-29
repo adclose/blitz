@@ -1129,6 +1129,7 @@ pub enum NodeKind {
     Element,
     AnonymousBlock,
     Text,
+    /// A comment, or another node that is never shown: a doctype or a processing instruction
     Comment,
     ShadowRoot,
 }
@@ -1156,12 +1157,26 @@ pub enum NodeData {
         /// The textual content of the comment
         contents: String,
     },
-    // /// A `DOCTYPE` with name, public id, and system id. See
-    // /// [document type declaration on wikipedia][https://en.wikipedia.org/wiki/Document_type_declaration]
-    // Doctype { name: String, public_id: String, system_id: String },
 
-    // /// A Processing instruction.
-    // ProcessingInstruction { target: String, contents: String },
+    /// A `<!DOCTYPE>`
+    Doctype(Box<DoctypeData>),
+
+    /// A processing instruction, such as `<?target contents?>`
+    ProcessingInstruction(Box<ProcessingInstructionData>),
+}
+
+/// What a [document type declaration](https://en.wikipedia.org/wiki/Document_type_declaration) says
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DoctypeData {
+    pub name: String,
+    pub public_id: String,
+    pub system_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcessingInstructionData {
+    pub target: String,
+    pub contents: String,
 }
 
 impl Clone for NodeData {
@@ -1174,6 +1189,8 @@ impl Clone for NodeData {
             Self::Comment { contents } => Self::Comment {
                 contents: contents.clone(),
             },
+            Self::Doctype(data) => Self::Doctype(data.clone()),
+            Self::ProcessingInstruction(data) => Self::ProcessingInstruction(data.clone()),
             // There can only be one for each host. This is never part of what is cloned.
             Self::ShadowRoot(_) => Self::Comment {
                 contents: String::new(),
@@ -1225,7 +1242,9 @@ impl NodeData {
             NodeData::Element(_) => NodeKind::Element,
             NodeData::AnonymousBlock(_) => NodeKind::AnonymousBlock,
             NodeData::Text(_) => NodeKind::Text,
-            NodeData::Comment { .. } => NodeKind::Comment,
+            NodeData::Comment { .. }
+            | NodeData::Doctype(_)
+            | NodeData::ProcessingInstruction(_) => NodeKind::Comment,
             NodeData::ShadowRoot(_) => NodeKind::ShadowRoot,
         }
     }
@@ -1464,7 +1483,10 @@ impl Node {
         match &self.data {
             NodeData::Document(_) => write!(s, "DOCUMENT"),
             NodeData::ShadowRoot(_) => write!(s, "SHADOW ROOT"),
-            // NodeData::Doctype { name, .. } => write!(s, "DOCTYPE {name}"),
+            NodeData::Doctype(data) => write!(s, "DOCTYPE {}", data.name),
+            NodeData::ProcessingInstruction(data) => {
+                write!(s, "PROCESSING INSTRUCTION {}", data.target)
+            }
             NodeData::Text(data) => {
                 let bytes = data.content.as_bytes();
                 write!(

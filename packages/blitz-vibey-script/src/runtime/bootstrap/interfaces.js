@@ -43,6 +43,7 @@
         DocumentFragment: () => document.createDocumentFragment(),
         Text: (data = "") => document.createTextNode(data),
         Comment: (data = "") => document.createComment(data),
+        ProcessingInstruction: (...args) => document.createProcessingInstruction(...args, ...(args.length === 1 ? [""] : [])),
     };
     for (const [name, proto, parent] of __blitz_interfaces) {
         const isHtml = name.startsWith("HTML");

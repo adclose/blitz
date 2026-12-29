@@ -719,7 +719,9 @@ pub(crate) fn build_inline_layout_into(
                     None => push_text(builder, caps, transform, node_id.as_u64(), end, rest),
                 }
             }
-            NodeData::Comment { .. } => {
+            NodeData::Comment { .. }
+            | NodeData::Doctype(_)
+            | NodeData::ProcessingInstruction(_) => {
                 // node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
             }
             NodeData::Document(_) | NodeData::ShadowRoot(_) => unreachable!(),

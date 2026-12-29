@@ -2,7 +2,7 @@
 //! text content and event listener registration.
 
 use blitz_dom::NodeId;
-use blitz_dom::node::NodeData;
+use blitz_dom::node::{DoctypeData, NodeData, NodeKind, ProcessingInstructionData};
 use boa_engine::object::JsObject;
 use boa_engine::value::JsValue;
 use boa_engine::{Context, JsNativeError, JsResult};
@@ -84,6 +84,33 @@ pub(crate) fn init_node_proto(proto: &JsObject, context: &mut Context) {
     );
 }
 
+/// `name`, `publicId` and `systemId`
+pub(crate) fn init_doctype_proto(proto: &JsObject, context: &mut Context) {
+    fn field(
+        this: &JsValue,
+        context: &mut Context,
+        get: fn(&DoctypeData) -> &str,
+    ) -> JsResult<JsValue> {
+        let ctx = dom_ctx(context)?;
+        let node_id = this_node_id(this)?;
+        let doc = ctx.doc.borrow();
+        match doc.get_node(node_id).map(|node| &node.data) {
+            Some(NodeData::Doctype(data)) => Ok(js_str(get(data))),
+            _ => Err(JsNativeError::typ()
+                .with_message("this isn't a DocumentType")
+                .into()),
+        }
+    }
+    let name: super::NativeFnPtr = |this, _, context| field(this, context, |data| &data.name);
+    let public: super::NativeFnPtr =
+        |this, _, context| field(this, context, |data| &data.public_id);
+    let system: super::NativeFnPtr =
+        |this, _, context| field(this, context, |data| &data.system_id);
+    define_accessor(proto, "name", Some(name), None, context);
+    define_accessor(proto, "publicId", Some(public), None, context);
+    define_accessor(proto, "systemId", Some(system), None, context);
+}
+
 pub(crate) fn init_character_data_proto(proto: &JsObject, context: &mut Context) {
     define_accessor(
         proto,
@@ -116,6 +143,8 @@ fn node_type(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         Some(NodeData::Element(_)) | Some(NodeData::AnonymousBlock(_)) => 1,
         Some(NodeData::Text(_)) => 3,
         Some(NodeData::Comment { .. }) => 8,
+        Some(NodeData::ProcessingInstruction(_)) => 7,
+        Some(NodeData::Doctype(_)) => 10,
         None => 0,
     };
     Ok(JsValue::from(node_type))
@@ -135,6 +164,8 @@ fn node_name(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<J
         Some(NodeData::ShadowRoot(_)) => "#document-fragment".to_string(),
         Some(NodeData::Text(_)) => "#text".to_string(),
         Some(NodeData::Comment { .. }) => "#comment".to_string(),
+        Some(NodeData::ProcessingInstruction(data)) => data.target.clone(),
+        Some(NodeData::Doctype(data)) => data.name.clone(),
         None => String::new(),
     };
     Ok(js_str(&name))
@@ -155,10 +186,15 @@ pub(crate) fn tag_name(
                 .get(&doc.composed_tree_root(node_id))
                 .is_some_and(|content_type| content_type != "text/html")
     };
+    let local = &element.name.local;
+    let name = match &element.name.prefix {
+        Some(prefix) if !prefix.is_empty() => format!("{prefix}:{local}"),
+        _ => local.to_string(),
+    };
     if element.name.ns == markup5ever::ns!(html) && !is_in_xml() {
-        element.name.local.to_ascii_uppercase().to_string()
+        name.to_ascii_uppercase()
     } else {
-        element.name.local.to_string()
+        name
     }
 }
 
@@ -322,10 +358,11 @@ pub(crate) fn set_text_content(
 
     let is_text_like = {
         let doc = ctx.doc.borrow();
-        matches!(
-            doc.get_node(node_id).map(|node| &node.data),
-            Some(NodeData::Text(_)) | Some(NodeData::Comment { .. })
-        )
+        let node = doc.get_node(node_id);
+        if node.is_some_and(|node| matches!(node.data, NodeData::Doctype(_))) {
+            return Ok(JsValue::undefined());
+        }
+        doc.character_data(node_id).is_some()
     };
 
     let mut doc = ctx.doc.borrow_mut();
@@ -353,11 +390,7 @@ fn node_value(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
     let doc = ctx.doc.borrow();
-    match doc.get_node(node_id).map(|node| &node.data) {
-        Some(NodeData::Text(data)) => Ok(js_str(&data.content)),
-        Some(NodeData::Comment { contents }) => Ok(js_str(contents)),
-        _ => Ok(JsValue::null()),
-    }
+    Ok(doc.character_data(node_id).map_or(JsValue::null(), js_str))
 }
 
 fn set_node_value(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
@@ -509,7 +542,8 @@ pub(super) fn check_insertion(
             let node = doc.get_node(id);
             node.is_some_and(|node| matches!(node.data, NodeData::Document(_)))
         };
-        doc.character_data(parent_id).is_none()
+        doc.get_node(parent_id)
+            .is_some_and(|node| !matches!(node.data.kind(), NodeKind::Comment | NodeKind::Text))
             && !is_document(node_id)
             && !super::shadow::is_shadow_root(&doc, node_id)
             && !could_contain(&doc, node_id, parent_id)
@@ -518,6 +552,88 @@ pub(super) fn check_insertion(
         return Ok(());
     }
     let message = "the node can't be inserted here";
+    Err(super::dom_exception(
+        context,
+        "HierarchyRequestError",
+        message,
+    ))
+}
+
+/// Where nodes are about to be inserted into their parent
+#[derive(Clone, Copy)]
+pub(super) enum Place {
+    /// Before a child, or at the end
+    Before(Option<NodeId>),
+    After(NodeId),
+    /// Instead of a child
+    Replacing(NodeId),
+    /// Instead of all children
+    ReplacingAll,
+}
+
+/// Documents can have a doctype followed by an element, but no text and not more than one of each.
+/// Nothing else can have a doctype.
+/// <https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity>
+pub(super) fn check_structure(
+    ctx: &crate::state::DomCtx,
+    parent_id: NodeId,
+    node_ids: &[NodeId],
+    place: Place,
+    context: &mut Context,
+) -> JsResult<()> {
+    let is_valid = {
+        let doc = ctx.doc.borrow();
+        let kind_of = |id: &NodeId| match doc.get_node(*id).map(|node| &node.data) {
+            Some(NodeData::Element(_)) => 'e',
+            Some(NodeData::Text(_)) => 't',
+            Some(NodeData::Doctype(_)) => 'd',
+            _ => '-',
+        };
+        let parent = doc.get_node(parent_id);
+        let parent = parent.filter(|parent| matches!(parent.data, NodeData::Document(_)));
+        let new = |kind| node_ids.iter().filter(|id| kind_of(id) == kind).count();
+        if let Some(parent) = parent {
+            let children = &parent.children;
+            let index_of = |id| children.iter().position(|child| *child == id);
+            // Those that stay before and after the new nodes
+            let (before, after) = match place {
+                Place::Before(None) => (children.len(), children.len()),
+                Place::Before(Some(id)) => {
+                    let index = index_of(id).unwrap_or(children.len());
+                    (index, index)
+                }
+                Place::After(id) => {
+                    let index = index_of(id).map_or(children.len(), |index| index + 1);
+                    (index, index)
+                }
+                Place::Replacing(id) => {
+                    let index = index_of(id).unwrap_or(children.len());
+                    (index, (index + 1).min(children.len()))
+                }
+                Place::ReplacingAll => (0, children.len()),
+            };
+            let has = |children: &[NodeId], kind| children.iter().any(|id| kind_of(id) == kind);
+            let (before, after) = (&children[..before], &children[after..]);
+            let (elements, doctypes) = (new('e'), new('d'));
+            new('t') == 0
+                && match elements {
+                    0 => true,
+                    1 => !has(before, 'e') && !has(after, 'e') && !has(after, 'd'),
+                    _ => false,
+                }
+                && match doctypes {
+                    0 => true,
+                    1 => !has(before, 'd') && !has(after, 'd') && !has(before, 'e'),
+                    _ => false,
+                }
+        } else {
+            new('d') == 0
+        }
+    };
+    if is_valid {
+        return Ok(());
+    }
+    let message = "a document can't have this node here";
     Err(super::dom_exception(
         context,
         "HierarchyRequestError",
@@ -546,6 +662,7 @@ fn append_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     check_insertion(&ctx, parent_id, child_id, context)?;
     // Inserting a DocumentFragment moves its children
     let node_ids = insertable_node_ids(&ctx, child_id);
+    check_structure(&ctx, parent_id, &node_ids, Place::Before(None), context)?;
 
     let mut doc = ctx.doc.borrow_mut();
     let mut mutr = doc.mutate();
@@ -577,13 +694,13 @@ fn insert_before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     if let Some(ref_id) = ref_id {
         check_is_child(&ctx, parent_id, ref_id, context)?;
     }
+    // Inserting a DocumentFragment moves its children
+    let node_ids = insertable_node_ids(&ctx, new_id);
+    check_structure(&ctx, parent_id, &node_ids, Place::Before(ref_id), context)?;
     // Inserting a node before itself is a no-op
     if ref_id == Some(new_id) {
         return Ok(args[0].clone());
     }
-
-    // Inserting a DocumentFragment moves its children
-    let node_ids = insertable_node_ids(&ctx, new_id);
 
     {
         let mut doc = ctx.doc.borrow_mut();
@@ -619,27 +736,10 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     let new_id = arg_node_id(args, 0)?;
     let old_id = arg_node_id(args, 1)?;
 
-    {
-        let doc = ctx.doc.borrow();
-        let mut ancestor_id = Some(parent_id);
-        while let Some(id) = ancestor_id {
-            if id == new_id {
-                return Err(super::dom_exception(
-                    context,
-                    "HierarchyRequestError",
-                    "the new child is an inclusive ancestor of this node",
-                ));
-            }
-            ancestor_id = doc.get_node(id).and_then(|node| node.parent);
-        }
-        if doc.get_node(old_id).and_then(|node| node.parent) != Some(parent_id) {
-            return Err(super::dom_exception(
-                context,
-                "NotFoundError",
-                "the node to be replaced is not a child of this node",
-            ));
-        }
-    }
+    check_insertion(&ctx, parent_id, new_id, context)?;
+    check_is_child(&ctx, parent_id, old_id, context)?;
+    let new_ids = insertable_node_ids(&ctx, new_id);
+    check_structure(&ctx, parent_id, &new_ids, Place::Replacing(old_id), context)?;
 
     if new_id == old_id {
         let next_id = sibling(&ctx, old_id, 1);
@@ -651,9 +751,7 @@ fn replace_child(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
             None => mutr.append_children(parent_id, &[old_id]),
         }
     } else {
-        // Inserting a DocumentFragment moves its children
-        let node_ids = insertable_node_ids(&ctx, new_id);
-
+        let node_ids = new_ids;
         {
             let mut doc = ctx.doc.borrow_mut();
             let mut mutr = doc.mutate();
@@ -717,6 +815,7 @@ pub(super) fn insertable_node_ids(ctx: &crate::state::DomCtx, node_id: NodeId) -
 fn arg_node_ids(
     ctx: &crate::state::DomCtx,
     parent_id: Option<NodeId>,
+    place: Place,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<Vec<NodeId>> {
@@ -735,6 +834,9 @@ fn arg_node_ids(
             }
         };
     }
+    if let Some(parent_id) = parent_id {
+        check_structure(ctx, parent_id, &node_ids, place, context)?;
+    }
     Ok(node_ids)
 }
 
@@ -751,7 +853,7 @@ fn detach_all(mutr: &mut blitz_dom::DocumentMutator<'_>, node_ids: &[NodeId]) {
 pub(crate) fn append(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, Some(parent_id), args, context)?;
+    let node_ids = arg_node_ids(&ctx, Some(parent_id), Place::Before(None), args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -767,7 +869,13 @@ pub(crate) fn prepend(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, Some(parent_id), args, context)?;
+    let first = ctx
+        .doc
+        .borrow()
+        .get_node(parent_id)
+        .and_then(|node| node.children.first().copied());
+    let place = Place::Before(first);
+    let node_ids = arg_node_ids(&ctx, Some(parent_id), place, args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -783,7 +891,7 @@ pub(crate) fn replace_children(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let parent_id = this_node_id(this)?;
-    let node_ids = arg_node_ids(&ctx, Some(parent_id), args, context)?;
+    let node_ids = arg_node_ids(&ctx, Some(parent_id), Place::ReplacingAll, args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -796,7 +904,13 @@ fn before(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<J
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let parent_id = ctx.doc.borrow().get_node(anchor_id).and_then(|n| n.parent);
-    let node_ids = arg_node_ids(&ctx, parent_id, args, context)?;
+    let node_ids = arg_node_ids(
+        &ctx,
+        parent_id,
+        Place::Before(Some(anchor_id)),
+        args,
+        context,
+    )?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -809,7 +923,7 @@ fn after(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let parent_id = ctx.doc.borrow().get_node(anchor_id).and_then(|n| n.parent);
-    let node_ids = arg_node_ids(&ctx, parent_id, args, context)?;
+    let node_ids = arg_node_ids(&ctx, parent_id, Place::After(anchor_id), args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -822,7 +936,7 @@ fn replace_with(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsRe
     let ctx = dom_ctx(context)?;
     let anchor_id = this_node_id(this)?;
     let parent_id = ctx.doc.borrow().get_node(anchor_id).and_then(|n| n.parent);
-    let node_ids = arg_node_ids(&ctx, parent_id, args, context)?;
+    let node_ids = arg_node_ids(&ctx, parent_id, Place::Replacing(anchor_id), args, context)?;
     ctx.doc
         .borrow_mut()
         .mutate()
@@ -875,6 +989,8 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
         Element(blitz_dom::QualName, Vec<blitz_dom::Attribute>),
         Text(String),
         Comment(String),
+        ProcessingInstruction(ProcessingInstructionData),
+        Doctype(DoctypeData),
     }
 
     let new_node_id = {
@@ -888,6 +1004,10 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
                 }
                 Some(NodeData::Text(data)) => CloneSrc::Text(data.content.clone()),
                 Some(NodeData::Comment { contents }) => CloneSrc::Comment(contents.clone()),
+                Some(NodeData::ProcessingInstruction(data)) => {
+                    CloneSrc::ProcessingInstruction((**data).clone())
+                }
+                Some(NodeData::Doctype(data)) => CloneSrc::Doctype((**data).clone()),
                 _ => CloneSrc::Comment(String::new()),
             };
             let mut mutr = doc.mutate();
@@ -895,6 +1015,10 @@ fn clone_node(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
                 CloneSrc::Element(name, attrs) => mutr.create_element(name, attrs),
                 CloneSrc::Text(content) => mutr.create_text_node(&content),
                 CloneSrc::Comment(content) => mutr.create_comment_node(&content),
+                CloneSrc::ProcessingInstruction(data) => {
+                    mutr.create_processing_instruction(&data.target, &data.contents)
+                }
+                CloneSrc::Doctype(data) => mutr.create_doctype(data),
             };
             drop(mutr);
             doc.copy_custom_element_is(node_id, copy_id);

@@ -1,6 +1,7 @@
 use std::ops::Deref;
 use std::str::FromStr;
 
+use encoding_rs::Encoding;
 use style::servo_arc::Arc as ServoArc;
 use style::stylesheets::UrlExtraData;
 use url::{Position, Url};
@@ -8,6 +9,8 @@ use url::{Position, Url};
 #[derive(Clone)]
 pub(crate) struct DocumentUrl {
     base_url: UrlExtraData,
+    /// The encoding of the document, which queries are sent in
+    pub(crate) encoding: &'static Encoding,
 }
 
 impl DocumentUrl {
@@ -29,7 +32,7 @@ impl DocumentUrl {
         {
             return self.base_url.0.join(&path).ok();
         }
-        self.base_url.0.join(raw).ok()
+        crate::encoding::resolve_url(Some(&self.base_url.0), raw, self.encoding)
     }
 }
 
@@ -57,6 +60,7 @@ impl From<Url> for DocumentUrl {
     fn from(base_url: Url) -> Self {
         Self {
             base_url: UrlExtraData::from(base_url),
+            encoding: encoding_rs::UTF_8,
         }
     }
 }
@@ -64,6 +68,7 @@ impl From<ServoArc<Url>> for DocumentUrl {
     fn from(base_url: ServoArc<Url>) -> Self {
         Self {
             base_url: UrlExtraData(base_url),
+            encoding: encoding_rs::UTF_8,
         }
     }
 }

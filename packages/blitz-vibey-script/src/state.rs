@@ -36,6 +36,8 @@ pub(crate) struct DomProtos {
     pub character_data: JsObject,
     pub text: JsObject,
     pub comment: JsObject,
+    pub processing_instruction: JsObject,
+    pub doctype: JsObject,
     pub document: JsObject,
     pub event: JsObject,
     pub style: JsObject,

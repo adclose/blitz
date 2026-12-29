@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use markup5ever::{LocalName, QualName, local_name, ns};
 
-use crate::node::NodeData;
 use crate::{BaseDocument, NodeId};
 
 /// What an observer wants to know about a node, like `MutationObserverInit`
@@ -273,10 +272,8 @@ impl BaseDocument {
         if !self.has_mutation_observers() || self.mutation_observers.replacement.is_some() {
             return;
         }
-        let old_value = match self.get_node(target).map(|node| &node.data) {
-            Some(NodeData::Text(text)) => text.content.clone(),
-            Some(NodeData::Comment { contents }) => contents.clone(),
-            _ => return,
+        let Some(old_value) = self.character_data(target).map(str::to_owned) else {
+            return;
         };
         self.record_mutation(
             target,

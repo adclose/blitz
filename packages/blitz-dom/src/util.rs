@@ -113,7 +113,9 @@ pub fn walk_tree(indent: usize, node: &Node) {
             }
         }
 
-        NodeData::Comment { .. } => println!("<!-- COMMENT {id} -->"),
+        NodeData::Comment { .. } | NodeData::Doctype(_) | NodeData::ProcessingInstruction(_) => {
+            println!("{} {id}", node.node_debug_str())
+        }
 
         NodeData::AnonymousBlock(_) => println!("{id} AnonymousBlock"),
 

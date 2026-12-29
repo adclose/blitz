@@ -321,7 +321,6 @@ pub(crate) fn init_html_element_proto(proto: &JsObject, context: &mut Context) {
     );
     reflect!("title", "title", proto, context);
     reflect!("lang", "lang", proto, context);
-    reflect!("dir", "dir", proto, context);
     reflect!("accessKey", "accesskey", proto, context);
     // The setter is approximated with `textContent` semantics (no `<br>` insertion)
     define_accessor(

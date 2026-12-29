@@ -107,9 +107,17 @@ fn find_nodes(query: &Query, doc: &BaseDocument, root: NodeId) -> Vec<NodeId> {
         Query::TagName(name) => {
             let is_any = name == "*";
             let lower = name.to_ascii_lowercase();
+            // The name includes the prefix.
+            let matches = |element: &markup5ever::QualName, name: &str| match &element.prefix {
+                Some(prefix) if !prefix.is_empty() => name
+                    .strip_prefix(&**prefix)
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    .is_some_and(|local| local == &*element.local),
+                _ => *element.local == *name,
+            };
             super::collect_matching_descendants(doc, root, |element| {
                 let is_html = element.name.ns == markup5ever::ns!(html);
-                is_any || *element.name.local == **(if is_html { &lower } else { name })
+                is_any || matches(&element.name, if is_html { &lower } else { name })
             })
         }
         Query::ClassNames(names) if names.is_empty() => Vec::new(),

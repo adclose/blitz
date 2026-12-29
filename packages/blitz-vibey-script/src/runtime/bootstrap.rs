@@ -515,6 +515,12 @@ fn interfaces(ctx: &DomCtx, context: &mut Context) -> JsValue {
         ("CharacterData", protos.character_data.clone(), "Node"),
         ("Text", protos.text.clone(), "CharacterData"),
         ("Comment", protos.comment.clone(), "CharacterData"),
+        (
+            "ProcessingInstruction",
+            protos.processing_instruction.clone(),
+            "CharacterData",
+        ),
+        ("DocumentType", protos.doctype.clone(), "Node"),
     ];
     let interfaces: Vec<JsValue> = protos
         .interfaces

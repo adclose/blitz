@@ -9,7 +9,7 @@ use blitz_dom::{BaseDocument, Document as _, DocumentConfig};
 use blitz_html::{HtmlDocument, HtmlProvider};
 use blitz_traits::time::Timestamp;
 use blitz_vibey_script::ScriptDocument;
-use log::{debug, warn};
+use log::debug;
 use regex::Regex;
 
 use harness_test::WptScriptFetcher;
@@ -218,19 +218,9 @@ pub fn process_test_file(
         );
     }
 
-    let file_contents = match fs::read_to_string(ctx.wpt_dir.join(relative_path)) {
+    let path = ctx.wpt_dir.join(relative_path);
+    let file_contents = match read_page(ctx, &path) {
         Ok(contents) => contents,
-        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
-            // Tests encoded as UTF-16 or a legacy encoding are not supported: skip them.
-            warn!("Skipping {relative_path}: not valid UTF-8");
-            return (
-                TestKind::Unknown,
-                TestFlags::empty(),
-                TestStatus::Skip,
-                SubtestCounts::ZERO_OF_ZERO,
-                Vec::new(),
-            );
-        }
         Err(err) => panic!("Failed to read {relative_path}: {err}"),
     };
 
@@ -321,6 +311,7 @@ fn parse_and_resolve_document(
 ) -> BaseDocument {
     ctx.net_provider.reset();
     let config = DocumentConfig {
+        encoding: Some(ctx.encoding),
         base_url: Some(ctx.dummy_base_url.join(relative_path).unwrap().to_string()),
         font_ctx: Some(ctx.font_ctx.clone()),
         net_provider: Some(Arc::clone(&ctx.net_provider) as _),
@@ -407,4 +398,22 @@ mod tests {
             Some(&"testdriver")
         );
     }
+}
+
+/// The text of a page. Its encoding is that of the documents that are made until the next one.
+fn read_page(ctx: &mut ThreadCtx, path: &Path) -> std::io::Result<String> {
+    let bytes = fs::read(path)?;
+    let content_type = crate::net_provider::content_type(path);
+    // The pages around scripts say that they are UTF-8.
+    let extension = path.extension().and_then(|extension| extension.to_str());
+    let default = match extension {
+        Some("js") => "text/html; charset=utf-8",
+        Some("xht" | "xhtml" | "xml") => "application/xhtml+xml",
+        Some("svg") => "image/svg+xml",
+        _ => "text/html",
+    };
+    let content_type = content_type.as_deref().or(Some(default));
+    let (text, encoding) = blitz_dom::encoding::decode_html(&bytes, content_type, None);
+    ctx.encoding = encoding;
+    Ok(text.into_owned())
 }

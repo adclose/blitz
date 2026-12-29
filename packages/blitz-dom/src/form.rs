@@ -1,6 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use markup5ever::{LocalName, local_name};
 
+use crate::encoding::{Encoding, encode_form_text};
 use crate::{
     BaseDocument, ElementData,
     traversal::{AncestorTraverser, TreeTraverser},
@@ -12,6 +13,7 @@ use blitz_traits::{
     time::Timestamp,
 };
 use core::str::FromStr;
+use encoding_rs::UTF_8;
 use std::fmt::Display;
 use style_dom::ElementState;
 
@@ -251,7 +253,12 @@ impl BaseDocument {
         form_id: NodeId,
         submitter_id: Option<NodeId>,
     ) -> FormData {
-        construct_entry_list(self, form_id, submitter_id.unwrap_or(form_id))
+        construct_entry_list(
+            self,
+            form_id,
+            submitter_id.unwrap_or(form_id),
+            self.encoding().output_encoding(),
+        )
     }
 
     /// Submits a form with the given form node ID and submitter node ID
@@ -273,7 +280,15 @@ impl BaseDocument {
             return;
         }
 
-        let entry = construct_entry_list(self, node_id, submitter_id);
+        // The first encoding that the form accepts and that exists, or else that of the document
+        let labels = element
+            .attr(local_name!("accept-charset"))
+            .unwrap_or_default();
+        let mut labels = labels.split_ascii_whitespace();
+        let encoding = labels.find_map(|label| Encoding::for_label(label.as_bytes()));
+        let encoding = encoding.unwrap_or(self.encoding()).output_encoding();
+
+        let entry = construct_entry_list(self, node_id, submitter_id, encoding);
 
         let method = get_form_attr(
             self,
@@ -315,14 +330,19 @@ impl BaseDocument {
         match (scheme, method) {
             ("http" | "https" | "data" | "mailto", FormMethod::Get) => {
                 let pairs = convert_to_list_of_name_value_pairs(entry);
-                let mut query = String::new();
-                url::form_urlencoded::Serializer::new(&mut query).extend_pairs(pairs);
+                let mut query = encode_pairs(&pairs, encoding);
                 // HTML's "mail with headers" uses %20 for spaces. Literal plus
                 // signs have already been escaped as %2B by the serializer.
                 if scheme == "mailto" {
                     query = query.replace('+', "%20");
                 }
                 parsed_action.set_query(Some(&query));
+            }
+            ("http" | "https", FormMethod::Post)
+                if matches!(enctype, RequestContentType::FormUrlEncoded) && encoding != UTF_8 =>
+            {
+                let pairs = convert_to_list_of_name_value_pairs(entry);
+                post_resource = Body::Bytes(encode_pairs(&pairs, encoding).into());
             }
             ("http" | "https", FormMethod::Post) => post_resource = Body::Form(entry),
             ("mailto", FormMethod::Post) => {
@@ -333,11 +353,7 @@ impl BaseDocument {
                         percent_encoding::utf8_percent_encode(&body, &DEFAULT_ENCODE_SET)
                             .to_string()
                     }
-                    _ => {
-                        let mut body = String::new();
-                        url::form_urlencoded::Serializer::new(&mut body).extend_pairs(pairs);
-                        body
-                    }
+                    _ => encode_pairs(&pairs, encoding),
                 };
                 let mut query = if let Some(query) = parsed_action.query() {
                     let mut query = query.to_string();
@@ -392,6 +408,16 @@ impl BaseDocument {
     }
 }
 
+/// `application/x-www-form-urlencoded`
+fn encode_pairs(pairs: &[(String, String)], encoding: &'static Encoding) -> String {
+    let encode = |text: &str| encode_form_text(text, encoding);
+    let pairs = pairs.iter();
+    let pairs: Vec<String> = pairs
+        .map(|(name, value)| format!("{}={}", encode(name), encode(value)))
+        .collect();
+    pairs.join("&")
+}
+
 /// Constructs a list of form entries from form controls
 ///
 /// # Arguments
@@ -403,7 +429,12 @@ impl BaseDocument {
 /// Returns an EntryList containing all valid form control entries
 ///
 /// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#constructing-the-form-data-set
-fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeId) -> FormData {
+fn construct_entry_list(
+    doc: &BaseDocument,
+    form_id: NodeId,
+    submitter_id: NodeId,
+    encoding: &'static Encoding,
+) -> FormData {
     let mut entry_list = FormData::new();
 
     let mut create_entry = |name: &str, value: EntryValue| {
@@ -535,7 +566,7 @@ fn construct_entry_list(doc: &BaseDocument, form_id: NodeId, submitter_id: NodeI
             && name.eq_ignore_ascii_case("_charset_")
         {
             // Let charset be the name of encoding.
-            let charset = "UTF-8"; // TODO: Support multiple encodings.
+            let charset = encoding.name();
             // Create an entry with name and charset, and append it to entry list.
             create_entry(name, charset.into());
         }
@@ -723,7 +754,7 @@ mod tests {
         edit.append_children(html, &[moved]);
         drop(edit);
 
-        let entries = construct_entry_list(&doc, form, form);
+        let entries = construct_entry_list(&doc, form, form, doc.encoding());
         let names: Vec<_> = entries.0.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, ["nested", "explicit"]);
     }

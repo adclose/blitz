@@ -1,7 +1,7 @@
 //! The selection of text for scripts, and where it is on the page: see
 //! `runtime/bootstrap/selection.js`.
 
-use blitz_dom::node::{Affinity, NodeData};
+use blitz_dom::node::{Affinity, NodeData, NodeKind};
 use blitz_dom::{BaseDocument, NodeId, TextSelection};
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsArgs, JsNativeError, JsResult, JsValue};
@@ -201,7 +201,7 @@ fn own_point(doc: &BaseDocument, point: Point) -> Option<Point> {
         return None;
     }
     // A point in a comment renders where the comment sits in its parent.
-    if matches!(node.data, NodeData::Comment { .. }) {
+    if node.data.kind() == NodeKind::Comment {
         let parent = doc.get_node(node.parent?)?;
         let index = parent.children.iter().position(|&id| id == node.id)?;
         return rendered_point(doc, (parent.id, index));
@@ -299,7 +299,7 @@ fn subtree_point(doc: &BaseDocument, id: NodeId, end: bool) -> Option<Point> {
             continue;
         };
         let offset = match &node.data {
-            NodeData::Comment { .. } => continue,
+            _ if node.data.kind() == NodeKind::Comment => continue,
             NodeData::Text(data) if end => data.content.encode_utf16().count(),
             NodeData::Text(_) => 0,
             _ if node.children.is_empty() => usize::from(end),

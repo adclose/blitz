@@ -2,6 +2,7 @@
 //! the real testharness.js framework) using `blitz-vibey-script`, and collects the
 //! harness results via a custom `testharnessreport.js`.
 
+use blitz_dom::encoding::{Encoding, UTF_8, decode_text};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -111,6 +112,17 @@ impl ScriptFetcher for WptScriptFetcher {
         }
         let relative_path = path.strip_prefix('/').unwrap_or(path);
         std::fs::read_to_string(self.wpt_dir.join(relative_path)).map_err(FetchError::Io)
+    }
+
+    fn fetch_text(&self, url: &Url, fallback: &'static Encoding) -> Result<String, FetchError> {
+        let path = self.wpt_dir.join(url.path().trim_start_matches('/'));
+        let content_type = crate::net_provider::content_type(&path);
+        let is_utf8 = content_type.is_none() && fallback == UTF_8;
+        if is_utf8 || !path.is_file() || url.path().starts_with("/resources/") {
+            return self.fetch(url);
+        }
+        let bytes = std::fs::read(path).map_err(FetchError::Io)?;
+        Ok(decode_text(&bytes, content_type.as_deref(), fallback).into_owned())
     }
 
     fn for_worker(&self) -> Option<Box<dyn ScriptFetcher + Send>> {

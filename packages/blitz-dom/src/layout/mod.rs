@@ -1258,7 +1258,8 @@ impl PrintTree for TaffyDebugTree<'_> {
         match node.data {
             NodeData::Document(_) => "DOCUMENT",
             NodeData::ShadowRoot(_) => "SHADOW ROOT",
-            // NodeData::Doctype { .. } => return "DOCTYPE",
+            NodeData::Doctype(_) => "DOCTYPE",
+            NodeData::ProcessingInstruction(_) => "PROCESSING INSTRUCTION",
             NodeData::Text { .. } => node.node_debug_str().leak(),
             NodeData::Comment { .. } => "COMMENT",
             NodeData::AnonymousBlock(_) => "ANONYMOUS BLOCK",
@@ -1276,7 +1277,7 @@ impl PrintTree for TaffyDebugTree<'_> {
                     Display::None => "NONE",
                 };
                 format!("{} ({})", node.node_debug_str(), display).leak()
-            } // NodeData::ProcessingInstruction { .. } => return "PROCESSING INSTRUCTION",
+            }
         }
     }
 

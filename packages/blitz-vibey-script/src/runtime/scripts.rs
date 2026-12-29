@@ -4,6 +4,7 @@
 //! [`Job`] until they have been loaded, which may take a while: see [`Order`].
 //! <https://html.spec.whatwg.org/#prepare-the-script-element>
 
+use blitz_dom::encoding::{Encoding, decode_text};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -36,16 +37,22 @@ pub(crate) enum SourceRequest {
     Pending(u64),
 }
 
+/// What has arrived for a request
+struct Source {
+    bytes: Bytes,
+    content_type: Option<String>,
+}
+
 /// What requests share with the threads that they complete on
 #[derive(Default)]
 struct Shared {
-    completed: Mutex<Vec<(u64, Result<Bytes, String>)>>,
+    completed: Mutex<Vec<(u64, Result<Source, String>)>>,
     has_completed: Condvar,
     waker: Mutex<Arc<Mutex<Option<Waker>>>>,
 }
 
 impl Shared {
-    fn complete(&self, id: u64, result: Result<Bytes, String>) {
+    fn complete(&self, id: u64, result: Result<Source, String>) {
         self.completed.lock().unwrap().push((id, result));
         self.has_completed.notify_all();
         if let Some(waker) = self.waker.lock().unwrap().lock().unwrap().as_ref() {
@@ -60,8 +67,21 @@ struct SourceHandler {
 }
 
 impl NetHandler for SourceHandler {
-    fn bytes(self: Box<Self>, _resolved_url: String, bytes: Bytes) {
-        self.shared.complete(self.id, Ok(bytes));
+    fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes) {
+        self.response(resolved_url, None, bytes);
+    }
+
+    fn response(
+        self: Box<Self>,
+        _resolved_url: String,
+        content_type: Option<String>,
+        bytes: Bytes,
+    ) {
+        let source = Source {
+            bytes,
+            content_type,
+        };
+        self.shared.complete(self.id, Ok(source));
     }
 
     fn error(self: Box<Self>, _url: String, error: String) {
@@ -78,6 +98,8 @@ pub(crate) struct Sources {
     shared: Arc<Shared>,
     next_id: Cell<u64>,
     arrived: RefCell<HashMap<u64, SourceResult>>,
+    /// Those of the requests that aren't always for UTF-8
+    encodings: RefCell<HashMap<u64, &'static Encoding>>,
 }
 
 impl Sources {
@@ -90,6 +112,7 @@ impl Sources {
             shared: Arc::default(),
             next_id: Cell::new(0),
             arrived: RefCell::default(),
+            encodings: RefCell::default(),
         }
     }
 
@@ -99,9 +122,16 @@ impl Sources {
     }
 
     /// Start to load a script. Other origins have to allow it with CORS if `needs_cors` is set.
-    pub fn request(&self, url: &Url, needs_cors: bool) -> SourceRequest {
+    /// Modules are always UTF-8, so that they have no `encoding`.
+    pub fn request(
+        &self,
+        url: &Url,
+        needs_cors: bool,
+        encoding: Option<&'static Encoding>,
+    ) -> SourceRequest {
         let result = if document_may_load(self.base_url.as_ref(), url) {
-            self.fetcher.borrow().fetch(url)
+            let fallback = encoding.unwrap_or(encoding_rs::UTF_8);
+            self.fetcher.borrow().fetch_text(url, fallback)
         } else {
             Err(FetchError::Forbidden(url.clone()))
         };
@@ -119,6 +149,9 @@ impl Sources {
 
         let id = self.next_id.get();
         self.next_id.set(id + 1);
+        if let Some(encoding) = encoding {
+            self.encodings.borrow_mut().insert(id, encoding);
+        }
         let request: Request = doc.build_request(url.clone());
         let shared = Arc::clone(&self.shared);
         if needs_cors {
@@ -134,7 +167,14 @@ impl Sources {
             };
             let complete = move |response: Result<blitz_traits::net::ScriptResponse, String>| {
                 let result = response.and_then(|response| match response.status {
-                    200..=299 => Ok(response.body),
+                    200..=299 => Ok(Source {
+                        content_type: response
+                            .headers
+                            .get("content-type")
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned),
+                        bytes: response.body,
+                    }),
                     status => Err(format!("HTTP status {status}")),
                 });
                 shared.complete(id, result);
@@ -150,7 +190,7 @@ impl Sources {
 
     /// Load a script while everything else waits.
     pub fn load(&self, url: &Url) -> SourceResult {
-        let id = match self.request(url, false) {
+        let id = match self.request(url, false, None) {
             SourceRequest::Done(result) => return result,
             SourceRequest::Pending(id) => id,
         };
@@ -170,7 +210,15 @@ impl Sources {
         self.arrived
             .borrow_mut()
             .extend(completed.into_iter().map(|(id, result)| {
-                let decode = |bytes: Bytes| String::from_utf8_lossy(&bytes).into_owned();
+                let encoding = self.encodings.borrow_mut().remove(&id);
+                let decode = |source: Source| {
+                    let content_type = source
+                        .content_type
+                        .as_deref()
+                        .filter(|_| encoding.is_some());
+                    let fallback = encoding.unwrap_or(encoding_rs::UTF_8);
+                    decode_text(&source.bytes, content_type, fallback).into_owned()
+                };
                 (id, result.map(decode))
             }));
         self.arrived.borrow_mut().remove(&id)
@@ -252,6 +300,7 @@ pub(crate) struct ScriptElement {
     pub is_async: bool,
     pub is_deferred: bool,
     pub needs_cors: bool,
+    pub charset: Option<&'static Encoding>,
 }
 
 impl ScriptElement {
@@ -280,6 +329,9 @@ impl ScriptElement {
             is_async: has("async") && (is_module || src.is_some()),
             is_deferred: is_module || (has("defer") && src.is_some()),
             needs_cors: is_module || has("crossorigin"),
+            charset: element
+                .attr(blitz_dom::LocalName::from("charset"))
+                .and_then(|label| Encoding::for_label(label.trim().as_bytes())),
             src,
         })
     }
@@ -319,12 +371,16 @@ impl DomCtx {
     /// Load a script, and run it later.
     pub(crate) fn queue_script(&self, script: ScriptElement, order: Order) {
         let url = script.src.as_ref().map(|src| self.resolve_url(src));
+        let encoding = script.charset.unwrap_or(self.doc.borrow().encoding());
         let source = match &url {
             None if !script.is_module => JobSource::Classic(Ok(script.text)),
             None => JobSource::InlineModule(script.text),
             Some(None) => JobSource::Classic(Err("the URL is invalid".to_string())),
             Some(Some(_)) if script.is_module => JobSource::Module,
-            Some(Some(url)) => match self.sources().request(url, script.needs_cors) {
+            Some(Some(url)) => match self
+                .sources()
+                .request(url, script.needs_cors, Some(encoding))
+            {
                 SourceRequest::Done(result) => JobSource::Classic(result),
                 SourceRequest::Pending(id) => JobSource::Loading(id),
             },

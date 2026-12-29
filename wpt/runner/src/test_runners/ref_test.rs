@@ -125,7 +125,7 @@ fn render_reference_and_compare(
             .trim_start_matches('/')
             .to_string();
         let ref_path = ctx.wpt_dir.join(ref_url.path().trim_start_matches('/'));
-        match fs::read_to_string(&ref_path) {
+        match super::read_page(ctx, &ref_path) {
             Ok(html) => (ref_relative_path, html),
             Err(err) => {
                 warn!("Skipping {test_relative_path}: cannot read ref file {ref_file:?} ({err})");

@@ -406,7 +406,7 @@
     const iframeProto = HTMLIFrameElement.prototype;
     for (const [property, attribute] of Object.entries({
         srcdoc: "srcdoc", name: "name", allow: "allow", width: "width", height: "height",
-        referrerPolicy: "referrerpolicy", loading: "loading", frameBorder: "frameborder",
+        frameBorder: "frameborder",
         scrolling: "scrolling", align: "align", marginWidth: "marginwidth",
         marginHeight: "marginheight",
     })) {

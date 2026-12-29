@@ -9,9 +9,12 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::range::Range;
 
+use crate::encoding::Encoding;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ResourceHandler, StylesheetHandler};
-use crate::node::{CanvasData, NodeFlags, SpecialElementData};
+use crate::node::{
+    CanvasData, DoctypeData, NodeFlags, ProcessingInstructionData, SpecialElementData,
+};
 use crate::shadow::SheetScope;
 use crate::stylo::DeviceChanges;
 use crate::util::ImageType;
@@ -168,6 +171,20 @@ impl DocumentMutator<'_> {
         })
     }
 
+    /// A doctype, which can only be a child of a document
+    pub fn create_doctype(&mut self, data: DoctypeData) -> NodeId {
+        self.doc.create_node(NodeData::Doctype(Box::new(data)))
+    }
+
+    pub fn create_processing_instruction(&mut self, target: &str, contents: &str) -> NodeId {
+        let data = ProcessingInstructionData {
+            target: target.to_string(),
+            contents: contents.to_string(),
+        };
+        self.doc
+            .create_node(NodeData::ProcessingInstruction(Box::new(data)))
+    }
+
     pub fn create_text_node(&mut self, text: &str) -> NodeId {
         self.doc.create_text_node(text)
     }
@@ -239,10 +256,19 @@ impl DocumentMutator<'_> {
         let node_is_in_document = self.doc.nodes[node_id].flags.is_in_document();
         let node = &mut self.doc.nodes[node_id];
 
-        let text = match node.data {
-            NodeData::Text(ref mut text) => text,
-            // Comments are not rendered, so changing one doesn't damage anything
-            NodeData::Comment { ref mut contents } => {
+        // Those that aren't rendered: changing them doesn't damage anything
+        let hidden_text = match &mut node.data {
+            NodeData::Comment { contents } => Some(contents),
+            NodeData::ProcessingInstruction(data) => Some(&mut data.contents),
+            _ => None,
+        };
+        let text = match hidden_text {
+            None => match &mut node.data {
+                NodeData::Text(text) => text,
+                // TODO: otherwise this is basically element.textContent which is a bit different - need to parse as html
+                _ => return,
+            },
+            Some(contents) => {
                 if *contents != value {
                     *contents = value.to_string();
                     if node_is_in_document {
@@ -254,8 +280,6 @@ impl DocumentMutator<'_> {
                 }
                 return;
             }
-            // TODO: otherwise this is basically element.textContent which is a bit different - need to parse as html
-            _ => return,
         };
 
         let changed = text.content != value;
@@ -1739,6 +1763,9 @@ impl<'doc> DocumentMutator<'doc> {
         let Some(url) = self.doc.url.resolve_relative(href) else {
             return;
         };
+        let charset = node.attr(LocalName::from("charset"));
+        let charset = charset.and_then(|label| Encoding::for_label(label.as_bytes()));
+        let encoding = charset.unwrap_or(self.doc.encoding());
         let handler = ResourceHandler::new(
             self.doc.tx.clone(),
             self.doc.id(),
@@ -1746,6 +1773,8 @@ impl<'doc> DocumentMutator<'doc> {
             url.clone(),
             self.doc.shell_provider.clone(),
             StylesheetHandler {
+                features: self.doc.style_features.clone(),
+                encoding,
                 guard: self.doc.guard.clone(),
                 net_provider: self.doc.net_provider.clone(),
                 request_context: self.doc.request_context(),

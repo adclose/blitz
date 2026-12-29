@@ -1,7 +1,8 @@
 //! Element text, HTML serialization, template content, and style access.
 
 use crate::dom::node::{
-    check_insertion, insertable_node_ids, is_fragment, run_inserted_scripts, text_arg,
+    Place, check_insertion, check_structure, insertable_node_ids, is_fragment,
+    run_inserted_scripts, text_arg,
 };
 use crate::dom::{dom_ctx, dom_exception, node_id_of_value, qual_name, this_node_id};
 use crate::dom::{js_str, node_wrapper, to_rust_string};
@@ -372,6 +373,13 @@ fn insert_adjacent(
     };
     check_insertion(ctx, parent_id, new_id, context)?;
     let new_ids = insertable_node_ids(ctx, new_id);
+    if position.is_outside() {
+        let place = match position {
+            Position::BeforeBegin => Place::Before(Some(node_id)),
+            _ => Place::After(node_id),
+        };
+        check_structure(ctx, parent_id, &new_ids, place, context)?;
+    }
     {
         let mut doc = ctx.doc.borrow_mut();
         position.insert(&mut doc.mutate(), node_id, &new_ids);

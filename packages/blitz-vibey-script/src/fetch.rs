@@ -1,5 +1,6 @@
 //! Synchronous fetching of external script sources (`<script src="...">`)
 
+use blitz_dom::encoding::{Encoding, decode_text};
 use std::fmt;
 
 use url::Url;
@@ -36,6 +37,13 @@ impl std::error::Error for FetchError {}
 pub trait ScriptFetcher: 'static {
     fn fetch(&self, url: &Url) -> Result<String, FetchError>;
 
+    /// Like [`fetch`](Self::fetch), for a script that is in the encoding `fallback` unless its
+    /// response says something else
+    fn fetch_text(&self, url: &Url, fallback: &'static Encoding) -> Result<String, FetchError> {
+        let _ = fallback;
+        self.fetch(url)
+    }
+
     /// Like [`fetch`](Self::fetch), for data that may not be text
     fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {
         self.fetch(url).map(String::into_bytes)
@@ -63,6 +71,11 @@ impl ScriptFetcher for DefaultScriptFetcher {
     fn fetch(&self, url: &Url) -> Result<String, FetchError> {
         String::from_utf8(self.fetch_bytes(url)?)
             .map_err(|err| FetchError::InvalidData(format!("{err:?}")))
+    }
+
+    fn fetch_text(&self, url: &Url, fallback: &'static Encoding) -> Result<String, FetchError> {
+        let bytes = self.fetch_bytes(url)?;
+        Ok(decode_text(&bytes, None, fallback).into_owned())
     }
 
     fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, FetchError> {

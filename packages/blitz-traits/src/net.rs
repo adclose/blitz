@@ -56,6 +56,17 @@ pub trait NetProvider: Send + Sync + 'static {
 pub trait NetHandler: Send + Sync + 'static {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes);
 
+    /// Like [`bytes`](Self::bytes), with the `Content-Type` of the response, which can have the
+    /// encoding of text. Providers call this instead if they know it.
+    fn response(
+        self: Box<Self>,
+        resolved_url: String,
+        _content_type: Option<String>,
+        bytes: Bytes,
+    ) {
+        self.bytes(resolved_url, bytes);
+    }
+
     /// Called when fetching fails, including HTTP error statuses and cancellation.
     fn error(self: Box<Self>, _url: String, _error: String) {}
 }

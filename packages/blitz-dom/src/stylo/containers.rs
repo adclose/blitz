@@ -1,8 +1,6 @@
 //! Container queries: styles that depend on the size of an ancestor. See
 //! <https://drafts.csswg.org/css-conditional-5/#container-queries>.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use app_units::Au;
 use blitz_traits::node_id::NodeId;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -13,24 +11,11 @@ use crate::BaseDocument;
 /// time can settle those in another container.
 pub(crate) const MAX_PASSES: usize = 4;
 
-/// Whether some stylesheet could have container queries or units
-#[derive(Default)]
-pub(crate) struct UsesContainers(AtomicBool);
-
-impl UsesContainers {
-    pub(crate) fn check_stylesheet(&self, css: &str) {
-        const UNITS: [&str; 6] = ["cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax"];
-        if css.contains("@container") || UNITS.iter().any(|unit| css.contains(unit)) {
-            self.0.store(true, Ordering::Relaxed);
-        }
-    }
-}
-
 impl BaseDocument {
     /// Remembers the sizes of all containers after a layout. Returns whether styles depend on one
     /// that has changed.
     pub(crate) fn update_containers(&mut self) -> bool {
-        if !self.uses_containers.0.load(Ordering::Relaxed) {
+        if !self.style_features.containers.get() {
             return false;
         }
         let mut changed: Vec<(NodeId, taffy::Size<Au>)> = Vec::new();

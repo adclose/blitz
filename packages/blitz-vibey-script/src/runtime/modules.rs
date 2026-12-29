@@ -76,7 +76,7 @@ impl BlitzModuleLoader {
         if self.modules.borrow().contains_key(url) {
             return;
         }
-        let entry = match self.sources.request(url, true) {
+        let entry = match self.sources.request(url, true, None) {
             SourceRequest::Done(result) => Entry::Source(result),
             SourceRequest::Pending(id) => Entry::Loading(id),
         };

@@ -1329,7 +1329,10 @@ pub(crate) fn find_inline_layout_embedded_boxes(
                     }
                 };
             }
-            NodeData::Comment { .. } | NodeData::Text(_) => {
+            NodeData::Comment { .. }
+            | NodeData::Doctype(_)
+            | NodeData::ProcessingInstruction(_)
+            | NodeData::Text(_) => {
                 node.remove_damage(CONSTRUCT_DESCENDENT | CONSTRUCT_FC | CONSTRUCT_BOX);
                 if let Some(letter) = node.first_letter_box() {
                     find_inline_layout_embedded_boxes_recursive(

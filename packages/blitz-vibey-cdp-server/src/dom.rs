@@ -12,6 +12,8 @@ const ELEMENT_NODE: u32 = 1;
 const TEXT_NODE: u32 = 3;
 const COMMENT_NODE: u32 = 8;
 const DOCUMENT_NODE: u32 = 9;
+const PROCESSING_INSTRUCTION_NODE: u32 = 7;
+const DOCUMENT_TYPE_NODE: u32 = 10;
 const DOCUMENT_FRAGMENT_NODE: u32 = 11;
 
 /// The DOM children of a node (excluding anonymous boxes, which live in
@@ -46,6 +48,12 @@ pub(crate) fn node_json(
         }
         NodeData::Text(_) => (TEXT_NODE, "#text".to_string(), node.text_content()),
         NodeData::Comment { contents } => (COMMENT_NODE, "#comment".to_string(), contents.clone()),
+        NodeData::Doctype(data) => (DOCUMENT_TYPE_NODE, data.name.clone(), String::new()),
+        NodeData::ProcessingInstruction(data) => (
+            PROCESSING_INSTRUCTION_NODE,
+            data.target.clone(),
+            data.contents.clone(),
+        ),
         NodeData::ShadowRoot(_) => (
             DOCUMENT_FRAGMENT_NODE,
             "#document-fragment".to_string(),
@@ -91,6 +99,11 @@ pub(crate) fn node_json(
             .flat_map(|attr| [attr.name.local.to_string(), attr.value.to_string()])
             .collect();
         form["attributes"] = json!(flat);
+    }
+
+    if let NodeData::Doctype(data) = &node.data {
+        form["publicId"] = json!(data.public_id);
+        form["systemId"] = json!(data.system_id);
     }
 
     if matches!(&node.data, NodeData::Document(_)) {
@@ -248,5 +261,6 @@ fn serialize_node(doc: &BaseDocument, node: &Node, out: &mut String) {
             out.push_str(contents);
             out.push_str("-->");
         }
+        NodeData::Doctype(_) | NodeData::ProcessingInstruction(_) => node.write_outer_html(out),
     }
 }

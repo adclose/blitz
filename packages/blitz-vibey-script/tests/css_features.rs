@@ -243,3 +243,42 @@ fn counters_can_have_styles_of_their_own() {
         ]
     );
 }
+
+struct Styles;
+
+impl NetProvider for Styles {
+    fn fetch(&self, _: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let css = match request.url.path() {
+            "/link.css" => {
+                "@import 'import.css';
+                #box { container-type: inline-size; width: 400px }
+                @container (min-width: 300px) { #child { height: 20px } }"
+            }
+            _ => {
+                "p::first-letter { font-size: 100px } p { counter-increment: x } p::after { content: counter(x) }"
+            }
+        };
+        handler.bytes(request.url.to_string(), css.into());
+    }
+}
+
+/// Styles from other files can use everything that those in the page can.
+#[test]
+fn features_work_in_files() {
+    let html = "<!DOCTYPE html><link rel=stylesheet href=link.css>
+        <div id=box><div id=child></div></div><p id=text style='font-size: 10px'>Text</p>";
+    let config = DocumentConfig {
+        viewport: Some(Viewport::new(800, 600, 1.0, ColorScheme::Light)),
+        base_url: Some("https://example.com/".to_string()),
+        net_provider: Some(Arc::new(Styles)),
+        ..Default::default()
+    };
+    let doc = ScriptDocument::from_html(html, config);
+    let mut doc = doc.with_virtual_time().without_timer_thread();
+    for _ in 0..5 {
+        doc.poll(None);
+        doc.inner_mut().resolve_at_time_origin();
+    }
+    doc.eval("__blitz_send_message([child.offsetHeight, text.offsetHeight > 80].join())");
+    assert_eq!(doc.take_messages(), ["20,true"]);
+}

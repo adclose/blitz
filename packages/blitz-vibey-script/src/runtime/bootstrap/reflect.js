@@ -7,7 +7,7 @@
     };
     const parseInteger = (text) => {
         const match = /^[\t\n\f\r ]*([+-]?\d+)/.exec(text ?? "");
-        return match ? Number(match[1]) : NaN;
+        return match ? Number(match[1]) + 0 : NaN;
     };
     const parseNumber = (text) => {
         const match = /^[\t\n\f\r ]*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/.exec(text ?? "");
@@ -80,7 +80,7 @@
 
         // Of each interface, the properties by the kind of the attribute. The attribute has the
         // name of the property in lower case unless it is given.
-        const reflect = (names, kinds) => {
+        const reflect = (names, kinds, replaces = false) => {
             const descriptors = {};
             for (const [make, properties] of kinds) {
                 const list = Array.isArray(properties) ? properties : properties.split(" ");
@@ -93,7 +93,7 @@
             for (const name of names.split(" ")) {
                 const { prototype } = globalThis[name];
                 for (const [property, descriptor] of Object.entries(descriptors)) {
-                    if (!(property in prototype)) Object.defineProperty(prototype, property, descriptor);
+                    if (replaces || !(property in prototype)) Object.defineProperty(prototype, property, descriptor);
                 }
             }
         };
@@ -105,6 +105,7 @@
         const positive = { min: 1, initial: 1 };
         const length = { min: 0, initial: -1, error: true };
 
+        reflect("HTMLElement", [[oneOf, [["dir", "dir", ["ltr", "rtl", "auto"]]]]]);
         reflect("HTMLInputElement", [
             [string, "accept max min pattern step dirName defaultValue:value useMap"],
             [boolean, "multiple formNoValidate:formnovalidate defaultChecked:checked"],
@@ -130,9 +131,9 @@
                 configurable: true,
             });
         }
-        reflect("HTMLInputElement HTMLTextAreaElement HTMLSelectElement HTMLFormElement", [
-            [string, "autocomplete"],
-        ]);
+        reflect("HTMLFormElement", [[oneOf, [["autocomplete", "autocomplete", ["on", "off"], "on"]]]]);
+        reflect("HTMLInputElement HTMLTextAreaElement HTMLSelectElement", [[string, "autocomplete"]]);
+        reflect("HTMLInputElement", [[string, "align"], [boolean, "switch"]]);
         reflect("HTMLTextAreaElement", [
             [string, "wrap dirName"],
             [integer, [["maxLength", "maxlength", length], ["minLength", "minlength", length],
@@ -156,12 +157,16 @@
             [oneOf, [["referrerPolicy", "referrerpolicy", referrerPolicies]]],
         ]);
         reflect("HTMLAnchorElement", [[string, "hreflang charset coords rev shape"]]);
-        reflect("HTMLAreaElement", [[string, "coords shape"], [boolean, "noHref"]]);
+        reflect("HTMLAreaElement", [[string, "coords shape hreflang type"], [boolean, "noHref"]]);
         reflect("HTMLLinkElement", [
             [string, "hreflang charset rev imageSrcset imageSizes"], [tokens, "relList:rel sizes blocking"],
             [oneOf, [["referrerPolicy", "referrerpolicy", referrerPolicies],
                 ["fetchPriority", "fetchpriority", ["high", "low", "auto"], "auto"]]],
         ]);
+        reflect("HTMLLinkElement", [
+            [oneOf, [["as", "as", ["fetch", "audio", "document", "embed", "font", "image", "manifest", "object",
+                "report", "script", "sharedworker", "style", "track", "video", "worker", "xslt"]]]],
+        ], true);
         reflect("HTMLScriptElement", [
             [string, "charset event"], [boolean, "noModule"], [tokens, "blocking"],
             [oneOf, [["referrerPolicy", "referrerpolicy", referrerPolicies],
@@ -179,12 +184,17 @@
         reflect("HTMLIFrameElement", [
             [string, "allow align frameBorder scrolling marginHeight marginWidth"],
             [boolean, "allowFullscreen"], [url, "longDesc"],
-            [oneOf, [["loading", "loading", ["lazy", "eager"], "eager"],
-                ["referrerPolicy", "referrerpolicy", referrerPolicies]]],
+            [oneOf, [["loading", "loading", ["lazy", "eager"], "eager"]]],
         ]);
+        reflect("HTMLIFrameElement", [[oneOf, [["referrerPolicy", "referrerpolicy", referrerPolicies]]]], true);
+        reflect("HTMLFrameElement", [
+            [string, "scrolling frameBorder marginHeight marginWidth"], [url, "src longDesc"], [boolean, "noResize"],
+        ]);
+        reflect("HTMLFrameSetElement", [[string, "cols rows"]]);
         reflect("HTMLMediaElement", [
             [boolean, "autoplay controls loop defaultMuted:muted"], [url, "src"],
-            [oneOf, [["preload", "preload", ["none", "metadata", "auto"], "metadata"]]],
+            [oneOf, [["preload", "preload", ["none", "metadata", "auto"], "metadata"],
+                ["loading", "loading", ["lazy", "eager"], "eager"]]],
         ]);
         reflect("HTMLVideoElement", [[url, "poster"], [boolean, "playsInline"]]);
         reflect("HTMLTrackElement", [
@@ -218,8 +228,19 @@
         reflect("HTMLQuoteElement HTMLModElement", [[url, "cite"]]);
         reflect("HTMLModElement HTMLTimeElement", [[string, "dateTime"]]);
         reflect("HTMLObjectElement", [
-            [string, "useMap align archive code standby border"], [boolean, "declare"], [url, "data codeBase"],
+            [string, "useMap align archive code codeType standby border"], [boolean, "declare"], [url, "data codeBase"],
             [integer, [["hspace", "hspace", natural], ["vspace", "vspace", natural]]],
+        ]);
+        reflect("HTMLEmbedElement", [[string, "align"]]);
+        reflect("HTMLObjectElement HTMLEmbedElement", [[string, "width height"]], true);
+        reflect("HTMLParamElement", [[string, "valueType"]]);
+        reflect("HTMLMarqueeElement", [
+            [string, "bgColor height width"], [boolean, "trueSpeed"],
+            [oneOf, [["behavior", "behavior", ["scroll", "slide", "alternate"], "scroll"],
+                ["direction", "direction", ["up", "right", "down", "left"], "left"]]],
+            [integer, [["hspace", "hspace", natural], ["vspace", "vspace", natural],
+                ["scrollAmount", "scrollamount", { min: 0, initial: 6 }],
+                ["scrollDelay", "scrolldelay", { min: 0, initial: 85 }]]],
         ]);
         reflect("HTMLHRElement", [[string, "align color size width"], [boolean, "noShade"]]);
         reflect("HTMLDivElement HTMLHeadingElement HTMLParagraphElement HTMLLegendElement HTMLTableCaptionElement", [
@@ -240,6 +261,34 @@
                 ["none", "text", "tel", "url", "email", "numeric", "decimal", "search"]],
             ["autocapitalize", "autocapitalize", ["none", "sentences", "words", "characters"]]]],
         ]);
+        // Of those with only some values, the values, and what an unknown and an empty one are.
+        // There is no default, as scripts test for `null`. https://w3c.github.io/aria/#ARIAMixin
+        const ariaValues = (attribute, values, invalid, empty) => ({
+            get() {
+                const value = this.getAttribute(attribute);
+                if (value === null) return null;
+                const lower = value.toLowerCase();
+                return lower === "" ? empty : values.includes(lower) ? lower : invalid;
+            },
+            set: nullable(attribute).set,
+        });
+        const yesOrNo = ["true", "false"];
+        const aria = (names, ...rest) =>
+            names.split(" ").map((name) => [`aria${name}`, `aria-${name.toLowerCase()}`, ...rest]);
+        reflect("Element", [[ariaValues, [
+            ...aria("Atomic", yesOrNo, "false", "false"),
+            ...aria("Busy Disabled Hidden Modal MultiLine MultiSelectable ReadOnly Required",
+                yesOrNo, "false", "false"),
+            ...aria("Expanded Selected", yesOrNo, null, null),
+            ...aria("Checked Pressed", [...yesOrNo, "mixed"], null, null),
+            ...aria("AutoComplete", ["inline", "list", "both", "none"], "none", "none"),
+            ...aria("Current", [...yesOrNo, "page", "step", "location", "date", "time"], "true", "false"),
+            ...aria("HasPopup", [...yesOrNo, "menu", "dialog", "listbox", "tree", "grid"], "false", "false"),
+            ...aria("Invalid", [...yesOrNo, "spelling", "grammar"], "true", "false"),
+            ...aria("Live", ["polite", "assertive", "off"], "off", "off"),
+            ...aria("Orientation", ["horizontal", "vertical"], null, null),
+            ...aria("Sort", ["ascending", "descending", "other", "none"], "none", "none"),
+        ]]]);
         reflect("Element", [
             [string, "slot"],
             [nullable, ["role"].concat(("Atomic AutoComplete BrailleLabel BrailleRoleDescription Busy Checked " +

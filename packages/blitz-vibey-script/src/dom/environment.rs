@@ -19,7 +19,8 @@ pub(crate) const FUNCTIONS: &[NativeFnPtr] = &[
     dialog,
     capture,
     image_state,
-    super::document::doctype,
+    super::document::create_doctype,
+    super::document::create_processing_instruction,
 ];
 
 /// How long after a click or key press the page may do what users have to ask for

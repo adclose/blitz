@@ -5,3 +5,7 @@
 - `@container` rules and the `cq*` units are parsed if the preference `layout.css.container-queries.enabled` is set. Upstream only does so in Firefox. See `container_queries_enabled` in `prefs.rs`.
 - The `resize` property exists. Upstream, it only does so in Firefox.
 - `@counter-style` rules are parsed. Upstream only does so in Firefox.
+
+`html5ever` is version 0.40.1 from crates.io (<https://github.com/servo/html5ever>, MIT OR Apache-2.0) without its tests, examples and benchmarks, and with one change that isn't upstream:
+
+- `<?target data?>` is a processing instruction, as in the current HTML standard, and not a comment. See `split_processing_instruction` in `tokenizer/mod.rs`.

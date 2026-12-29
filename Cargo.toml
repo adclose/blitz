@@ -42,6 +42,8 @@ edition = "2024"
 rust-version = "1.96.0"
 
 [workspace.dependencies]
+chardetng = "1.0"
+encoding_rs = "0.8"
 # Blitz dependencies(in-repo)
 blitz = { version = "=0.3.0-beta.8", path = "./packages/blitz" }
 blitz-canvas = { version = "=0.3.0-beta.8", path = "./packages/blitz-canvas", default-features = false }
@@ -323,6 +325,7 @@ wgpu_context = { workspace = true }
 # Stylo with `@container` and its units also outside of Firefox. See `vendor/README.md`.
 [patch.crates-io]
 stylo = { path = "vendor/stylo" }
+html5ever = { path = "vendor/html5ever" }
 
 # [patch.crates-io]
 # anyrender = { path = "../anyrender/crates/anyrender" }

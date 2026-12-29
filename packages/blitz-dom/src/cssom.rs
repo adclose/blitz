@@ -11,7 +11,6 @@ use crate::stylo::author_parser_context;
 use cssparser::Parser;
 use selectors::matching::QuirksMode;
 use selectors::parser::{ParseRelative, SelectorList};
-use std::sync::atomic::Ordering;
 use style::counter_style::DescriptorId as CounterDescriptorId;
 use style::font_face::FontFaceRule;
 use style::invalidation::stylesheets::RuleChangeKind;
@@ -356,8 +355,8 @@ impl BaseDocument {
 
     /// Stylo only follows changes of the rules in stylesheets of the document as a whole.
     fn rules_changed(&mut self, node_id: NodeId) {
-        if self.uses_counter_styles.load(Ordering::Relaxed) {
-            self.has_new_counter_styles.store(true, Ordering::Relaxed);
+        if self.style_features.counter_styles.get() {
+            self.style_features.new_counter_styles.set();
         }
         if !self.is_document_sheet(node_id) {
             self.force_author_styles_dirty();
@@ -366,6 +365,8 @@ impl BaseDocument {
 
     fn stylesheet_loader(&self) -> StylesheetLoader {
         StylesheetLoader {
+            features: self.style_features.clone(),
+            encoding: self.encoding(),
             tx: self.tx.clone(),
             doc_id: self.id(),
             net_provider: self.net_provider.clone(),
@@ -490,9 +491,7 @@ impl BaseDocument {
             .ok_or(CssomError::NotFound)?
             .clone();
         let loader = self.stylesheet_loader();
-        if rule.contains("@counter-style") {
-            self.uses_counter_styles.store(true, Ordering::Relaxed);
-        }
+        let rule = &*self.style_features.prepare(rule);
         let lock = &self.guard;
 
         let (ancestors, list) = {
