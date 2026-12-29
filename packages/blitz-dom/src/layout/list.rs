@@ -2,6 +2,7 @@ use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::FontFamily;
 use parley_web::{CaseTransform, InlineBuilder};
+use style::Atom;
 use style::computed_values::list_style_type::T as ListStyleType;
 use style::{
     computed_values::list_style_position::T as ListStylePosition, counter_style::CounterStyle,
@@ -17,33 +18,108 @@ use crate::{
 
 pub(super) const BULLET_FONT_FAMILY: &str = "Bullet, monospace, sans-serif";
 
-/// The numbers of the items in a list
+/// The numbers of the items in a list: its `list-item` counter
+/// <https://drafts.csswg.org/css-lists-3/#list-item-counter>
 pub(super) struct Numbering {
-    next: i64,
+    value: i64,
     step: i64,
+}
+
+/// What an item does to the counter
+struct Change {
+    increment: Option<i64>,
+    set: Option<i64>,
+}
+
+impl Change {
+    fn of(doc: &BaseDocument, item: NodeId) -> Self {
+        let node = &doc.nodes[item];
+        let element = node.element_data();
+        let li = element.filter(|element| element.name.local == local_name!("li"));
+        let mut change = Self {
+            increment: None,
+            set: li
+                .and_then(|li| li.attr_parsed::<i32>(local_name!("value")))
+                .map(i64::from),
+        };
+        let Some(style) = node.primary_styles() else {
+            return change;
+        };
+        let is_list_item = |name: &Atom| **name == *"list-item";
+        let counters = style.get_counters();
+        for pair in counters.counter_increment.iter() {
+            if is_list_item(&pair.name.0) {
+                *change.increment.get_or_insert(0) += i64::from(pair.value);
+            }
+        }
+        for pair in counters.counter_set.iter() {
+            if is_list_item(&pair.name.0) {
+                change.set = Some(pair.value.into());
+            }
+        }
+        change
+    }
 }
 
 impl Numbering {
     pub(super) fn new(doc: &BaseDocument, list: NodeId) -> Self {
-        let element = doc.nodes[list].element_data();
+        let node = &doc.nodes[list];
+        let element = node.element_data();
         let element = element.filter(|element| element.name.local == local_name!("ol"));
-        let Some(element) = element else {
-            return Self { next: 1, step: 1 };
+        let start = element.and_then(|it| it.attr_parsed::<i32>(local_name!("start")));
+        // The default style of lists has one that is zero or `reversed()`.
+        let style = node.primary_styles();
+        let reset = style.as_ref().and_then(|style| {
+            let resets = style.get_counters().counter_reset.iter();
+            let mut resets = resets.filter(|pair| *pair.name.0 == *"list-item");
+            resets.next_back()
+        });
+        let is_reversed = reset.is_some_and(|reset| reset.is_reversed);
+        let step = if is_reversed { -1 } else { 1 };
+        let value = match (reset.map(|reset| reset.value), start) {
+            (None | Some(0 | i32::MIN), Some(start)) => i64::from(start) - step,
+            (Some(i32::MIN), None) if is_reversed => reversed_start(doc, list),
+            (value, _) => value.unwrap_or(0).into(),
         };
-        let start = element.attr_parsed::<i32>(local_name!("start"));
-        let is_reversed = element.has_attr(local_name!("reversed"));
-        Self {
-            next: match start {
-                Some(start) => start.into(),
-                None if is_reversed => {
-                    let children = doc.nodes[list].flat_children().iter();
-                    children.filter(|id| is_list_item(doc, **id)).count() as i64
-                }
-                None => 1,
-            },
-            step: if is_reversed { -1 } else { 1 },
+        Self { value, step }
+    }
+
+    /// The number of this child of the list, or of what is after it if it has none
+    fn next(&mut self, doc: &BaseDocument, child: NodeId) -> i64 {
+        let change = Change::of(doc, child);
+        let step = if is_list_item(doc, child) {
+            self.step
+        } else {
+            0
+        };
+        self.value += change.increment.unwrap_or(step);
+        self.value = change.set.unwrap_or(self.value);
+        self.value
+    }
+}
+
+/// Where a list that counts down starts, so that its last item is the first
+/// <https://drafts.csswg.org/css-lists-3/#instantiating-reversed-counters>
+fn reversed_start(doc: &BaseDocument, list: NodeId) -> i64 {
+    let (mut start, mut last) = (0, 0);
+    let mut stack: Vec<NodeId> = doc.nodes[list].flat_children().to_vec();
+    stack.reverse();
+    while let Some(id) = stack.pop() {
+        let change = Change::of(doc, id);
+        let is_item = is_list_item(doc, id);
+        let decrement = -change.increment.unwrap_or(if is_item { -1 } else { 0 });
+        if decrement != 0 {
+            start += decrement;
+            last = decrement;
+        }
+        if let Some(value) = change.set {
+            return start + value;
+        }
+        if is_item {
+            stack.extend(doc.nodes[id].flat_children().iter().rev());
         }
     }
+    start + last
 }
 
 pub(super) fn collect_list_item_children(
@@ -53,24 +129,16 @@ pub(super) fn collect_list_item_children(
 ) {
     let children = doc.nodes[node_id].flat_children().to_vec();
     for child in children.into_iter() {
-        let is_item = is_list_item(doc, child);
-        if is_item
-            && let Some(element) = doc.nodes[child].element_data()
-            && element.name.local == local_name!("li")
-            && let Some(value) = element.attr_parsed::<i32>(local_name!("value"))
-        {
-            numbering.next = value.into();
-        }
-        // The marker also counts from zero.
-        let layout = is_item.then(|| node_list_item_child(doc, child, numbering.next - 1));
-        let layout = layout.flatten().map(Box::new);
+        // The marker counts from zero.
+        let index = numbering.next(doc, child) - 1;
+        let layout = match is_list_item(doc, child) {
+            true => node_list_item_child(doc, child, index).map(Box::new),
+            false => None,
+        };
         let has_marker = layout.is_some();
         // Unset marker in case it was previously set
         if let Some(element) = doc.nodes[child].element_data_mut() {
             element.list_item_data = layout;
-        }
-        if is_item {
-            numbering.next += numbering.step;
         }
         if has_marker {
             collect_list_item_children(doc, numbering, child);

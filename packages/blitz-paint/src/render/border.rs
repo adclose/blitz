@@ -213,16 +213,10 @@ impl ElementCx<'_, '_> {
         let current_color = self.style.clone_color();
         let is_native = native_border_radius(self.element, &self.style).is_some();
         let side = |style: BorderStyle, color: &StyloColor| {
-            // In Chrome, borders that look three-dimensional are gray by default, like those of
-            // `<hr>`, and don't have the color of the text.
-            let is_beveled = matches!(
-                style,
-                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
-            );
+            // Like in Chrome, where it doesn't have the color of the text.
+            let is_rule = style == BorderStyle::Inset && *self.element.name.local == *"hr";
             let color = match color {
-                StyloColor::CurrentColor if is_beveled && !is_native => {
-                    Color::from_rgb8(238, 238, 238)
-                }
+                StyloColor::CurrentColor if is_rule => Color::from_rgb8(238, 238, 238),
                 color => color.resolve_to_absolute(&current_color).as_srgb_color(),
             };
             let style = if is_native { BorderStyle::Solid } else { style };

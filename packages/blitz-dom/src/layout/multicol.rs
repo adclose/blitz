@@ -925,6 +925,8 @@ fn move_into_columns(
     let layout = tree.nodes[node_id].unrounded_layout_mut();
     let start = top + layout.location.y;
     let end = start + layout.size.height;
+    // Floats can go on below the box.
+    let overflow_end = end.max(start + layout.scrollable_overflow_rect.bottom());
     let own_offset = columns.offset_at(start);
     layout.location.x += own_offset.x - offset.x;
     layout.location.y += own_offset.y - offset.y;
@@ -940,10 +942,10 @@ fn move_into_columns(
     if content == Content::Solid {
         return;
     }
-    let pieces = columns.pieces(start, end);
-    if pieces.is_empty() {
+    if columns.pieces(start, overflow_end).is_empty() {
         return;
     }
+    let pieces = columns.pieces(start, end);
 
     // It has to be laid out as one piece again before it can be divided in another way.
     tree.nodes[node_id].clear_layout_cache();
@@ -957,7 +959,7 @@ fn move_into_columns(
     }
     layout.scrollable_overflow_rect = ScrollableOverflow::new(rect, overflow.is_reversed());
     if let Some(element) = tree.nodes[node_id].element_data_mut() {
-        element.pieces = Some(pieces.into_boxed_slice());
+        element.pieces = (!pieces.is_empty()).then(|| pieces.into_boxed_slice());
     }
 
     if content == Content::Lines {
