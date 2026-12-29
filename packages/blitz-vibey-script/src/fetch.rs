@@ -49,11 +49,35 @@ pub trait ScriptFetcher: 'static {
         self.fetch(url).map(String::into_bytes)
     }
 
+    /// The bytes of what [`fetch_text`](Self::fetch_text) returns, if that hasn't kept them
+    fn bytes_of_text(&self, _url: &Url) -> Option<Vec<u8>> {
+        None
+    }
+
     /// A fetcher for a worker, which runs on another thread. By default, workers use the
     /// [`DefaultScriptFetcher`].
     fn for_worker(&self) -> Option<Box<dyn ScriptFetcher + Send>> {
         None
     }
+}
+
+/// Load a script that has to match an `integrity` attribute.
+pub(crate) fn fetch_checked(
+    fetcher: &dyn ScriptFetcher,
+    url: &Url,
+    fallback: &'static Encoding,
+    integrity: Option<&str>,
+) -> Result<String, FetchError> {
+    let text = fetcher.fetch_text(url, fallback)?;
+    if let Some(integrity) = integrity {
+        let bytes = fetcher.bytes_of_text(url);
+        let bytes = bytes.as_deref().unwrap_or(text.as_bytes());
+        if !blitz_dom::csp::matches_integrity(integrity, bytes) {
+            let error = "it doesn't match its integrity attribute";
+            return Err(FetchError::InvalidData(error.to_string()));
+        }
+    }
+    Ok(text)
 }
 
 /// Whether a document at `document_url` may load `url` (via `<script src>`,

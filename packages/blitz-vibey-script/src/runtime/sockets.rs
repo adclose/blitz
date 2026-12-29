@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use blitz_dom::csp::Purpose;
 use blitz_traits::net::{SocketCommand, SocketEvent, SocketRequest, SocketSender};
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::{AlignedVec, JsArray, JsArrayBuffer};
@@ -48,11 +49,14 @@ fn open(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValu
         let requests = &mut ctx.state.borrow_mut().network_requests;
         (requests.next_id(), Arc::clone(requests.shared()))
     };
-    let is_allowed = ctx.state.borrow().sockets.0.len() < MAX_SOCKETS;
+    let mut request = ctx.doc.borrow().build_request(url);
+    let policies = Arc::clone(ctx.doc.borrow().policies());
+    let is_allowed = policies.allows_request(&mut request, &Purpose::new("connect-src"));
+    let is_allowed = is_allowed && ctx.state.borrow().sockets.0.len() < MAX_SOCKETS;
     let sender = is_allowed.then(|| {
         let doc = ctx.doc.borrow();
         let request = SocketRequest {
-            request: doc.build_request(url),
+            request,
             origin: ctx.frame.origin.clone(),
             protocols,
         };

@@ -1,8 +1,8 @@
 //! Timer bindings and delivery of due callbacks.
 
-use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
-use boa_engine::{Context, JsResult, JsString, JsValue};
+use boa_engine::object::{FunctionObjectBuilder, JsObject};
+use boa_engine::{Context, JsResult, JsString, JsValue, NativeFunction, Source};
 use web_time::Duration;
 
 use super::{ScriptRuntime, events::report_js_error};
@@ -49,12 +49,29 @@ fn timer_args(
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<Option<(JsObject, Duration, Vec<JsValue>)>> {
-    let Some(callback) = args
-        .first()
-        .and_then(|value| value.as_object())
-        .filter(|obj| obj.is_callable())
-    else {
-        return Ok(None);
+    let callback = args.first().and_then(|value| value.as_object());
+    let callback = match callback.filter(|callback| callback.is_callable()) {
+        Some(callback) => callback,
+        // Old pages have code in strings.
+        None => {
+            let code = args
+                .first()
+                .cloned()
+                .unwrap_or_default()
+                .to_string(context)?;
+            let code = code.to_std_string_lossy();
+            let policies = std::sync::Arc::clone(dom_ctx(context)?.doc.borrow().policies());
+            if !policies.allows_eval(&code) {
+                return Ok(None);
+            }
+            let run = NativeFunction::from_copy_closure_with_captures(
+                |_, _, code, context| context.eval(Source::from_bytes(&code.to_std_string_lossy())),
+                JsString::from(code),
+            );
+            FunctionObjectBuilder::new(context.realm(), run)
+                .build()
+                .into()
+        }
     };
     let delay_ms = match args.get(1) {
         Some(value) => value.to_number(context)?,

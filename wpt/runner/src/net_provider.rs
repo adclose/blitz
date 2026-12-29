@@ -1,3 +1,4 @@
+use blitz_traits::net::http::{HeaderMap, HeaderName};
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
 use data_url::DataUrl;
 use log::{debug, warn};
@@ -48,7 +49,7 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
         _doc_id: usize,
         request_id: usize,
         request: Request,
-        handler: Box<dyn NetHandler>,
+        mut handler: Box<dyn NetHandler>,
     ) -> Result<(), WptNetProviderError> {
         let callback = InternalCallback {
             queue: self.queue.clone(),
@@ -87,6 +88,7 @@ impl<D: Send + Sync + 'static> WptNetProvider<D> {
                 };
                 catch_unwind(AssertUnwindSafe(|| {
                     let url = request.url.to_string();
+                    handler.headers(&headers(&path));
                     handler.response(url, content_type(&path), Bytes::from(file_content))
                 }))
                 .map_err(|err| {
@@ -122,14 +124,32 @@ impl<D: Send + Sync + 'static> NetProvider for WptNetProvider<D> {
 
 /// The type that a test server is told to send for a file, in one with `.headers` after its name
 pub fn content_type(path: &Path) -> Option<String> {
-    let mut name = path.as_os_str().to_owned();
-    name.push(".headers");
-    let headers = std::fs::read_to_string(name).ok()?;
-    headers.lines().find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        let is_type = name.trim().eq_ignore_ascii_case("content-type");
-        is_type.then(|| value.trim().to_string())
-    })
+    let headers = headers(path);
+    let value = headers.get("content-type")?.to_str().ok()?;
+    Some(value.to_string())
+}
+
+/// All headers that a test server is told to send for a file
+pub fn headers(path: &Path) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for suffix in [".headers", ".sub.headers"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let name = PathBuf::from(name);
+        let Ok(content) = std::fs::read(&name) else {
+            continue;
+        };
+        let content = substitute(&name, content);
+        for line in String::from_utf8_lossy(&content).lines() {
+            if let Some((name, value)) = line.split_once(':')
+                && let Ok(name) = name.trim().parse::<HeaderName>()
+                && let Ok(value) = value.trim().parse()
+            {
+                headers.append(name, value);
+            }
+        }
+    }
+    headers
 }
 
 /// Fill in what wptserve does in files with `.sub.` in their name, as far as the names of hosts are

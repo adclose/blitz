@@ -1,6 +1,8 @@
 use crate::NodeTree;
+use crate::csp::{DocumentPolicies, InlineKind, Purpose, nonce_of};
 use crate::encoding::Encoding;
 use crate::events::{DragMode, EventQueue, ImeComposition, WheelGesture, handle_dom_event};
+use crate::iframe::FrameContent;
 use crate::intersection::IntersectionObservers;
 use crate::layout::construct::ConstructionTask;
 use crate::layout::damage::ALL_DAMAGE;
@@ -556,6 +558,8 @@ pub struct BaseDocument {
     // Service providers
     /// Network provider. Can be used to fetch assets.
     pub net_provider: Arc<dyn NetProvider>,
+    policies: Arc<DocumentPolicies>,
+    pub(crate) is_style_by_script: bool,
     /// Navigation provider. Can be used to navigate to a new page (bubbles up the event
     /// on e.g. clicking a Link)
     pub navigation_provider: Arc<dyn NavigationProvider>,
@@ -783,6 +787,8 @@ impl BaseDocument {
             pending_controls: HashMap::new(),
             attributes_set_control_state: true,
             net_provider,
+            policies: config.policies,
+            is_style_by_script: false,
             navigation_provider,
             shell_provider,
             html_parser_provider,
@@ -919,6 +925,10 @@ impl BaseDocument {
         });
         self.has_base_element = href.is_some();
         let base = href.and_then(|href| address.join(&href).ok());
+        let base = base.filter(|base| {
+            let purpose = Purpose::new("base-uri");
+            self.policies.allows_url(base, &purpose)
+        });
         // This can't make a page from the network refer to files.
         let base = base.filter(|base| {
             matches!(base.scheme(), "http" | "https") || base.scheme() == address.scheme()
@@ -1022,6 +1032,39 @@ impl BaseDocument {
                 origins if origins.is_empty() => RequestSource::User,
                 origins => RequestSource::Document(origins.into()),
             },
+            policies: Arc::clone(&self.policies),
+        }
+    }
+
+    /// What the document may load and run
+    pub fn policies(&self) -> &Arc<DocumentPolicies> {
+        &self.policies
+    }
+
+    /// Do what `<meta http-equiv>` in the head says, as far as it is supported.
+    pub(crate) fn apply_meta(&mut self, node_id: NodeId) {
+        let node = &self.nodes[node_id];
+        let attribute = |name: &str| {
+            let mut attributes = node.element_data()?.attrs().iter();
+            let attribute = attributes.find(|it| &*it.name.local == name);
+            attribute.map(|attribute| attribute.value.trim())
+        };
+        let is_policy = attribute("http-equiv")
+            .is_some_and(|name| name.eq_ignore_ascii_case("content-security-policy"));
+        let is_in_head = node.parent.is_some_and(|parent| {
+            let parent = &self.nodes[parent].data;
+            parent.is_element_with_tag_name(&local_name!("head"))
+        });
+        if let Some(content) = attribute("content").filter(|_| is_policy && is_in_head) {
+            let content = content.to_owned();
+            let is_earlier = |id: &NodeId| {
+                let data = &self.nodes[*id].data;
+                data.is_element_with_tag_name(&local_name!("script"))
+                    || data.is_element_with_tag_name(&local_name!("style"))
+            };
+            let earlier = TreeTraverser::new(self).filter(is_earlier);
+            self.policies
+                .add_from_meta(&content, self.document_url(), earlier);
         }
     }
 
@@ -1150,8 +1193,19 @@ impl BaseDocument {
                 waiters: vec![waiting],
             },
         );
-        self.net_provider
-            .fetch(self.id(), request, Box::new(handler));
+        let purpose = Purpose {
+            element: Some(node_id),
+            ..Purpose::new("img-src")
+        };
+        let handler = Box::new(handler);
+        crate::net::fetch(
+            &self.net_provider,
+            &self.policies,
+            self.id,
+            request,
+            &purpose,
+            handler,
+        );
     }
 
     /// Remove `node_id` from all in-flight `ImageType::Image` waiter lists without
@@ -2076,6 +2130,7 @@ impl BaseDocument {
                                 resolved_href,
                                 self.shell_provider.clone(),
                                 StylesheetHandler {
+                                    integrity: None,
                                     features: self.style_features.clone(),
                                     encoding: self.encoding(),
                                     guard: self.guard.clone(),
@@ -2093,7 +2148,15 @@ impl BaseDocument {
     pub fn process_style_element(&mut self, target_id: NodeId) {
         // The document parser already supplies the style element's text.
         // HTML raw text and XML CDATA must retain literal entity spellings.
-        let css = self.nodes[target_id].text_content();
+        let mut css = self.nodes[target_id].text_content();
+        let nonce = self.nodes[target_id].element_data().and_then(nonce_of);
+        let kind = InlineKind::Style;
+        if !self
+            .policies
+            .allows_inline(kind, &css, nonce, Some(target_id))
+        {
+            css.clear();
+        }
         let sheet = self.make_stylesheet(&css, Origin::Author);
         self.add_stylesheet_for_node(sheet, target_id);
     }
@@ -2327,11 +2390,13 @@ impl BaseDocument {
                 let image = ImageData::Svg(svg);
                 self.apply_loaded_image(&res.request_url, res.request_id, image);
             }
-            Resource::DocumentSrc(html, encoding) => {
+            Resource::DocumentSrc(html, encoding, policies) => {
                 let Some(node_id) = res.node_id else {
                     return;
                 };
-                self.apply_iframe_html(node_id, res.request_id, res.resolved_url, &html, encoding);
+                let url = res.resolved_url;
+                let content = FrameContent::Page(url, &html, encoding, policies);
+                self.apply_iframe_html(node_id, res.request_id, content);
             }
             Resource::Font(bytes, overrides) => {
                 let font = Blob::new(Arc::new(bytes));
@@ -4103,8 +4168,8 @@ impl BaseDocument {
         self.clicked_fragments = Some(Vec::new());
     }
 
-    /// The user has clicked a link with a script. Whoever takes the clicked links runs it.
-    pub(crate) fn keep_script_url(&mut self, url: url::Url) {
+    /// A link or something else leads to a script. Whoever takes the clicked links runs it.
+    pub fn keep_script_url(&mut self, url: url::Url) {
         if let Some(urls) = &mut self.clicked_fragments {
             urls.push(url);
         }

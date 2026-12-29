@@ -6,8 +6,10 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use boa_engine::context::HostHooks;
 use boa_engine::object::builtins::JsPromise;
-use boa_engine::{Context, Finalize, JsNativeError, JsResult, Script, Source, Trace};
+use boa_engine::realm::Realm;
+use boa_engine::{Context, Finalize, JsNativeError, JsResult, JsString, Script, Source, Trace};
 use boa_runtime::Console;
 use boa_runtime::console::{ConsoleState, Logger};
 
@@ -101,6 +103,33 @@ impl std::ops::DerefMut for ContextSlot {
     }
 }
 
+/// Asks the policies of a document whether it may run strings as code.
+struct PolicyHooks;
+
+impl HostHooks for PolicyHooks {
+    fn ensure_can_compile_strings(
+        &self,
+        _: Realm,
+        _: &[JsString],
+        body: &JsString,
+        _: bool,
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let is_allowed = match crate::dom::current_ctx(context) {
+            Some(ctx) => {
+                let policies = Arc::clone(ctx.doc.borrow().policies());
+                policies.is_empty() || policies.allows_eval(&body.to_std_string_lossy())
+            }
+            None => true,
+        };
+        if is_allowed {
+            return Ok(());
+        }
+        let message = "The page doesn't allow to run strings as code";
+        Err(JsNativeError::eval().with_message(message).into())
+    }
+}
+
 pub(crate) struct ScriptRuntime {
     pub context: ContextSlot,
     pub ctx: DomCtx,
@@ -123,6 +152,7 @@ impl ScriptRuntime {
         let mut context = Context::builder()
             .module_loader(Rc::new(PageModuleLoader))
             .clock(Rc::new(clock))
+            .host_hooks(Rc::new(PolicyHooks))
             .build()
             .expect("failed to build JS context");
         // The same as `navigator.language`

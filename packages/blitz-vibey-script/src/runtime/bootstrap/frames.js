@@ -227,15 +227,6 @@
         if (next === null) {
             throw new DOMException(`"${url}" is not a valid URL`, "SyntaxError");
         }
-        if (next.startsWith("javascript:")) {
-            // https://html.spec.whatwg.org/#the-javascript:-url-special-case
-            setTimeout(() => {
-                let code = next.slice("javascript:".length);
-                try { code = decodeURIComponent(code); } catch {}
-                (0, eval)(code);
-            });
-            return;
-        }
         const current = documentUrl();
         const withoutHash = (url) => url.split("#", 1)[0];
         if (!next.includes("#") || withoutHash(next) !== withoutHash(current)) {

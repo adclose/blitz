@@ -5,6 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::task::Waker;
 use std::time::Duration;
 
+use blitz_dom::csp::Purpose;
 use blitz_traits::net::http::{HeaderName, HeaderValue, header};
 use blitz_traits::net::{
     AbortSignal, Body, CredentialsMode, HeaderMap, Method, RedirectMode, RequestMode, ResponseKind,
@@ -412,6 +413,16 @@ pub(super) fn fetch(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsR
     request.headers = headers;
     request.body = body;
     let incoming = is_streamed.then(|| IncomingBody::new(id, &shared));
+    let purpose = Purpose::new("connect-src");
+    if !doc.policies().allows_request(&mut request, &purpose) {
+        let error = network_error(&input, "the page doesn't allow this");
+        ctx.state
+            .borrow_mut()
+            .network_requests
+            .callbacks
+            .remove(&id);
+        return Err(error.into());
+    }
     let signal = AbortSignal::default();
     request.signal = Some(signal.clone());
     let request = ScriptRequest {

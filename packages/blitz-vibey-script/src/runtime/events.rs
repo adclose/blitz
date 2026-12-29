@@ -235,6 +235,66 @@ impl ScriptRuntime {
         ran
     }
 
+    /// Tell the page what its policies have blocked. Returns whether there was anything.
+    /// <https://www.w3.org/TR/CSP3/#report-violation>
+    pub fn report_violations(&mut self) -> bool {
+        let violations = {
+            let doc = self.ctx.doc.borrow();
+            match doc.policies().has_violations() {
+                true => doc.policies().take_violations(),
+                false => return false,
+            }
+        };
+        let ctx = self.ctx.clone();
+        for violation in violations {
+            #[cfg(feature = "tracing")]
+            tracing::warn!("{} blocks {}", violation.directive, violation.blocked);
+            let (target, url) = {
+                let doc = ctx.doc.borrow();
+                let is_there = |id: &NodeId| {
+                    let node = doc.get_node(*id);
+                    node.is_some_and(|node| node.flags.is_in_document())
+                };
+                let element = violation.element.filter(is_there);
+                let mut url = doc.document_url().clone();
+                url.set_fragment(None);
+                (element.unwrap_or(doc.root_node().id), url.to_string())
+            };
+            let disposition = match violation.is_report_only {
+                true => "report",
+                false => "enforce",
+            };
+            let context = &mut self.context;
+            let target_object: JsValue = node_wrapper(&ctx, target, context).into();
+            let name = "securitypolicyviolation";
+            let event = create_event(&ctx, name, true, false, &target_object, context);
+            crate::dom::event::set_event_interface(&event, "SecurityPolicyViolationEvent", context);
+            for (name, value) in [
+                ("documentURI", js_str(&url)),
+                ("referrer", js_str("")),
+                ("blockedURI", js_str(&violation.blocked)),
+                ("violatedDirective", js_str(violation.directive)),
+                ("effectiveDirective", js_str(violation.directive)),
+                ("originalPolicy", js_str(&violation.policy)),
+                ("sourceFile", js_str("")),
+                ("sample", js_str(&violation.sample)),
+                ("disposition", js_str(disposition)),
+                ("statusCode", JsValue::from(200)),
+                ("lineNumber", JsValue::from(0)),
+                ("columnNumber", JsValue::from(0)),
+                ("composed", JsValue::from(true)),
+            ] {
+                crate::dom::define_value(&event, name, value, context);
+            }
+            let path = EventPath::new(&ctx, target, None, true);
+            let with_window = path.reaches_window;
+            ctx.state.borrow_mut().is_native_dispatch = true;
+            dispatch(&ctx, context, &path, with_window, &event, name, true);
+            self.run_jobs("policy violation");
+        }
+        true
+    }
+
     /// Dispatch the `load` or `error` event of a `<script>`
     pub fn dispatch_script_event(&mut self, node: NodeId, name: &str) {
         let mut event_state = EventState::default();

@@ -19,7 +19,7 @@ use web_time::Instant;
 use crate::clock::ScriptClock;
 use crate::cookies::CookieProvider;
 use crate::event_handler::ScriptEventHandler;
-use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
+use crate::fetch::{FetchError, ScriptFetcher, document_may_load, fetch_checked};
 use crate::frames::{Frame, Page};
 use crate::history::SessionHistory;
 use crate::runtime::scripts::{Order, Phase, ScriptElement};
@@ -285,20 +285,30 @@ impl ScriptDocument {
             // HTML named element access: elements with ids are exposed as globals
             self.runtime.sync_named_element_globals();
             let Some(src) = &script.src else {
+                if !script.allows_inline(&self.runtime.ctx) {
+                    continue;
+                }
                 self.runtime
                     .run_classic(script.node, &script.text, "<inline script>");
                 continue;
             };
-            let (description, result) = match self.runtime.ctx.resolve_url(src) {
+            let policies = Arc::clone(self.inner.borrow().policies());
+            let (description, result) = match self.runtime.ctx.resolve_script_url(src) {
                 None => (src.clone(), Err("the URL is invalid".to_string())),
+                Some(url) if !policies.allows_url(&url, &script.purpose()) => {
+                    let error = "the page doesn't allow this script";
+                    (url.to_string(), Err(error.to_string()))
+                }
                 Some(url) => {
                     // Embedders load the scripts of a page ahead, but nobody does for a worker.
                     let is_own = url.scheme() == "blob" || self.runtime.ctx.is_in_worker();
                     let result = if is_own {
-                        self.runtime.ctx.sources().load(&url)
+                        self.runtime.ctx.sources().load(&url, &script.purpose())
                     } else if document_may_load(self.frame.base_url.as_ref(), &url) {
                         let encoding = script.charset.unwrap_or(self.inner.borrow().encoding());
-                        let result = self.page.fetcher.borrow().fetch_text(&url, encoding);
+                        let fetcher = self.page.fetcher.borrow();
+                        let integrity = script.integrity.as_deref();
+                        let result = fetch_checked(&**fetcher, &url, encoding, integrity);
                         result.map_err(|error| error.to_string())
                     } else {
                         Err(FetchError::Forbidden(url.clone()).to_string())
@@ -369,7 +379,15 @@ impl ScriptDocument {
         scripts
             .iter()
             .filter(|script| script.is_blocking() || !has_network)
-            .filter_map(|script| self.runtime.ctx.resolve_url(script.src.as_deref()?))
+            .filter_map(|script| {
+                let url = self
+                    .runtime
+                    .ctx
+                    .resolve_script_url(script.src.as_deref()?)?;
+                let doc = self.inner.borrow();
+                let is_allowed = doc.policies().would_allow_url(&url, &script.purpose());
+                is_allowed.then_some(url)
+            })
             .filter(|url| document_may_load(self.frame.base_url.as_ref(), url))
             .collect()
     }
@@ -583,6 +601,9 @@ impl ScriptDocument {
         if self.runtime.run_loaded_scripts() {
             ran = true;
             ran |= self.flush_pending_dom_events();
+        }
+        if self.runtime.report_violations() {
+            ran = true;
         }
         if self.runtime.deliver_responses() {
             ran = true;

@@ -35,6 +35,10 @@ pub(crate) fn follow_redirect(
     if url.fragment().is_none() {
         url.set_fragment(request.url.fragment());
     }
+    let policy = request.policy.as_ref();
+    if policy.is_some_and(|policy| !policy.allows(&url)) {
+        return blocked("the page doesn't allow the URL of a redirect");
+    }
 
     let becomes_get = match status.as_u16() {
         301 | 302 => request.method == Method::POST,

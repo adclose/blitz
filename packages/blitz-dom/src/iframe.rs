@@ -8,6 +8,7 @@ use blitz_traits::net::{AbortController, AbortSignal, Origin, RequestSource, Url
 use blitz_traits::node_id::NodeId;
 use blitz_traits::shell::ShellProvider;
 
+use crate::csp::{DocumentPolicies, PolicyHeader, Purpose};
 use crate::document::DocumentEvent;
 use crate::encoding::Encoding;
 use crate::net::{DocumentSrcHandler, RequestContext, ResourceHandler};
@@ -81,8 +82,14 @@ pub(crate) enum FrameContent<'a> {
         is_initial: bool,
     },
     Srcdoc(&'a str),
-    /// The URL that a page was loaded from, its HTML and what that was decoded from
-    Page(Option<String>, &'a str, &'static Encoding),
+    /// The URL that a page was loaded from, its HTML, what that was decoded
+    /// from, and its policies
+    Page(
+        Option<String>,
+        &'a str,
+        &'static Encoding,
+        Vec<PolicyHeader>,
+    ),
     /// It couldn't be loaded.
     Failed,
 }
@@ -156,7 +163,26 @@ impl BaseDocument {
             sandbox.map(|attr| &*attr.value)
         });
         let outer = self.frame.as_ref().map_or(Sandbox::NONE, |it| it.sandbox);
-        let sandbox = Sandbox::new(attribute, outer);
+        let mut sandbox = Sandbox::new(attribute, outer);
+        let policies = match content {
+            FrameContent::Page(url, _, _, headers) => {
+                let url = url.as_ref().and_then(|url| Url::parse(url).ok());
+                match url {
+                    // These come from this document, in a way.
+                    Some(url) if matches!(url.scheme(), "blob" | "data") => {
+                        self.policies().inherit()
+                    }
+                    Some(url) => DocumentPolicies::new(headers, &url),
+                    None => DocumentPolicies::default(),
+                }
+            }
+            _ => self.policies().inherit(),
+        };
+        if let Some(tokens) = policies.sandbox() {
+            let allows_same_origin = sandbox.allows_same_origin;
+            sandbox = Sandbox::new(Some(&tokens), sandbox);
+            sandbox.allows_same_origin &= allows_same_origin;
+        }
 
         // These have the origin of the document that has made them.
         let inherited = Some(self.document_url().to_string());
@@ -187,12 +213,13 @@ impl BaseDocument {
             ancestor_urls,
         };
         let encoding = match content {
-            FrameContent::Page(.., encoding) => Some(*encoding),
+            FrameContent::Page(_, _, encoding, _) => Some(*encoding),
             _ => None,
         };
         DocumentConfig {
             viewport: None,
             encoding,
+            policies: Arc::new(policies),
             base_url,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
             net_provider: Some(self.net_provider.clone()),
@@ -284,7 +311,7 @@ impl BaseDocument {
         let config = self.iframe_document_config(node_id, &content, abort_signal);
         let html = match content {
             FrameContent::Blank { .. } | FrameContent::Failed => "",
-            FrameContent::Srcdoc(html) | FrameContent::Page(_, html, _) => html,
+            FrameContent::Srcdoc(html) | FrameContent::Page(_, html, ..) => html,
         };
         let sub_doc = self
             .html_parser_provider
@@ -333,6 +360,7 @@ impl BaseDocument {
             self.shell_provider.clone(),
             DocumentSrcHandler {
                 container: (self.security_origin.clone(), self.encoding()),
+                policies: Vec::new(),
             },
         );
         let signal = self.new_iframe_generation(node_id, Some(handler.request_id()));
@@ -347,6 +375,7 @@ impl BaseDocument {
                 true => RequestSource::User,
                 false => RequestSource::Document(origins.into()),
             },
+            policies: Arc::clone(self.policies()),
         };
         let mut request = context.request(url);
         if let Some(navigation) = navigation {
@@ -358,8 +387,20 @@ impl BaseDocument {
         // Pages can refuse to be in a frame.
         let destination = "iframe".parse().expect("this is valid");
         request.headers.insert("sec-fetch-dest", destination);
-        self.net_provider
-            .fetch(self.id(), request, Box::new(handler));
+        let purpose = Purpose {
+            element: Some(node_id),
+            ..Purpose::new("frame-src")
+        };
+        let handler = Box::new(handler);
+        let policies = self.policies();
+        crate::net::fetch(
+            &self.net_provider,
+            policies,
+            self.id(),
+            request,
+            &purpose,
+            handler,
+        );
     }
 
     /// Handle a navigation originating from within an iframe's sub-document
@@ -384,12 +425,9 @@ impl BaseDocument {
         &mut self,
         node_id: NodeId,
         request_id: usize,
-        resolved_url: Option<String>,
-        html: &str,
-        encoding: &'static Encoding,
+        content: FrameContent<'_>,
     ) {
         if let Some(signal) = self.finish_iframe_load(node_id, request_id) {
-            let content = FrameContent::Page(resolved_url, html, encoding);
             self.attach_iframe_document(node_id, content, signal);
         }
     }

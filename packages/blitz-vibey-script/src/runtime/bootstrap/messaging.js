@@ -191,6 +191,11 @@
             const type = options?.type === undefined ? "classic" : String(options.type);
             if (type !== "classic" && type !== "module") throw new TypeError(`Invalid type: ${type}`);
             this.#port = createWorker(String(url), type === "module", String(options?.name ?? ""));
+            if (this.#port === null) {
+                // The policies of the page don't allow it.
+                setTimeout(() => this.dispatchEvent(new Event("error", { cancelable: true })));
+                return;
+            }
             listening.set(this.#port, this);
         }
         postMessage(message, options) {

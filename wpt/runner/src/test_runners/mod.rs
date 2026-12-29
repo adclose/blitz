@@ -310,8 +310,12 @@ fn parse_and_resolve_document(
     relative_path: &str,
 ) -> BaseDocument {
     ctx.net_provider.reset();
+    let url = ctx.dummy_base_url.join(relative_path).unwrap();
+    let path = ctx.wpt_dir.join(url.path().trim_start_matches('/'));
+    let headers = blitz_dom::csp::policy_headers(&crate::net_provider::headers(&path));
     let config = DocumentConfig {
         encoding: Some(ctx.encoding),
+        policies: Arc::new(blitz_dom::csp::DocumentPolicies::new(&headers, &url)),
         base_url: Some(ctx.dummy_base_url.join(relative_path).unwrap().to_string()),
         font_ctx: Some(ctx.font_ctx.clone()),
         net_provider: Some(Arc::clone(&ctx.net_provider) as _),

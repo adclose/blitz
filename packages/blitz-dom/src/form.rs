@@ -1,6 +1,7 @@
 use blitz_traits::node_id::NodeId;
 use markup5ever::{LocalName, local_name};
 
+use crate::csp::Purpose;
 use crate::encoding::{Encoding, encode_form_text};
 use crate::{
     BaseDocument, CustomElementReaction, ElementData,
@@ -351,6 +352,14 @@ impl BaseDocument {
             return;
         };
 
+        self.policies().upgrade(&mut parsed_action);
+        let purpose = Purpose {
+            element: Some(node_id),
+            ..Purpose::new("form-action")
+        };
+        if !self.policies().allows_url(&parsed_action, &purpose) {
+            return;
+        }
         let scheme = parsed_action.scheme();
 
         let enctype = get_form_attr(

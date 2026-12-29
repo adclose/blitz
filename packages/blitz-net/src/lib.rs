@@ -320,6 +320,8 @@ pub struct Page {
     pub url: String,
     /// The `Content-Type`, if there is one
     pub content_type: Option<String>,
+    /// Empty if this isn't from the network
+    pub headers: blitz_traits::net::http::HeaderMap,
     pub bytes: Bytes,
 }
 
@@ -336,6 +338,7 @@ impl Provider {
                 Ok(Page {
                     url: request.url.to_string(),
                     content_type: Some(data_url.mime_type().to_string()),
+                    headers: blitz_traits::net::http::HeaderMap::new(),
                     bytes: Bytes::from(decoded.0),
                 })
             }
@@ -353,6 +356,7 @@ impl Provider {
                 Ok(Page {
                     url: request.url.to_string(),
                     content_type: None,
+                    headers: blitz_traits::net::http::HeaderMap::new(),
                     bytes: Bytes::from(file_content),
                 })
             }
@@ -412,6 +416,7 @@ impl Provider {
             return Ok(Page {
                 url: final_url,
                 content_type: content_type.map(str::to_owned),
+                headers: response.headers().clone(),
                 bytes: limit_body(response).bytes().await?,
             });
         }
@@ -495,7 +500,7 @@ impl Provider {
 }
 
 impl NetProvider for Provider {
-    fn fetch(&self, doc_id: usize, mut request: Request, handler: Box<dyn NetHandler>) {
+    fn fetch(&self, doc_id: usize, mut request: Request, mut handler: Box<dyn NetHandler>) {
         let client = self.client.clone();
         let per_host_limits = self.per_host_limits.clone();
 
@@ -521,6 +526,7 @@ impl NetProvider for Provider {
 
             match result {
                 Ok(page) => {
+                    handler.headers(&page.headers);
                     handler.response(page.url, page.content_type, page.bytes);
                     #[cfg(feature = "tracing")]
                     tracing::info!(url = url.as_str(), "Success fetching");

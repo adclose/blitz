@@ -56,6 +56,9 @@ pub trait NetProvider: Send + Sync + 'static {
 pub trait NetHandler: Send + Sync + 'static {
     fn bytes(self: Box<Self>, resolved_url: String, bytes: Bytes);
 
+    /// Providers that know the headers of the response call this first.
+    fn headers(&mut self, _headers: &HeaderMap) {}
+
     /// Like [`bytes`](Self::bytes), with the `Content-Type` of the response, which can have the
     /// encoding of text. Providers call this instead if they know it.
     fn response(
@@ -95,6 +98,24 @@ pub struct Request {
     pub signal: Option<AbortSignal>,
     /// Where the request comes from, which decides about the cookies that it is sent with
     pub source: RequestSource,
+    /// Decides about redirects
+    pub policy: Option<RequestPolicy>,
+}
+
+/// Where a request may be redirected to. The URL that it has been made to is fine already.
+#[derive(Clone)]
+pub struct RequestPolicy(pub Arc<dyn Fn(&Url) -> bool + Send + Sync>);
+
+impl RequestPolicy {
+    pub fn allows(&self, url: &Url) -> bool {
+        (self.0)(url)
+    }
+}
+
+impl std::fmt::Debug for RequestPolicy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RequestPolicy")
+    }
 }
 
 /// Who has caused a request. Providers need this for
@@ -123,6 +144,7 @@ impl Request {
             body: Body::Empty,
             signal: None,
             source: RequestSource::User,
+            policy: None,
         }
     }
 

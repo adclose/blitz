@@ -423,6 +423,11 @@ fn navigate(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<Js
         let message = "The page can't be changed by this frame";
         return Err(dom_exception(context, "SecurityError", message));
     }
+    if url.scheme() == "javascript" && target.doc_id == ctx.frame.doc_id {
+        ctx.doc.borrow_mut().keep_script_url(url);
+        ctx.state.borrow().wake();
+        return Ok(JsValue::undefined());
+    }
     let own_scheme = ctx.frame.base_url.as_ref().map(Url::scheme);
     let is_allowed = match url.scheme() {
         "http" | "https" => true,

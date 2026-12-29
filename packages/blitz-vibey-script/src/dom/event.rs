@@ -319,7 +319,7 @@ pub(crate) fn mark_script_event(
 
 /// Make `event` an instance of the interface `name` (a global defined by the bootstrap
 /// script).
-fn set_event_interface(event: &JsObject, name: &str, context: &mut Context) {
+pub(crate) fn set_event_interface(event: &JsObject, name: &str, context: &mut Context) {
     let Some(proto) = interface_prototype(name, context) else {
         return;
     };

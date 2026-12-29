@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
+use blitz_dom::csp::Purpose;
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::job::NativeAsyncJob;
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
@@ -30,6 +31,8 @@ enum Entry {
 ///
 /// Everything that a module imports is loaded at the same time, before the module runs.
 pub(crate) struct BlitzModuleLoader {
+    /// That of the scripts that are modules, which counts for what they import too
+    nonce: RefCell<Option<String>>,
     sources: Rc<Sources>,
     base_url: Option<Url>,
     /// All modules by their URL, each of which exists once
@@ -41,11 +44,16 @@ pub(crate) struct BlitzModuleLoader {
 impl BlitzModuleLoader {
     pub(super) fn new(sources: Rc<Sources>, base_url: Option<Url>) -> Self {
         Self {
+            nonce: RefCell::default(),
             sources,
             base_url,
             modules: RefCell::new(HashMap::new()),
             imports: RefCell::default(),
         }
+    }
+
+    pub(super) fn set_nonce(&self, nonce: Option<String>) {
+        *self.nonce.borrow_mut() = nonce;
     }
 
     fn resolve(&self, referrer: Option<&Path>, specifier: &str) -> Option<Url> {
@@ -76,7 +84,13 @@ impl BlitzModuleLoader {
         if self.modules.borrow().contains_key(url) {
             return;
         }
-        let entry = match self.sources.request(url, true, None) {
+        let nonce = self.nonce.borrow();
+        let purpose = Purpose {
+            nonce: nonce.as_deref(),
+            is_by_script: true,
+            ..Purpose::new("script-src-elem")
+        };
+        let entry = match self.sources.request(url, true, None, &purpose) {
             SourceRequest::Done(result) => Entry::Source(result),
             SourceRequest::Pending(id) => Entry::Loading(id),
         };

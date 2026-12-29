@@ -2,6 +2,9 @@
 //!
 //! <https://html.spec.whatwg.org/#event-handler-attributes>
 
+use std::sync::Arc;
+
+use blitz_dom::csp::InlineKind;
 use blitz_dom::{BaseDocument, NodeId, local_name};
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::{PropertyDescriptor, PropertyKey};
@@ -342,6 +345,16 @@ pub(crate) fn current_handler(
         }
     };
     if !ctx.frame.allows_scripts || super::node::is_inert(ctx, element) {
+        return None;
+    }
+
+    let policies = Arc::clone(ctx.doc.borrow().policies());
+    let kind = InlineKind::ScriptAttribute;
+    if !policies.allows_inline(kind, &code, None, Some(element)) {
+        // It keeps its place, as if it didn't work.
+        let mut state = ctx.state.borrow_mut();
+        let handlers = state.handlers.get_mut(&target)?;
+        handlers.get_mut(event)?.callback = Callback::None;
         return None;
     }
 

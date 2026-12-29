@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::task::{Context as TaskContext, Wake, Waker};
 use std::time::Duration;
 
+use blitz_dom::csp::{DocumentPolicies, Purpose};
 use blitz_dom::{Document as _, DocumentConfig};
 use blitz_traits::net::NetProvider;
 use boa_engine::object::JsObject;
@@ -112,6 +113,7 @@ struct Setup {
     base_url: String,
     name: String,
     net_provider: Arc<dyn NetProvider>,
+    policies: DocumentPolicies,
     fetcher: Option<Box<dyn ScriptFetcher + Send>>,
     storage: Storage,
     inbox: Arc<ChannelInbox>,
@@ -139,6 +141,14 @@ fn create(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
         let message = "A worker can't run a script of another origin";
         return Err(dom_exception(context, "SecurityError", message));
     }
+    let purpose = Purpose {
+        is_by_script: true,
+        ..Purpose::new("worker-src")
+    };
+    let policies = Arc::clone(ctx.doc.borrow().policies());
+    if !policies.allows_url(&url, &purpose) {
+        return Ok(JsValue::null());
+    }
     let page = ctx.page()?;
     let port = page.next_port.get();
     page.next_port.set(port + 1);
@@ -163,6 +173,11 @@ fn create(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
         base_url: base_url.unwrap_or_else(|| "about:blank".to_string()),
         name,
         net_provider: Arc::clone(&ctx.doc.borrow().net_provider),
+        // The other workers have those of their own.
+        policies: match url.scheme() {
+            "data" | "blob" => policies.inherit(),
+            _ => DocumentPolicies::default(),
+        },
         fetcher: page.fetcher.borrow().for_worker(),
         storage: page.local_storage.borrow().clone(),
         inbox: Arc::clone(&inbox),
@@ -199,6 +214,7 @@ fn run(setup: Setup) {
         base_url,
         name,
         net_provider,
+        policies,
         fetcher,
         storage,
         inbox,
@@ -208,6 +224,7 @@ fn run(setup: Setup) {
     let config = DocumentConfig {
         base_url: Some(base_url),
         net_provider: Some(net_provider),
+        policies: Arc::new(policies),
         ..DocumentConfig::default()
     };
     let document = ScriptDocument::from_html(&html, config).without_timer_thread();
@@ -314,7 +331,11 @@ fn import_script(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResu
         let message = format!("\"{input}\" is not a valid URL");
         return Err(dom_exception(context, "SyntaxError", &message));
     };
-    let code = ctx.sources().load(&url);
+    let purpose = Purpose {
+        is_by_script: true,
+        ..Purpose::new("script-src-elem")
+    };
+    let code = ctx.sources().load(&url, &purpose);
     let code = match code {
         Ok(code) => code,
         Err(error) => {

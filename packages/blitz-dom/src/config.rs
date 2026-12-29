@@ -36,6 +36,8 @@ pub struct DocumentConfig {
     /// The encoding that the document was decoded from. Defaults to UTF-8.
     /// See [`decode_html`](crate::encoding::decode_html).
     pub encoding: Option<&'static crate::encoding::Encoding>,
+    /// What the document may load and run. See [`csp`](crate::csp).
+    pub policies: Arc<crate::csp::DocumentPolicies>,
     /// The base url which relative URLs are resolved against
     pub base_url: Option<String>,
     /// User Agent stylesheets, in cascade order. Defaults to `vec![UserAgentStylesheet::default_sheet()]`.
@@ -92,6 +94,7 @@ impl Default for DocumentConfig {
             encoding: None,
             base_url: None,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+            policies: Arc::default(),
             net_provider: None,
             navigation_provider: None,
             shell_provider: None,

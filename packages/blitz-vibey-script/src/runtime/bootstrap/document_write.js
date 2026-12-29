@@ -3,6 +3,8 @@
     // https://html.spec.whatwg.org/#dynamic-markup-insertion
     const parseDocument = __blitz_parse_document;
     const parseFragment = __blitz_parse_fragment;
+    const markWritten = __blitz_mark_written;
+    delete globalThis.__blitz_mark_written;
     const NOT_IN_HEAD = ":not(base, basefont, bgsound, link, meta, noscript, script, style, template, title)";
     const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|p|li|td|tr)$/i;
 
@@ -12,7 +14,10 @@
     const written = new Map();
 
     const inOrder = (scripts) => {
-        for (const script of scripts) script.async = false;
+        for (const script of scripts) {
+            script.async = false;
+            markWritten(script);
+        }
     };
     // Whether all elements that begin in it end there too
     const isComplete = (html) => {

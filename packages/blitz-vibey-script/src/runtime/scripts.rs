@@ -4,6 +4,7 @@
 //! [`Job`] until they have been loaded, which may take a while: see [`Order`].
 //! <https://html.spec.whatwg.org/#prepare-the-script-element>
 
+use blitz_dom::csp::{Inline, InlineKind, Purpose, matches_integrity, nonce_of};
 use blitz_dom::encoding::{Encoding, decode_text};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -20,7 +21,7 @@ use url::Url;
 
 use super::modules::ModuleError;
 use super::{ScriptRuntime, events::report_js_error};
-use crate::fetch::{FetchError, ScriptFetcher, document_may_load};
+use crate::fetch::{FetchError, ScriptFetcher, document_may_load, fetch_checked};
 use crate::frames::Frame;
 use crate::state::{DomCtx, ReadyState};
 
@@ -100,6 +101,8 @@ pub(crate) struct Sources {
     arrived: RefCell<HashMap<u64, SourceResult>>,
     /// Those of the requests that aren't always for UTF-8
     encodings: RefCell<HashMap<u64, &'static Encoding>>,
+    /// What has to match the responses
+    integrities: RefCell<HashMap<u64, String>>,
 }
 
 impl Sources {
@@ -113,6 +116,7 @@ impl Sources {
             next_id: Cell::new(0),
             arrived: RefCell::default(),
             encodings: RefCell::default(),
+            integrities: RefCell::default(),
         }
     }
 
@@ -128,10 +132,20 @@ impl Sources {
         url: &Url,
         needs_cors: bool,
         encoding: Option<&'static Encoding>,
+        purpose: &Purpose<'_>,
     ) -> SourceRequest {
+        let blocked = || SourceRequest::Done(Err("the page doesn't allow this script".to_string()));
+        let policies = Arc::clone(self.doc.borrow().policies());
+        let mut url = url.clone();
+        policies.upgrade(&mut url);
+        let url = &url;
+        if !policies.allows_url(url, purpose) {
+            return blocked();
+        }
         let result = if document_may_load(self.base_url.as_ref(), url) {
             let fallback = encoding.unwrap_or(encoding_rs::UTF_8);
-            self.fetcher.borrow().fetch_text(url, fallback)
+            let fetcher = self.fetcher.borrow();
+            fetch_checked(&**fetcher, url, fallback, purpose.integrity)
         } else {
             Err(FetchError::Forbidden(url.clone()))
         };
@@ -152,7 +166,12 @@ impl Sources {
         if let Some(encoding) = encoding {
             self.encodings.borrow_mut().insert(id, encoding);
         }
-        let request: Request = doc.build_request(url.clone());
+        if let Some(integrity) = purpose.integrity {
+            let integrity = integrity.to_owned();
+            self.integrities.borrow_mut().insert(id, integrity);
+        }
+        let mut request: Request = doc.build_request(url.clone());
+        policies.limit_redirects(&mut request, purpose);
         let shared = Arc::clone(&self.shared);
         if needs_cors {
             let request = ScriptRequest {
@@ -189,8 +208,8 @@ impl Sources {
     }
 
     /// Load a script while everything else waits.
-    pub fn load(&self, url: &Url) -> SourceResult {
-        let id = match self.request(url, false, None) {
+    pub fn load(&self, url: &Url, purpose: &Purpose<'_>) -> SourceResult {
+        let id = match self.request(url, false, None, purpose) {
             SourceRequest::Done(result) => return result,
             SourceRequest::Pending(id) => id,
         };
@@ -219,6 +238,13 @@ impl Sources {
                     let fallback = encoding.unwrap_or(encoding_rs::UTF_8);
                     decode_text(&source.bytes, content_type, fallback).into_owned()
                 };
+                let integrity = self.integrities.borrow_mut().remove(&id);
+                let result = result.and_then(|source| match integrity {
+                    Some(it) if !matches_integrity(&it, &source.bytes) => {
+                        Err("it doesn't match its integrity attribute".to_string())
+                    }
+                    _ => Ok(source),
+                });
                 (id, result.map(decode))
             }));
         self.arrived.borrow_mut().remove(&id)
@@ -301,9 +327,39 @@ pub(crate) struct ScriptElement {
     pub is_deferred: bool,
     pub needs_cors: bool,
     pub charset: Option<&'static Encoding>,
+    nonce: Option<String>,
+    /// See [`Purpose::policies`].
+    policies: Option<usize>,
+    pub integrity: Option<String>,
+    /// Whether a script has inserted it, which policies can trust
+    pub is_by_script: bool,
 }
 
 impl ScriptElement {
+    pub fn purpose(&self) -> Purpose<'_> {
+        Purpose {
+            directive: "script-src-elem",
+            nonce: self.nonce.as_deref(),
+            is_by_script: self.is_by_script,
+            element: Some(self.node),
+            policies: self.policies,
+            integrity: self.integrity.as_deref(),
+        }
+    }
+
+    /// Whether code in the document itself may run
+    pub fn allows_inline(&self, ctx: &DomCtx) -> bool {
+        let doc = ctx.doc.borrow();
+        let policies = doc.policies();
+        policies.allows_code(&Inline {
+            kind: InlineKind::Script,
+            text: &self.text,
+            nonce: self.nonce.as_deref(),
+            element: Some(self.node),
+            is_by_script: self.is_by_script,
+        })
+    }
+
     /// `None` if this isn't a script that could run
     pub fn new(doc: &BaseDocument, node: NodeId) -> Option<Self> {
         use blitz_dom::local_name;
@@ -332,6 +388,10 @@ impl ScriptElement {
             charset: element
                 .attr(blitz_dom::LocalName::from("charset"))
                 .and_then(|label| Encoding::for_label(label.trim().as_bytes())),
+            nonce: nonce_of(element).map(str::to_owned),
+            policies: doc.policies().earlier_policies(node),
+            integrity: element.attr(local_name!("integrity")).map(str::to_owned),
+            is_by_script: false,
             src,
         })
     }
@@ -368,19 +428,41 @@ impl DomCtx {
         }
     }
 
+    /// The URL of a script, which policies can make secure
+    pub(crate) fn resolve_script_url(&self, src: &str) -> Option<Url> {
+        let mut url = self.resolve_url(src)?;
+        self.doc.borrow().policies().upgrade(&mut url);
+        Some(url)
+    }
+
     /// Load a script, and run it later.
     pub(crate) fn queue_script(&self, script: ScriptElement, order: Order) {
         let url = script.src.as_ref().map(|src| self.resolve_url(src));
         let encoding = script.charset.unwrap_or(self.doc.borrow().encoding());
+        if script.is_module && script.nonce.is_some() {
+            if let Some(loader) = &self.state.borrow().module_loader {
+                loader.set_nonce(script.nonce.clone());
+            }
+        }
+        let is_blocked = script.src.is_none() && !script.allows_inline(self);
         let source = match &url {
-            None if !script.is_module => JobSource::Classic(Ok(script.text)),
-            None => JobSource::InlineModule(script.text),
+            None if is_blocked => JobSource::Classic(Ok(String::new())),
+            None if !script.is_module => JobSource::Classic(Ok(script.text.clone())),
+            None => JobSource::InlineModule(script.text.clone()),
             Some(None) => JobSource::Classic(Err("the URL is invalid".to_string())),
-            Some(Some(_)) if script.is_module => JobSource::Module,
-            Some(Some(url)) => match self
-                .sources()
-                .request(url, script.needs_cors, Some(encoding))
-            {
+            Some(Some(url)) if script.is_module => {
+                let policies = Arc::clone(self.doc.borrow().policies());
+                match policies.allows_url(url, &script.purpose()) {
+                    true => JobSource::Module,
+                    false => JobSource::Classic(Err("the page doesn't allow it".to_string())),
+                }
+            }
+            Some(Some(url)) => match self.sources().request(
+                url,
+                script.needs_cors,
+                Some(encoding),
+                &script.purpose(),
+            ) {
                 SourceRequest::Done(result) => JobSource::Classic(result),
                 SourceRequest::Pending(id) => JobSource::Loading(id),
             },

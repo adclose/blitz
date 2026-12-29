@@ -182,6 +182,11 @@ impl DocumentLoader {
                 );
 
                 config.encoding = Some(encoding);
+                if let Ok(url) = Url::parse(&base_url) {
+                    let headers = blitz_dom::csp::policy_headers(&page.headers);
+                    let policies = blitz_dom::csp::DocumentPolicies::new(&headers, &url);
+                    config.policies = Arc::new(policies);
+                }
                 let (html, is_error) = if page.bytes.is_empty() {
                     (include_str!("../assets/404.html"), true)
                 } else {
@@ -392,6 +397,10 @@ impl blitz_vibey_script::ScriptFetcher for PrefetchedScriptFetcher {
             return Ok(decode_text(&page.bytes, content_type, fallback).into_owned());
         }
         blitz_vibey_script::DefaultScriptFetcher.fetch_text(url, fallback)
+    }
+
+    fn bytes_of_text(&self, url: &Url) -> Option<Vec<u8>> {
+        Some(self.scripts.get(url)?.bytes.to_vec())
     }
 
     fn fetch_bytes(&self, url: &Url) -> Result<Vec<u8>, blitz_vibey_script::FetchError> {

@@ -99,6 +99,7 @@ html-escape = { workspace = true }
 encoding_rs = { workspace = true }
 chardetng = { workspace = true }
 percent-encoding = { workspace = true }
+sha2 = { workspace = true }
 
 # IO & Networking
 url = { workspace = true }

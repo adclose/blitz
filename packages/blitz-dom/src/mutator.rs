@@ -9,6 +9,7 @@ use std::mem;
 use std::ops::{Deref, DerefMut};
 use std::range::Range;
 
+use crate::csp::{Purpose, nonce_of};
 use crate::encoding::Encoding;
 use crate::layout::damage::ALL_DAMAGE;
 use crate::net::{ResourceHandler, StylesheetHandler};
@@ -58,6 +59,7 @@ pub enum AppendTextErr {
 enum SpecialOp {
     LoadImage(NodeId),
     LoadIframe(NodeId),
+    ApplyMeta(NodeId),
     LoadStylesheet(NodeId),
     UnloadStylesheet(NodeId),
     LoadCustomPaintSource(NodeId),
@@ -194,7 +196,9 @@ impl DocumentMutator<'_> {
 
     pub fn create_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
         let mut data = ElementData::new(name, attrs);
-        data.flush_style_attribute(self.doc.guard(), &self.doc.url.url_extra_data());
+        if self.doc.allows_style_attribute(&data, None) {
+            data.flush_style_attribute(self.doc.guard(), &self.doc.url.url_extra_data());
+        }
 
         // Stylo data is created by the style traversal (`ensure_data`): Stylo treats an
         // element having data as it having been styled.
@@ -363,6 +367,14 @@ impl DocumentMutator<'_> {
         }
     }
 
+    /// Set the `style` attribute for a script that has changed a property. Policies are only
+    /// against such attributes in markup.
+    pub fn set_style_by_script(&mut self, node_id: NodeId, style: &str) {
+        self.doc.is_style_by_script = true;
+        self.set_attribute(node_id, qual_name!("style"), style);
+        self.doc.is_style_by_script = false;
+    }
+
     pub fn set_attribute(&mut self, node_id: NodeId, name: QualName, value: &str) {
         self.doc.record_attribute_mutation(node_id, &name);
         self.doc
@@ -519,7 +531,13 @@ impl DocumentMutator<'_> {
         }
 
         if name.expanded() == nsname!("style") {
-            element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+            let element = self.doc.nodes[node_id].element_data();
+            let is_allowed = element
+                .is_some_and(|element| self.doc.allows_style_attribute(element, Some(node_id)));
+            let node = &mut self.doc.nodes[node_id];
+            if let Some(element) = node.element_data_mut().filter(|_| is_allowed) {
+                element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+            }
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
             return;
         }
@@ -1500,6 +1518,7 @@ impl<'doc> DocumentMutator<'doc> {
         for op in ops.drain(0..) {
             match op {
                 SpecialOp::LoadImage(node_id) => self.load_new_image(node_id),
+                SpecialOp::ApplyMeta(node_id) => self.doc.apply_meta(node_id),
                 SpecialOp::LoadIframe(node_id) => self.load_iframe(node_id),
                 SpecialOp::LoadStylesheet(node_id) => self.load_linked_stylesheet(node_id),
                 SpecialOp::UnloadStylesheet(node_id) => self.unload_stylesheet(node_id),
@@ -1577,6 +1596,7 @@ impl<'doc> DocumentMutator<'doc> {
                     self.eager_op_queue.push(SpecialOp::LoadImage(node_id))
                 }
                 "iframe" => self.eager_op_queue.push(SpecialOp::LoadIframe(node_id)),
+                "meta" => self.eager_op_queue.push(SpecialOp::ApplyMeta(node_id)),
                 "canvas" => self
                     .eager_op_queue
                     .push(SpecialOp::LoadCustomPaintSource(node_id)),
@@ -1799,6 +1819,7 @@ impl<'doc> DocumentMutator<'doc> {
             url.clone(),
             self.doc.shell_provider.clone(),
             StylesheetHandler {
+                integrity: node.attr(local_name!("integrity")).map(str::to_owned),
                 features: self.doc.style_features.clone(),
                 encoding,
                 guard: self.doc.guard.clone(),
@@ -1820,9 +1841,17 @@ impl<'doc> DocumentMutator<'doc> {
                 .insert(handler.request_id());
         }
 
-        self.doc.net_provider.fetch(
+        let purpose = Purpose {
+            nonce: self.doc.nodes[target_id].element_data().and_then(nonce_of),
+            element: Some(target_id),
+            ..Purpose::new("style-src-elem")
+        };
+        crate::net::fetch(
+            &self.doc.net_provider,
+            self.doc.policies(),
             self.doc.id(),
             crate::net::stylesheet_request(self.doc.build_request(url)),
+            &purpose,
             Box::new(handler),
         );
     }

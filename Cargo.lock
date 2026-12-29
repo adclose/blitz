@@ -833,6 +833,7 @@ dependencies = [
  "rayon",
  "regress",
  "selectors",
+ "sha2 0.11.3",
  "skrifa",
  "slotmap",
  "smallvec",

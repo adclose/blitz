@@ -5,7 +5,6 @@ use boa_engine::object::JsObject;
 use boa_engine::value::JsValue;
 use boa_engine::{Context, JsResult};
 
-use super::element::attr_name;
 use super::{
     ComputedStyleRef, StyleTarget, define_accessor, define_method, dom_ctx, js_str, this_node_id,
     to_rust_string,
@@ -156,8 +155,7 @@ fn read_style_attr(ctx: &crate::state::DomCtx, node_id: NodeId) -> String {
 
 fn write_style_attr(ctx: &crate::state::DomCtx, node_id: NodeId, style_attr: &str) {
     let mut doc = ctx.doc.borrow_mut();
-    doc.mutate()
-        .set_attribute(node_id, attr_name("style"), style_attr);
+    doc.mutate().set_style_by_script(node_id, style_attr);
 }
 
 fn get_css_text(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {

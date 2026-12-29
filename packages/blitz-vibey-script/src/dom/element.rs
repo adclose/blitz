@@ -17,8 +17,8 @@ mod selectors;
 mod top_layer;
 
 pub(crate) use attributes::{
-    attr_name, list as list_attributes, read_attr, remove as remove_attribute,
-    set as set_attribute, write_attr,
+    list as list_attributes, read_attr, remove as remove_attribute, set as set_attribute,
+    write_attr,
 };
 pub(crate) use geometry::{make_rect_object, node_has_boxes};
 pub(crate) use interfaces::{Interfaces, init_interfaces};

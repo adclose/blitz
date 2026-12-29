@@ -100,7 +100,13 @@ impl ScriptRuntime {
                 if self.ctx.frame.allows_scripts {
                     let code =
                         percent_encoding::percent_decode_str(&url[url::Position::BeforePath..]);
-                    self.eval(&code.decode_utf8_lossy(), "javascript: link");
+                    let code = code.decode_utf8_lossy();
+                    let policies = std::sync::Arc::clone(self.ctx.doc.borrow().policies());
+                    let kind = blitz_dom::csp::InlineKind::ScriptUrl;
+                    let whole = format!("javascript:{code}");
+                    if policies.allows_inline(kind, &whole, None, None) {
+                        self.eval(&code, "javascript: link");
+                    }
                 }
                 continue;
             }

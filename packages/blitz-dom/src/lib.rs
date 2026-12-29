@@ -45,6 +45,7 @@ mod animated_image;
 pub mod canvas;
 mod config;
 mod control_value;
+pub mod csp;
 /// CSSOM stylesheet access (`document.styleSheets`, `CSSStyleSheet`, `CSSRule`)
 mod cssom;
 mod custom_elements;

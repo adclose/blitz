@@ -201,6 +201,8 @@ pub(crate) struct RuntimeState {
     /// `<script>` elements for which a script has set `async` to `false`. Without that, those that
     /// scripts create are `async`.
     pub ordered_scripts: HashSet<NodeId>,
+    /// Those that come from `document.write()`, which policies don't trust
+    pub written_scripts: HashSet<NodeId>,
     /// `<script>` elements that will run once they have been loaded
     pub scripts: ScriptQueue,
     /// What loads scripts

@@ -28,6 +28,9 @@ use parley::FontContext;
 use url::Url;
 
 use crate::animated_image::AnimatedImage;
+use blitz_traits::net::http::HeaderMap;
+
+use crate::csp::{DocumentPolicies, PolicyHeader, Purpose, matches_integrity, policy_headers};
 use crate::encoding::{Encoding, encoding_of_content_type, page_of_response};
 use crate::stylo::features::StyleFeatures;
 use crate::text::FaceDescriptors;
@@ -40,6 +43,7 @@ pub struct RequestContext {
     /// Aborts them along with the document
     pub signal: Option<AbortSignal>,
     pub source: RequestSource,
+    pub policies: Arc<DocumentPolicies>,
 }
 
 impl RequestContext {
@@ -49,6 +53,23 @@ impl RequestContext {
             Some(signal) => request.signal(signal.clone()),
             None => request,
         }
+    }
+}
+
+/// Make a request unless the policies of the document are against it.
+pub(crate) fn fetch(
+    provider: &Arc<dyn NetProvider>,
+    policies: &Arc<DocumentPolicies>,
+    doc_id: usize,
+    mut request: Request,
+    purpose: &Purpose<'_>,
+    handler: Box<dyn NetHandler>,
+) {
+    if policies.allows_request(&mut request, purpose) {
+        provider.fetch(doc_id, request, handler);
+    } else {
+        let error = "the page doesn't allow this".to_string();
+        handler.error(request.url.to_string(), error);
     }
 }
 
@@ -76,7 +97,7 @@ pub enum Resource {
     ImportedCss(ServoArc<Locked<ImportRule>>, ServoArc<Stylesheet>),
     Font(Bytes, FontFaceOverrides),
     /// HTML fetched for an `<iframe>` element's `src`
-    DocumentSrc(String, &'static Encoding),
+    DocumentSrc(String, &'static Encoding, Vec<PolicyHeader>),
     None,
 }
 
@@ -162,6 +183,7 @@ pub struct StylesheetHandler {
     pub(crate) features: Arc<StyleFeatures>,
     /// For styles that don't say which encoding they have
     pub(crate) encoding: &'static Encoding,
+    pub(crate) integrity: Option<String>,
     pub guard: SharedRwLock,
     pub net_provider: Arc<dyn NetProvider>,
     pub request_context: RequestContext,
@@ -199,6 +221,11 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
     }
 
     fn response(self: Box<Self>, resolved_url: String, content_type: Option<String>, bytes: Bytes) {
+        let integrity = self.data.integrity.as_deref();
+        if integrity.is_some_and(|it| !matches_integrity(it, &bytes)) {
+            let error = "it doesn't match its integrity attribute".to_string();
+            return self.respond(resolved_url, Err(error));
+        }
         // NOTE(Nico): I don't *think* external stylesheets should have HTML entities escaped
         // let escaped_css = html_escape::decode_html_entities(css);
         let (css, encoding) = decode_css(&bytes, content_type.as_deref(), self.data.encoding);
@@ -287,9 +314,12 @@ impl ServoStylesheetLoader for StylesheetLoader {
 
         let url = resolved.expect("checked above");
         let import = ServoArc::new(lock.wrap(import));
-        self.net_provider.fetch(
+        fetch(
+            &self.net_provider,
+            &self.request_context.policies,
             self.doc_id,
             stylesheet_request(self.request_context.request(url.as_ref().clone())),
+            &Purpose::new("style-src-elem"),
             ResourceHandler::boxed(
                 self.tx.clone(),
                 self.doc_id,
@@ -500,9 +530,12 @@ pub(crate) fn fetch_font_face_rules<'a>(
         })
         .for_each(|(source_list, overrides)| {
             if let Some((url, format)) = preferred_font_source(source_list) {
-                network_provider.fetch(
+                fetch(
+                    network_provider,
+                    &request_context.policies,
                     doc_id,
                     request_context.request(url.clone()),
+                    &Purpose::new("font-src"),
                     ResourceHandler::boxed(
                         tx.clone(),
                         doc_id,
@@ -620,9 +653,14 @@ fn font_format_from_extension(url: &Url) -> FontFaceSourceFormatKeyword {
 pub(crate) struct DocumentSrcHandler {
     /// That of the document with the frame, which counts if both have the same origin
     pub(crate) container: (url::Origin, &'static Encoding),
+    pub(crate) policies: Vec<PolicyHeader>,
 }
 
 impl NetHandler for ResourceHandler<DocumentSrcHandler> {
+    fn headers(&mut self, headers: &HeaderMap) {
+        self.data.policies = policy_headers(headers);
+    }
+
     fn error(self: Box<Self>, url: String, error: String) {
         self.respond(url, Err(error));
     }
@@ -631,13 +669,19 @@ impl NetHandler for ResourceHandler<DocumentSrcHandler> {
         self.response(resolved_url, None, bytes);
     }
 
-    fn response(self: Box<Self>, resolved_url: String, content_type: Option<String>, bytes: Bytes) {
+    fn response(
+        mut self: Box<Self>,
+        resolved_url: String,
+        content_type: Option<String>,
+        bytes: Bytes,
+    ) {
+        let policies = std::mem::take(&mut self.data.policies);
         let (origin, encoding) = &self.data.container;
         let url = Url::parse(&resolved_url).ok();
         let container = url.filter(|url| url.origin() == *origin).map(|_| *encoding);
         let (html, encoding) =
             page_of_response(&resolved_url, &bytes, content_type.as_deref(), container);
-        let resource = Resource::DocumentSrc(html.into_owned(), encoding);
+        let resource = Resource::DocumentSrc(html.into_owned(), encoding, policies);
         self.respond(resolved_url, Ok(resource));
     }
 }

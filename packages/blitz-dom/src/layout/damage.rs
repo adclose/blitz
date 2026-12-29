@@ -712,9 +712,12 @@ impl BaseDocument {
                             },
                         );
 
-                        self.net_provider.fetch(
+                        crate::net::fetch(
+                            &self.net_provider,
+                            &request_context.policies,
                             doc_id,
                             request_context.request((**new_url).clone()),
+                            &crate::csp::Purpose::new("img-src"),
                             Box::new(handler),
                         );
 

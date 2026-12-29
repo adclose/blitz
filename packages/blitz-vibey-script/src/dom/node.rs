@@ -467,7 +467,8 @@ pub(crate) fn run_inserted_scripts(
             let connected = node.is_some_and(|node| node.flags.is_in_document());
             ScriptElement::new(&doc, id).filter(|_| connected)
         };
-        let Some(script) = script else { continue };
+        let Some(mut script) = script else { continue };
+        script.is_by_script = !ctx.state.borrow().written_scripts.contains(&id);
         // Without any content, it still waits for some.
         if script.src.is_none() && script.text.is_empty() {
             continue;
@@ -487,6 +488,9 @@ pub(crate) fn run_inserted_scripts(
             ctx.queue_script(script, order);
             continue;
         }
+        if !script.allows_inline(ctx) {
+            continue;
+        }
         let previous = ctx.set_current_script(id);
         let result = context.eval(Source::from_bytes(&script.text));
         ctx.state.borrow_mut().current_script = previous;
@@ -494,6 +498,18 @@ pub(crate) fn run_inserted_scripts(
             crate::runtime::report_js_error(ctx, context, "<inserted script>", &error);
         }
     }
+}
+
+/// `__blitz_mark_written(script)`: this comes from `document.write()`.
+pub(crate) fn mark_script_written(
+    _: &JsValue,
+    args: &[JsValue],
+    context: &mut Context,
+) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let node_id = arg_node_id(args, 0)?;
+    ctx.state.borrow_mut().written_scripts.insert(node_id);
+    Ok(JsValue::undefined())
 }
 
 /// Marks every `<script>` under `root` as started, so it never runs: HTML's fragment parsing algorithm (`innerHTML`,

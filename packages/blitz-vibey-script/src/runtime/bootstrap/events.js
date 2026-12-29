@@ -181,6 +181,11 @@
             ["key", null], ["oldValue", null], ["newValue", null], ["url", ""], ["storageArea", null],
         ]);
         defineEvent("HashChangeEvent", event, { oldURL: "", newURL: "" });
+        defineEvent("SecurityPolicyViolationEvent", event, {
+            documentURI: "", referrer: "", blockedURI: "", violatedDirective: "", effectiveDirective: "",
+            originalPolicy: "", sourceFile: "", sample: "", disposition: "enforce", statusCode: 0,
+            lineNumber: 0, columnNumber: 0,
+        });
         defineEvent("PromiseRejectionEvent", event, { promise: null, reason: undefined });
         defineEvent("ToggleEvent", event, { oldState: "", newState: "" });
         defineEvent("MediaQueryListEvent", event, { media: "", matches: false });
