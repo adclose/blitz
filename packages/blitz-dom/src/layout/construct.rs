@@ -605,6 +605,13 @@ fn collect_layout_children_with_wrap(
 
     if doc.nodes[container_node_id].is_closed_details() {
         let node = &doc.nodes[container_node_id];
+        // Nothing in it has a style if it isn't shown itself, like one in another that is closed.
+        if node
+            .display_style()
+            .is_none_or(|display| display.inside() == DisplayInside::None)
+        {
+            return;
+        }
         // The style of the other elements hides them, but not text.
         let children = node.flat_children().iter().copied();
         let children = children.filter(|&child| doc.nodes[child].is_element());

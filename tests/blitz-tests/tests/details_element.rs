@@ -228,3 +228,19 @@ fn initially_open_details_can_be_closed() {
     assert!(is_open(&doc, "details"));
     assert!(body_height(&doc, "#body") > 0.0, "body visible again");
 }
+
+#[test]
+fn details_that_are_not_shown_have_no_layout() {
+    for html in [
+        "<details id=outer><details id=inner><p>text</p></details></details>",
+        "<details id=outer style='display: none'><p id=inner>text</p></details>",
+    ] {
+        let mut doc = blitz_html::HtmlDocument::from_html(html, Default::default());
+        doc.as_mut().resolve_at_frame_time();
+        for selector in ["#outer", "#inner"] {
+            let id = doc.query_selector(selector).unwrap().unwrap();
+            doc.toggle_details_open(id);
+            doc.as_mut().resolve_at_frame_time();
+        }
+    }
+}
