@@ -587,14 +587,19 @@ pub(crate) fn build_inline_layout_into(
     let is_rtl = root_node
         .primary_styles()
         .is_some_and(|style| !style.writing_mode.is_bidi_ltr());
-    let breaks_before = |index: usize| text[..index].bytes().filter(|it| *it == b'\n').count();
-    text_layout.clears = clears
-        .into_iter()
-        .map(|(index, clear)| {
-            let clear = stylo_taffy::convert::clear(clear, !is_rtl);
-            (breaks_before(index), clear)
-        })
-        .collect();
+    #[cfg(feature = "floats")]
+    {
+        let breaks_before = |index: usize| text[..index].bytes().filter(|it| *it == b'\n').count();
+        text_layout.clears = clears
+            .into_iter()
+            .map(|(index, clear)| {
+                let clear = stylo_taffy::convert::clear(clear, !is_rtl);
+                (breaks_before(index), clear)
+            })
+            .collect();
+    }
+    #[cfg(not(feature = "floats"))]
+    let _ = clears;
     text_layout.is_bidi = has(InlineLayoutBoxKind::Edge) && (is_rtl || has_rtl_text(&text));
     text_layout.text = text;
     text_layout.offset_map = offset_map;

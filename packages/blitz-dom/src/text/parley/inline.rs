@@ -44,6 +44,7 @@ pub struct TextLayout {
     /// Whether the lines are in several columns, so that later ones can be higher up
     pub is_in_columns: bool,
     /// The line breaks that end below floats: how many others are before them, and which floats
+    #[cfg(feature = "floats")]
     pub(crate) clears: Vec<(usize, taffy::Clear)>,
     /// Maps DOM offsets in the formatting context to byte offsets in `text`.
     pub offset_map: TextOffsetMap,
