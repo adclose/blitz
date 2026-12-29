@@ -9,7 +9,6 @@ use markup5ever::local_name;
 use selectors::Element;
 use selectors::matching::ElementSelectorFlags;
 use style::Atom;
-use style::context::QuirksMode;
 use style::dom::{TElement, TNode};
 use style::invalidation::element::element_wrapper::Snapshots;
 use style::invalidation::element::invalidation_map::TSStateForInvalidation as TreeState;
@@ -27,8 +26,6 @@ use crate::BaseDocument;
 
 type Flags = ElementSelectorFlags;
 
-const QUIRKS_MODE: QuirksMode = QuirksMode::NoQuirks;
-
 /// Has the traversal visit an anchor and what depends on it. The anchor has restyle hints already.
 fn note_invalidation(anchor: BlitzNode<'_>, result: &InvalidationResult) {
     if result.has_invalidated_descendants() {
@@ -45,7 +42,7 @@ fn invalidator<'a, 'b, 'dom>(
 ) -> RelativeSelectorInvalidator<'a, 'b, BlitzNode<'dom>> {
     RelativeSelectorInvalidator {
         element,
-        quirks_mode: QUIRKS_MODE,
+        quirks_mode: element.0.tree().quirks.mode,
         snapshots,
         invalidated: note_invalidation,
         sibling_traversal_map,

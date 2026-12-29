@@ -1573,6 +1573,7 @@ impl Node {
         }
 
         let collapsed_border = self.collapsed_border();
+        let quirky_heights = self.quirky_heights(&styles);
         #[cfg(feature = "writing-mode")]
         let mut style = {
             // Own-layout_wm by default: the node's own algorithm reads its style in its own axes
@@ -1582,6 +1583,7 @@ impl Node {
         #[cfg(not(feature = "writing-mode"))]
         let mut style = stylo_taffy::TaffyStyloStyle::new(styles, flags);
         style.collapsed_border = collapsed_border;
+        style.quirky_heights = (quirky_heights.height, quirky_heights.min_height);
         style
     }
 
@@ -1698,9 +1700,10 @@ impl Node {
     }
 
     pub fn flush_style_attribute(&mut self, url_extra_data: &UrlExtraData) {
+        let quirks_mode = self.tree().quirks.mode;
         if let NodeData::Element(ref mut elem_data) = self.data {
             if let Some(guard) = elem_data.guard.clone() {
-                elem_data.flush_style_attribute(&guard, url_extra_data);
+                elem_data.flush_style_attribute(&guard, url_extra_data, quirks_mode);
             }
         }
     }

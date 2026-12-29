@@ -71,6 +71,7 @@ mod mutator;
 pub use mutation_observer::{MutationObserverOptions, ObservedMutation, ObservedMutationKind};
 mod motion;
 mod query_selector;
+mod quirks;
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
 mod resolved_style;

@@ -182,6 +182,7 @@ impl DocumentLoader {
                 );
 
                 config.encoding = Some(encoding);
+                config.has_quirks_mode = true;
                 if let Ok(url) = Url::parse(&base_url) {
                     let headers = blitz_dom::csp::policy_headers(&page.headers);
                     let policies = blitz_dom::csp::DocumentPolicies::new(&headers, &url);

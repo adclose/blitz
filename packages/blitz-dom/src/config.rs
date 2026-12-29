@@ -36,6 +36,9 @@ pub struct DocumentConfig {
     /// The encoding that the document was decoded from. Defaults to UTF-8.
     /// See [`decode_html`](crate::encoding::decode_html).
     pub encoding: Option<&'static crate::encoding::Encoding>,
+    /// Whether documents without a doctype have quirks mode, as in browsers. By default, they are
+    /// laid out like all others.
+    pub has_quirks_mode: bool,
     /// What the document may load and run. See [`csp`](crate::csp).
     pub policies: Arc<crate::csp::DocumentPolicies>,
     /// The base url which relative URLs are resolved against
@@ -94,6 +97,7 @@ impl Default for DocumentConfig {
             encoding: None,
             base_url: None,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],
+            has_quirks_mode: false,
             policies: Arc::default(),
             net_provider: None,
             navigation_provider: None,

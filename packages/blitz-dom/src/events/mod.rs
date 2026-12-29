@@ -234,6 +234,11 @@ pub(crate) fn handle_dom_event(
     };
 
     // Handle event forwarding for sub-document
+    let layout = node.final_layout();
+    let content_pos = Point {
+        x: pos.x + layout.border.left + layout.padding.left,
+        y: pos.y + layout.border.top + layout.padding.top,
+    };
     if let Some(sub_doc) = node.subdoc_mut() {
         let viewport_scroll = sub_doc.inner().viewport_scroll();
 
@@ -241,7 +246,7 @@ pub(crate) fn handle_dom_event(
             &event.data,
             DomEventData::PointerDown(_) | DomEventData::PointerUp(_)
         );
-        let ui_event = map_dom_event_to_ui_event(event, pos, viewport_scroll);
+        let ui_event = map_dom_event_to_ui_event(event, content_pos, viewport_scroll);
 
         if let Some(ui_event) = ui_event {
             sub_doc.handle_ui_event(ui_event);

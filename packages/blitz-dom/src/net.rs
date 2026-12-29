@@ -184,6 +184,7 @@ pub struct StylesheetHandler {
     /// For styles that don't say which encoding they have
     pub(crate) encoding: &'static Encoding,
     pub(crate) integrity: Option<String>,
+    pub(crate) quirks_mode: QuirksMode,
     pub guard: SharedRwLock,
     pub net_provider: Arc<dyn NetProvider>,
     pub request_context: RequestContext,
@@ -245,9 +246,10 @@ impl NetHandler for ResourceHandler<StylesheetHandler> {
                 shell_provider: self.shell_provider.clone(),
                 request_context: self.data.request_context.clone(),
                 import_depth: 0,
+                quirks_mode: self.data.quirks_mode,
             }),
             None, // error_reporter
-            QuirksMode::NoQuirks,
+            self.data.quirks_mode,
             AllowImportRules::Yes,
         );
 
@@ -277,6 +279,7 @@ pub(crate) struct StylesheetLoader {
     /// Depth of `@import` nesting for the stylesheet this loader is parsing
     /// (0 for a top-level stylesheet)
     pub(crate) import_depth: usize,
+    pub(crate) quirks_mode: QuirksMode,
 }
 impl ServoStylesheetLoader for StylesheetLoader {
     fn request_stylesheet(
@@ -373,7 +376,7 @@ impl NetHandler for ResourceHandler<NestedStylesheetHandler> {
                 ..self.data.loader.clone()
             }),
             None, // error_reporter
-            QuirksMode::NoQuirks,
+            self.data.loader.quirks_mode,
             AllowImportRules::Yes,
         ));
 
@@ -853,6 +856,7 @@ mod tests {
         let net = Arc::new(CountingNetProvider::default());
         let (tx, _rx) = std::sync::mpsc::channel();
         let loader = StylesheetLoader {
+            quirks_mode: QuirksMode::NoQuirks,
             features: Default::default(),
             encoding: encoding_rs::UTF_8,
             tx,

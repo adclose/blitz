@@ -6,6 +6,7 @@ use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::value::JsValue;
 use boa_engine::{Context, JsArgs, JsError, JsResult};
+use markup5ever::interface::QuirksMode;
 use markup5ever::{Prefix, QualName};
 
 use super::collections::{Query, live_list};
@@ -137,14 +138,31 @@ fn character_set(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
     Ok(super::js_str(name))
 }
 
-fn compat_mode(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let is_quirky = dom_ctx(context)?.doc.borrow().is_quirky;
+fn compat_mode(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let doc = ctx.doc.borrow();
+    let is_quirky = match this_node_id(this) {
+        Ok(id) if id != doc.root_node().id => {
+            doc.other_quirks_modes.get(&id) == Some(&QuirksMode::Quirks)
+        }
+        _ => doc.is_quirky,
+    };
     let mode = if is_quirky {
         "BackCompat"
     } else {
         "CSS1Compat"
     };
     Ok(super::js_str(mode))
+}
+
+/// `__blitz_take_mode(document)`: the content of this other document replaces that of the shown one.
+pub(crate) fn take_mode(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let other = super::node::arg_node_id(args, 0)?;
+    let mut doc = ctx.doc.borrow_mut();
+    let mode = doc.other_quirks_modes.remove(&other);
+    doc.set_quirks_mode(mode.unwrap_or(QuirksMode::NoQuirks));
+    Ok(JsValue::undefined())
 }
 
 /// `(name, publicId, systemId)`, with the document as `this`

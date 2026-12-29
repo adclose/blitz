@@ -408,11 +408,21 @@ pub(crate) fn collect_matching_descendants(
 
 /// `getElementsByClassName` filter: the element's `class` attribute must contain
 /// every (whitespace-separated) class in `class_names`
-pub(crate) fn matches_class_names(element: &blitz_dom::ElementData, class_names: &[&str]) -> bool {
+pub(crate) fn matches_class_names(
+    element: &blitz_dom::ElementData,
+    class_names: &[&str],
+    is_quirky: bool,
+) -> bool {
+    let is_same = |class: &str, name: &str| match is_quirky {
+        true => class.eq_ignore_ascii_case(name),
+        false => class == name,
+    };
     let class_attr = element.attr(blitz_dom::local_name!("class")).unwrap_or("");
-    class_names
-        .iter()
-        .all(|name| class_attr.split_whitespace().any(|class| class == *name))
+    class_names.iter().all(|name| {
+        class_attr
+            .split_whitespace()
+            .any(|class| is_same(class, name))
+    })
 }
 
 /// Construct a `DOMException` error (e.g. name = `"SyntaxError"`) as an instance

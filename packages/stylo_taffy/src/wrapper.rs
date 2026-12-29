@@ -52,6 +52,8 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
     pub anchor_values: Option<Box<crate::anchor::AnchorUsedValues>>,
     /// The widths of the borders by physical side, if the table around this box collapses them
     pub collapsed_border: Option<taffy::Rect<f32>>,
+    /// The height in place of the one in the style, and one that it has at least
+    pub quirky_heights: (Option<f32>, Option<f32>),
     /// The writing mode of the algorithm laying this box out, whose inline/block axes the Taffy
     /// getters are expressed in (see [`crate::writing_mode`]). Defaults to the style's own.
     #[cfg(feature = "writing-mode")]
@@ -95,6 +97,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             flags,
             anchor_values: None,
             collapsed_border: None,
+            quirky_heights: (None, None),
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -113,6 +116,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
             flags,
             anchor_values: None,
             collapsed_border: None,
+            quirky_heights: (None, None),
             #[cfg(feature = "writing-mode")]
             layout_wm,
             #[cfg(feature = "writing-mode")]
@@ -283,9 +287,10 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
         let position_styles = self.style.get_position();
         self.size(taffy::Size {
             width: convert::dimension(&position_styles.width),
-            height: match self.is_table_cell() {
-                true => taffy::style_helpers::auto(),
-                false => convert::dimension(&position_styles.height),
+            height: match self.quirky_heights.0 {
+                Some(height) => taffy::style_helpers::length(height),
+                None if self.is_table_cell() => taffy::style_helpers::auto(),
+                None => convert::dimension(&position_styles.height),
             },
         })
     }
@@ -306,6 +311,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T> 
             if is_length(own) && !(is_length(min) && min.value() > own.value()) {
                 height = taffy::style_helpers::length(own.value());
             }
+        }
+        if let Some(min) = self.quirky_heights.1 {
+            height = taffy::style_helpers::length(min);
         }
         self.size(taffy::Size {
             width: convert::min_size(&position_styles.min_width),

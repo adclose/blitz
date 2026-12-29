@@ -373,6 +373,7 @@ impl BaseDocument {
             shell_provider: self.shell_provider.clone(),
             request_context: self.request_context(),
             import_depth: 0,
+            quirks_mode: self.quirks_mode(),
         }
     }
 

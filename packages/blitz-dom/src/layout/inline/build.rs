@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, WhiteSpaceCollapse};
+use selectors::matching::QuirksMode;
 use style::{
     computed_values::position::T as PositionProperty,
     values::{
@@ -125,6 +126,70 @@ fn find_small_caps(
     }
 }
 
+/// Opens a span for text with the line height of `parent`, which that itself doesn't have in quirks
+/// mode. Returns whether it has.
+fn push_line_height(
+    builder: &mut Builder,
+    nodes: &crate::NodeTree,
+    parent: NodeId,
+    transform: &CaseTransform,
+    has_height: bool,
+) -> bool {
+    let node = &nodes[parent];
+    let style = node.primary_styles().or_else(|| {
+        let parent = node.flat_parent()?;
+        nodes[parent].primary_styles()
+    });
+    let Some(style) = style else {
+        return false;
+    };
+    let style = stylo_to_parley::style(parent, &style);
+    let line_height = match has_height {
+        true => style.line_height,
+        false => parley::LineHeight::Absolute(0.0),
+    };
+    let properties = [
+        parley::StyleProperty::LineHeight(line_height),
+        parley::StyleProperty::FontSize(style.font_size),
+    ];
+    builder.push_modified_span(properties, transform.clone());
+    true
+}
+
+/// Whether white space is probably between two images or the like, where it stays
+fn is_between(node: &crate::Node) -> bool {
+    let is_inline = |node: Option<&crate::Node>| {
+        node.and_then(|node| node.element_data())
+            .is_some_and(|element| {
+                matches!(
+                    element.name.local,
+                    local_name!("img") | local_name!("a") | local_name!("input")
+                )
+            })
+    };
+    is_inline(node.backward(1)) && is_inline(node.forward(1))
+}
+
+/// Whether this white space takes up a line in the style of `parent`
+fn keeps_blank(nodes: &crate::NodeTree, parent: NodeId, text: &str) -> bool {
+    use style::computed_values::white_space_collapse::T as Collapse;
+    let Some(style) = nodes[parent].primary_styles() else {
+        return false;
+    };
+    match style.clone_white_space_collapse() {
+        Collapse::Collapse => false,
+        Collapse::PreserveBreaks => text.contains('\n'),
+        _ => !text.is_empty(),
+    }
+}
+
+/// Leaves only the height of its text and boxes to a line. The text needs [`push_line_height`].
+fn remove_height(style: &mut parley::TextStyle<'static, 'static, TextBrush>) {
+    style.line_height = parley::LineHeight::Absolute(0.0);
+    // Even a line without a height has a place, in the middle of the letters.
+    style.font_size = 0.0;
+}
+
 /// Pushes a text node's content in the current span, which has this transform.
 fn push_text(
     builder: &mut Builder,
@@ -212,6 +277,14 @@ struct FirstLine {
 
 /// What the content is built with
 struct Context {
+    /// Whether only text makes a line as high as its style says. Then everything else has a line
+    /// height of zero.
+    /// <https://quirks.spec.whatwg.org/#the-line-height-calculation-quirk>
+    is_quirky: bool,
+    /// Whether there is text since the last `<br>`, and how many boxes were before that
+    has_line_text: bool,
+    is_list_item: bool,
+    line_boxes: usize,
     first_line: Option<FirstLine>,
     small_caps: AllSmallCaps,
 }
@@ -369,6 +442,17 @@ pub(crate) fn build_inline_layout_into(
         parley_style.white_space_collapse = WhiteSpaceCollapse::Preserve;
     }
     let label_style = parley_style.clone();
+    let is_quirky = nodes.quirks.mode != QuirksMode::NoQuirks
+        && select_label.is_none()
+        && text_layout.first_line.is_none();
+    let (line_height, font_size) = (parley_style.line_height, parley_style.font_size);
+    // List items are as high as in other documents.
+    let is_list_item = root_node_style
+        .as_deref()
+        .is_some_and(|style| style.clone_display().is_list_item());
+    if is_quirky && !is_list_item {
+        remove_height(&mut parley_style);
+    }
 
     let text_transform = root_node_style
         .as_deref()
@@ -425,6 +509,11 @@ pub(crate) fn build_inline_layout_into(
         .and_then(|el| el.list_item_data.as_deref())
     {
         let marker_id = inline_context_root_node_id.as_u64();
+        let properties = [
+            parley::StyleProperty::LineHeight(line_height),
+            parley::StyleProperty::FontSize(font_size),
+        ];
+        builder.push_modified_span(properties, CaseTransform::NONE);
         match marker {
             // Bullet glyphs live in the bundled bullet font. The position-outside
             // path already asks for it; without the same span here a marker like
@@ -440,6 +529,7 @@ pub(crate) fn build_inline_layout_into(
             }
             Marker::String(str) => builder.push_generated_text(marker_id, str),
         }
+        builder.pop_span();
     };
     // The marker is a separate box, so words in the content don't continue from it.
     builder.push_word_boundary();
@@ -458,6 +548,10 @@ pub(crate) fn build_inline_layout_into(
         _ => None,
     };
     let mut context = Context {
+        is_quirky,
+        has_line_text: false,
+        is_list_item,
+        line_boxes: boxes.len(),
         first_line,
         small_caps,
     };
@@ -617,7 +711,20 @@ pub(crate) fn build_inline_layout_into(
                         }
                         if *tag_name == local_name!("br") {
                             // TODO: update span id for br spans
+                            let (parent, transform) = parent;
+                            // It has a height only in an empty line.
+                            let mut line_boxes = boxes[context.line_boxes..].iter();
+                            let is_empty = !context.has_line_text
+                                && !line_boxes.any(|b| b.kind == InlineLayoutBoxKind::Inline);
+                            context.has_line_text = false;
+                            context.line_boxes = boxes.len();
+                            let has_span = context.is_quirky
+                                && is_empty
+                                && push_line_height(builder, nodes, parent, transform, true);
                             builder.push_line_break(node_id.as_u64());
+                            if has_span {
+                                builder.pop_span();
+                            }
                             if let Some(first_line) = &mut context.first_line {
                                 first_line.end_at(node_id);
                             }
@@ -625,12 +732,16 @@ pub(crate) fn build_inline_layout_into(
                             || !node.flat_children().is_empty()
                             || node.after().is_some()
                         {
-                            let style = style
+                            let has_box = style.is_some_and(|style| has_edges(style));
+                            let mut style = style
                                 .map(|s| stylo_to_parley::style(node.id, s))
                                 .unwrap_or_else(|| parley::TextStyle {
                                     white_space_collapse: WhiteSpaceCollapse::Collapse,
                                     ..Default::default()
                                 });
+                            if context.is_quirky && !has_box {
+                                remove_height(&mut style);
+                            }
                             builder.push_span(style, text_transform.clone());
                             push_edge(builder, boxes, node, InlineEdge::Start);
                             build_inline_children(
@@ -716,7 +827,19 @@ pub(crate) fn build_inline_layout_into(
                     Some(first_line) => {
                         first_line.push_text(builder, (caps, transform), node, rest, end)
                     }
-                    None => push_text(builder, caps, transform, node_id.as_u64(), end, rest),
+                    None => {
+                        let is_empty = rest.chars().all(|c| c.is_ascii_whitespace())
+                            && !(context.is_quirky
+                                && (keeps_blank(nodes, parent, rest) || is_between(node)));
+                        context.has_line_text |= !is_empty;
+                        let has_height = !is_empty || context.is_list_item;
+                        let has_span = context.is_quirky
+                            && push_line_height(builder, nodes, parent, transform, has_height);
+                        push_text(builder, caps, transform, node_id.as_u64(), end, rest);
+                        if has_span {
+                            builder.pop_span();
+                        }
+                    }
                 }
             }
             NodeData::Comment { .. }

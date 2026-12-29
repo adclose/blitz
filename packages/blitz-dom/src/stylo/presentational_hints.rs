@@ -96,7 +96,12 @@ where
     } else {
         None
     };
-    for block in [element_hints.own.as_ref(), cell_padding]
+    let margin = |is_quirky: bool, is_bottom: bool| {
+        is_quirky.then(|| node.tree().margin_rule(is_bottom, node.guard()))
+    };
+    let top = margin(node.has_quirky_top_margin(), false);
+    let bottom = margin(node.has_quirky_bottom_margin(), true);
+    for block in [top, bottom, element_hints.own.as_ref(), cell_padding]
         .into_iter()
         .flatten()
     {

@@ -1024,7 +1024,12 @@ impl ElementData {
                 })
     }
 
-    pub fn flush_style_attribute(&mut self, guard: &SharedRwLock, url_extra_data: &UrlExtraData) {
+    pub fn flush_style_attribute(
+        &mut self,
+        guard: &SharedRwLock,
+        url_extra_data: &UrlExtraData,
+        quirks_mode: QuirksMode,
+    ) {
         let style = self
             .attrs
             .iter()
@@ -1034,7 +1039,7 @@ impl ElementData {
                 &attr.value,
                 url_extra_data,
                 None,
-                QuirksMode::NoQuirks,
+                quirks_mode,
                 CssRuleType::Style,
             )))
         });

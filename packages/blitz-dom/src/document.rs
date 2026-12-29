@@ -490,8 +490,12 @@ pub struct BaseDocument {
     /// The floats with `shape-outside`
     #[cfg(feature = "floats")]
     pub(crate) float_sizes: HashMap<NodeId, crate::layout::FloatSize>,
-    /// Whether the document is in quirks mode, which only scripts are told
+    /// Whether the document is in quirks mode, at least as far as scripts are told
     pub is_quirky: bool,
+    pub(crate) has_quirks_mode: bool,
+    /// The modes of the documents that scripts have parsed and that aren't shown, other than no
+    /// quirks
+    pub other_quirks_modes: HashMap<NodeId, markup5ever::interface::QuirksMode>,
     /// The links to parts of this document that the user has clicked, if someone wants to know
     pub(crate) clicked_fragments: Option<Vec<url::Url>>,
     /// The files that images show, or are going to
@@ -774,7 +778,9 @@ impl BaseDocument {
             has_base_element: false,
             #[cfg(feature = "floats")]
             float_sizes: HashMap::new(),
+            has_quirks_mode: config.has_quirks_mode,
             is_quirky: false,
+            other_quirks_modes: HashMap::new(),
             clicked_fragments: None,
             image_sources: HashMap::new(),
             select_nodes: HashSet::new(),
@@ -2131,6 +2137,7 @@ impl BaseDocument {
                                 self.shell_provider.clone(),
                                 StylesheetHandler {
                                     integrity: None,
+                                    quirks_mode: self.quirks_mode(),
                                     features: self.style_features.clone(),
                                     encoding: self.encoding(),
                                     guard: self.guard.clone(),
@@ -2230,9 +2237,13 @@ impl BaseDocument {
                 shell_provider: self.shell_provider.clone(),
                 request_context: self.request_context(),
                 import_depth: 0,
+                quirks_mode: self.quirks_mode(),
             }),
             None,
-            QuirksMode::NoQuirks,
+            match origin {
+                Origin::UserAgent => QuirksMode::NoQuirks,
+                _ => self.quirks_mode(),
+            },
             allow_imports,
         );
 
@@ -3978,6 +3989,7 @@ impl BaseDocument {
         let viewport_units_changed =
             old_viewport_size != device.au_viewport_size() && device.used_viewport_size();
         self.restyle_for_device_change(viewport_units_changed);
+        self.update_quirks();
 
         if viewport_size_changed && std::mem::replace(&mut self.viewport_initialized, true) {
             self.queue_ua_event(

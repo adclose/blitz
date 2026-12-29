@@ -163,6 +163,21 @@ impl TableTreeWrapper<'_, '_> {
         mut inputs: LayoutInput,
     ) -> LayoutOutput {
         self.style_override = self.auto_layout_style(inputs);
+        let quirky_height = self.doc.nodes[crate::dom_node_id(node_id)]
+            .primary_styles()
+            .and_then(|style| {
+                self.doc.nodes[crate::dom_node_id(node_id)]
+                    .quirky_heights(&style)
+                    .height
+            });
+        if let Some(height) = quirky_height {
+            // Tables are at least as high as their rows.
+            let style = self.style_override.take();
+            let mut style = style.unwrap_or_else(|| self.ctx.style.clone());
+            style.size.height = taffy::style_helpers::auto();
+            style.min_size.height = taffy::style_helpers::length(height);
+            self.style_override = Some(style);
+        }
         if self.ctx.captions.is_empty() {
             return taffy::compute_grid_layout(self, node_id, inputs);
         }

@@ -5,6 +5,8 @@
     const parseFragment = __blitz_parse_fragment;
     const markWritten = __blitz_mark_written;
     delete globalThis.__blitz_mark_written;
+    const takeMode = __blitz_take_mode;
+    delete globalThis.__blitz_take_mode;
     const NOT_IN_HEAD = ":not(base, basefont, bgsound, link, meta, noscript, script, style, template, title)";
     const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr|p|li|td|tr)$/i;
 
@@ -50,6 +52,7 @@
         content = null;
         const parsed = parseDocument(html, "text/html", true);
         inOrder(parsed.querySelectorAll("script"));
+        takeMode(parsed);
         document.replaceChildren(...parsed.childNodes);
         setTimeout(() => {
             document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));

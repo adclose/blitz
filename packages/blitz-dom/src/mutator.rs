@@ -197,7 +197,8 @@ impl DocumentMutator<'_> {
     pub fn create_element(&mut self, name: QualName, attrs: Vec<Attribute>) -> NodeId {
         let mut data = ElementData::new(name, attrs);
         if self.doc.allows_style_attribute(&data, None) {
-            data.flush_style_attribute(self.doc.guard(), &self.doc.url.url_extra_data());
+            let url = self.doc.url.url_extra_data();
+            data.flush_style_attribute(self.doc.guard(), &url, self.doc.quirks_mode());
         }
 
         // Stylo data is created by the style traversal (`ensure_data`): Stylo treats an
@@ -420,6 +421,7 @@ impl DocumentMutator<'_> {
         let is_html_checked = is_strict
             && name.local == local_name!("checked")
             && self.doc.attribute_sets_checked(node_id);
+        let quirks_mode = self.doc.nodes.quirks.mode;
         let node = &mut self.doc.nodes[node_id];
 
         let NodeData::Element(ref mut element) = node.data else {
@@ -536,7 +538,11 @@ impl DocumentMutator<'_> {
                 .is_some_and(|element| self.doc.allows_style_attribute(element, Some(node_id)));
             let node = &mut self.doc.nodes[node_id];
             if let Some(element) = node.element_data_mut().filter(|_| is_allowed) {
-                element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+                element.flush_style_attribute(
+                    &self.doc.guard,
+                    &self.doc.url.url_extra_data(),
+                    quirks_mode,
+                );
             }
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
             return;
@@ -659,6 +665,7 @@ impl DocumentMutator<'_> {
 
         let attribute_sets_value = self.doc.attribute_sets_value(node_id);
         let attribute_sets_checked = self.doc.attribute_sets_checked(node_id);
+        let quirks_mode = self.doc.nodes.quirks.mode;
         let node = &mut self.doc.nodes[node_id];
 
         let Some(element) = node.element_data_mut() else {
@@ -767,7 +774,11 @@ impl DocumentMutator<'_> {
         }
 
         if name.expanded() == nsname!("style") {
-            element.flush_style_attribute(&self.doc.guard, &self.doc.url.url_extra_data());
+            element.flush_style_attribute(
+                &self.doc.guard,
+                &self.doc.url.url_extra_data(),
+                quirks_mode,
+            );
             node.set_restyle_hint(RestyleHint::RESTYLE_STYLE_ATTRIBUTE);
         } else if (tag, attr) == tag_and_attr!("input", "checked") {
             if attribute_sets_checked {
@@ -1819,6 +1830,7 @@ impl<'doc> DocumentMutator<'doc> {
             url.clone(),
             self.doc.shell_provider.clone(),
             StylesheetHandler {
+                quirks_mode: self.doc.quirks_mode(),
                 integrity: node.attr(local_name!("integrity")).map(str::to_owned),
                 features: self.doc.style_features.clone(),
                 encoding,

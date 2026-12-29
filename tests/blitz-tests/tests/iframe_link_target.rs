@@ -161,3 +161,30 @@ fn invalid_href_does_not_navigate_the_target() {
     assert!(result.navigations.is_empty());
     assert!(result.fetches.is_empty());
 }
+
+#[test]
+fn the_border_of_a_frame_is_not_part_of_its_window() {
+    let html = r#"<body style="margin:0"><iframe srcdoc="<body style='margin:20px 0 0'><p id=p
+        style='margin:0;height:5px'>" style="display:block;border:20px solid;padding:10px;width:100px;height:80px"></iframe>"#;
+    let mut doc = HtmlDocument::from_html(
+        html,
+        DocumentConfig {
+            viewport: Some(Viewport::new(200, 200, 1.0, ColorScheme::Light)),
+            html_parser_provider: Some(Arc::new(HtmlProvider)),
+            ..Default::default()
+        },
+    );
+    doc.resolve_at_time_origin();
+    assert_eq!(child_document(&doc).viewport().window_size, (100, 80));
+
+    // The paragraph is from 50 to 55 in the page.
+    let hovered = |doc: &mut HtmlDocument, y: f32| {
+        let event = mouse_pointer_event(60.0, y);
+        doc.handle_ui_event(UiEvent::untimed(UiEventData::PointerMove(event)));
+        let frame = child_document(doc);
+        let paragraph = frame.query_selector("#p").unwrap();
+        frame.get_hover_node_id() == paragraph
+    };
+    assert!(hovered(&mut doc, 52.0));
+    assert!(!hovered(&mut doc, 22.0));
+}

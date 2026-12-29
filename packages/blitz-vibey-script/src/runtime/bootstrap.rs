@@ -277,6 +277,13 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         crate::dom::node::mark_script_written,
     );
 
+    register_global_fn(
+        context,
+        "__blitz_take_mode",
+        1,
+        crate::dom::document::take_mode,
+    );
+
     // Attributes as nodes
     use crate::dom::element;
     register_global_fn(context, "__blitz_attributes", 1, element::list_attributes);

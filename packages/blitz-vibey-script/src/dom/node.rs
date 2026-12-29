@@ -410,7 +410,7 @@ fn set_node_value(this: &JsValue, args: &[JsValue], context: &mut Context) -> Js
 
 // === Tree mutation ===
 
-fn arg_node_id(args: &[JsValue], index: usize) -> JsResult<NodeId> {
+pub(super) fn arg_node_id(args: &[JsValue], index: usize) -> JsResult<NodeId> {
     args.get(index).and_then(node_id_of_value).ok_or_else(|| {
         JsNativeError::typ()
             .with_message("argument is not a DOM node")

@@ -12,6 +12,7 @@ use style::properties::{PropertyDeclaration, PropertyDeclarationBlock};
 use style::servo_arc::Arc;
 use style::shared_lock::{Locked, SharedRwLock};
 use style::values::computed::Display;
+use style::values::specified::length::{LengthPercentage, Margin, NoCalcLength};
 
 use crate::Node;
 
@@ -56,6 +57,9 @@ pub struct NodeTree {
     /// What the animations of scripts do to elements. Stylo asks the nodes for this.
     pub(crate) script_rules: HashMap<NodeId, Arc<Locked<PropertyDeclarationBlock>>>,
     hidden_rule: OnceLock<Arc<Locked<PropertyDeclarationBlock>>>,
+    /// For [`Node::has_quirky_top_margin`] and [`Node::has_quirky_bottom_margin`]
+    margin_rules: [OnceLock<Arc<Locked<PropertyDeclarationBlock>>>; 2],
+    pub(crate) quirks: crate::quirks::Quirks,
 }
 
 impl NodeTree {
@@ -68,6 +72,8 @@ impl NodeTree {
             viewport_scroll: crate::Point::ZERO,
             script_rules: HashMap::new(),
             hidden_rule: OnceLock::new(),
+            margin_rules: Default::default(),
+            quirks: Default::default(),
         }
     }
 
@@ -85,6 +91,25 @@ impl NodeTree {
             Arc::new(guard.wrap(block))
         });
         rule.clone()
+    }
+
+    /// Rules without a margin at the top, or at the bottom
+    pub(crate) fn margin_rule(
+        &self,
+        is_bottom: bool,
+        guard: &SharedRwLock,
+    ) -> &Arc<Locked<PropertyDeclarationBlock>> {
+        self.margin_rules[usize::from(is_bottom)].get_or_init(|| {
+            let zero =
+                Margin::LengthPercentage(LengthPercentage::Length(NoCalcLength::from_px(0.0)));
+            let mut block = PropertyDeclarationBlock::new();
+            let declaration = match is_bottom {
+                true => PropertyDeclaration::MarginBottom(zero),
+                false => PropertyDeclaration::MarginTop(zero),
+            };
+            block.push(declaration, Importance::Normal);
+            Arc::new(guard.wrap(block))
+        })
     }
 
     pub fn viewport_scroll(&self) -> crate::Point<f64> {

@@ -315,6 +315,7 @@ fn parse_and_resolve_document(
     let headers = blitz_dom::csp::policy_headers(&crate::net_provider::headers(&path));
     let config = DocumentConfig {
         encoding: Some(ctx.encoding),
+        has_quirks_mode: true,
         policies: Arc::new(blitz_dom::csp::DocumentPolicies::new(&headers, &url)),
         base_url: Some(ctx.dummy_base_url.join(relative_path).unwrap().to_string()),
         font_ctx: Some(ctx.font_ctx.clone()),

@@ -108,6 +108,7 @@ mod pre_overflow_scroll;
 mod pseudo_document_order;
 mod pseudo_element_flow_classification;
 mod pseudo_element_update;
+mod quirks_mode;
 mod range_input;
 mod raster_image_paint;
 mod redirected_image;

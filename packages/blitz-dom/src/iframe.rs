@@ -219,6 +219,7 @@ impl BaseDocument {
         DocumentConfig {
             viewport: None,
             encoding,
+            has_quirks_mode: self.has_quirks_mode && !matches!(content, FrameContent::Srcdoc(_)),
             policies: Arc::new(policies),
             base_url,
             ua_stylesheets: vec![UserAgentStylesheet::default_sheet()],

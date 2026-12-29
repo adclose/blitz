@@ -124,7 +124,7 @@ fn find_nodes(query: &Query, doc: &BaseDocument, root: NodeId) -> Vec<NodeId> {
         Query::ClassNames(names) => {
             let names: Vec<_> = names.iter().map(String::as_str).collect();
             super::collect_matching_descendants(doc, root, |element| {
-                super::matches_class_names(element, &names)
+                super::matches_class_names(element, &names, doc.is_quirky)
             })
         }
         Query::Script => Vec::new(),

@@ -445,7 +445,14 @@ impl<'m, 'doc> TreeSink for DocumentHtmlParser<'m, 'doc> {
 
     fn set_quirks_mode(&self, mode: QuirksMode) {
         self.quirks_mode.set(mode);
-        self.mutr().doc.is_quirky = mode == QuirksMode::Quirks;
+        // Other documents, such as those of a `DOMParser`, aren't shown.
+        let mut mutator = self.mutr();
+        if self.document_id == mutator.doc.root_node().id {
+            mutator.doc.set_quirks_mode(mode);
+        } else if mode != QuirksMode::NoQuirks {
+            let document_id = self.document_id;
+            mutator.doc.other_quirks_modes.insert(document_id, mode);
+        }
     }
 
     fn add_attrs_if_missing(&self, target: &Self::Handle, attrs: Vec<html5ever::Attribute>) {
