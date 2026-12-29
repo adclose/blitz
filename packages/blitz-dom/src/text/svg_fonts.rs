@@ -2,6 +2,7 @@
 
 use std::sync::Mutex;
 
+use super::substitutes;
 use icu_properties::props::Script as IcuScript;
 use icu_properties::{CodePointMapData, PropertyNamesShort};
 use parley::FontContext;
@@ -72,13 +73,26 @@ impl<'a> SvgFontResolver<'a> {
         query.set_families(
             font.families()
                 .iter()
-                .map(|family| match family {
-                    FontFamily::Serif => QueryFamily::Generic(GenericFamily::Serif),
-                    FontFamily::SansSerif => QueryFamily::Generic(GenericFamily::SansSerif),
-                    FontFamily::Cursive => QueryFamily::Generic(GenericFamily::Cursive),
-                    FontFamily::Fantasy => QueryFamily::Generic(GenericFamily::Fantasy),
-                    FontFamily::Monospace => QueryFamily::Generic(GenericFamily::Monospace),
-                    FontFamily::Named(name) => QueryFamily::Named(name),
+                .flat_map(|family| {
+                    let (family, substitutes) = match family {
+                        FontFamily::Serif => (QueryFamily::Generic(GenericFamily::Serif), &[][..]),
+                        FontFamily::SansSerif => {
+                            (QueryFamily::Generic(GenericFamily::SansSerif), &[][..])
+                        }
+                        FontFamily::Cursive => {
+                            (QueryFamily::Generic(GenericFamily::Cursive), &[][..])
+                        }
+                        FontFamily::Fantasy => {
+                            (QueryFamily::Generic(GenericFamily::Fantasy), &[][..])
+                        }
+                        FontFamily::Monospace => {
+                            (QueryFamily::Generic(GenericFamily::Monospace), &[][..])
+                        }
+                        // The same fonts as for other text
+                        FontFamily::Named(name) => (QueryFamily::Named(name), substitutes(name)),
+                    };
+                    let substitutes = substitutes.iter().map(|name| QueryFamily::Named(name));
+                    std::iter::once(family).chain(substitutes)
                 })
                 // Like browsers, SVG text defaults to the default (serif) font.
                 .chain([QueryFamily::Generic(GenericFamily::Serif)]),

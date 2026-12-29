@@ -221,6 +221,7 @@ button {
 
 textarea {
     font-family: monospace;
+    resize: both;
 }
 
 ::placeholder {

@@ -3,6 +3,9 @@
 //! Systems other than Windows and macOS usually don't have the fonts that pages name, but have
 //! others with the same metrics. Browsers use them, so that the lines break in the same places.
 
+use std::sync::OnceLock;
+
+use parley::fontique::{FallbackKey, Script};
 use parley::{FontContext, GenericFamily};
 
 const ARIAL: &[&str] = &["Liberation Sans", "Arimo"];
@@ -53,6 +56,54 @@ pub fn use_browser_default_fonts(font_ctx: &mut FontContext) {
             }
         }
         collection.set_generic_families(generic, ids.into_iter());
+    }
+    prefer_color_emoji(font_ctx);
+}
+
+/// The first font of each generic family, once [`use_browser_default_fonts`] has chosen them
+static GENERIC_FONTS: OnceLock<Vec<(GenericFamily, String)>> = OnceLock::new();
+
+/// The only font to use for a generic family. The others are fallbacks.
+pub(crate) fn generic_font(generic: GenericFamily) -> Option<&'static str> {
+    let fonts = GENERIC_FONTS.get()?;
+    let font = fonts.iter().find(|(family, _)| *family == generic);
+    font.map(|(_, name)| name.as_str())
+}
+
+/// Systems have many fonts for each generic family, and some of them have emoji without colors.
+/// So only the first one is used before the font for emoji. The others still have the characters
+/// that no other font has.
+fn prefer_color_emoji(font_ctx: &mut FontContext) {
+    const SCRIPTS: [&[u8; 4]; 5] = [b"Latn", b"Zyyy", b"Zinh", b"Grek", b"Cyrl"];
+
+    let collection = &mut font_ctx.collection;
+    let mut fonts = Vec::new();
+    let mut others = Vec::new();
+    for generic in [
+        GenericFamily::SansSerif,
+        GenericFamily::Serif,
+        GenericFamily::Monospace,
+        GenericFamily::SystemUi,
+    ] {
+        let ids: Vec<_> = collection.generic_families(generic).collect();
+        let Some((first, rest)) = ids.split_first() else {
+            continue;
+        };
+        if let Some(name) = collection.family_name(*first) {
+            fonts.push((generic, name.to_owned()));
+        }
+        for id in rest {
+            if !others.contains(id) {
+                others.push(*id);
+            }
+        }
+    }
+    let _ = GENERIC_FONTS.set(fonts);
+    for script in SCRIPTS {
+        let key = FallbackKey::new(Script::from_bytes(*script), None);
+        let mut ids: Vec<_> = collection.fallback_families(key).collect();
+        ids.extend(others.iter().copied());
+        collection.set_fallbacks(key, ids.into_iter());
     }
 }
 

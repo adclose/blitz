@@ -418,6 +418,8 @@ pub struct BaseDocument {
     pub(crate) drag_mode: DragMode,
     /// The scrollbar thumb currently under the pointer, if any
     pub(crate) hovered_scrollbar: Option<crate::node::ScrollbarRef>,
+    /// The axes of the corner under the pointer that resizes a box
+    pub(crate) hovered_resizer: Option<taffy::Size<bool>>,
     /// The fade-out state of each scroll container whose overlay scrollbars are
     /// showing (it was scrolled, or the pointer left the thumb)
     pub(crate) scrollbar_activity: HashMap<NodeId, ScrollbarFade>,
@@ -796,6 +798,7 @@ impl BaseDocument {
             mousedown_position: taffy::Point::ZERO,
             click_count: 0,
             drag_mode: DragMode::None,
+            hovered_resizer: None,
             pointer_captures: SmallVec::new(),
             hovered_scrollbar: None,
             scrollbar_activity: HashMap::new(),
@@ -1840,6 +1843,7 @@ impl BaseDocument {
         let drag_references_node = match &self.drag_mode {
             DragMode::Panning(state) => state.target == node_id,
             DragMode::ScrollbarDrag(state) => state.scrollbar.node_id == node_id,
+            DragMode::Resizing(state) => state.node_id == node_id,
             DragMode::RangeInput {
                 node_id: target, ..
             } => *target == node_id,
@@ -3480,7 +3484,11 @@ impl BaseDocument {
         let hit_node_id = hit.map(|hit| hit.node_id);
         let new_is_text = hit.map(|hit| hit.is_text).unwrap_or(false);
 
-        self.set_hover_node(hit_node_id, new_is_text) || scrollbar_changed
+        let old_resizer = self.hovered_resizer;
+        self.update_hovered_resizer(hit_node_id, x, y);
+        let resizer_changed = self.hovered_resizer != old_resizer;
+
+        self.set_hover_node(hit_node_id, new_is_text) || scrollbar_changed || resizer_changed
     }
 
     /// Like [`Self::set_hover_to`], except that a captured pointer hovers its capture
@@ -4019,6 +4027,10 @@ impl BaseDocument {
             && subdoc.get_hover_node_id().is_some()
         {
             return subdoc.get_cursor();
+        }
+
+        if let Some(cursor) = self.resizer_cursor() {
+            return Some(cursor);
         }
 
         let style = node.primary_styles()?;

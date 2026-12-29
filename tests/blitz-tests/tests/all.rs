@@ -119,6 +119,7 @@ mod request_source;
 mod reset_event;
 mod resize_observer;
 mod resize_restyle;
+mod resizer;
 mod rotate_z_axis;
 mod scale_change_overflow;
 mod scoped_query_selector;

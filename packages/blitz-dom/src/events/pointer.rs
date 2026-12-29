@@ -20,6 +20,7 @@ use keyboard_types::Modifiers;
 
 use crate::{
     BaseDocument, FocusSource,
+    events::resizer::ResizeDragState,
     node::{ScrollbarRef, SpecialElementData},
     scrolling::{FlingState, ScrollAnimationState},
 };
@@ -73,6 +74,8 @@ pub(crate) enum DragMode {
     Panning(PanState),
     /// We are currently dragging a scrollbar thumb
     ScrollbarDrag(ScrollbarDragState),
+    /// We are currently dragging the corner of a box with `resize`
+    Resizing(ResizeDragState),
     /// We are currently dragging the thumb of an `<input type="range">`
     RangeInput {
         node_id: NodeId,
@@ -309,6 +312,11 @@ pub(crate) fn handle_pointermove(
         return has_changed;
     }
 
+    if let DragMode::Resizing(state) = doc.drag_mode {
+        doc.continue_resizing(state, event);
+        return true;
+    }
+
     if let DragMode::RangeInput { node_id, .. } = doc.drag_mode {
         return doc.drag_range_input_to(node_id, x, timestamp) | changed;
     }
@@ -471,6 +479,10 @@ pub(crate) fn handle_pointerdown(
             doc.shell_provider.request_redraw();
             return;
         }
+    }
+
+    if button == MouseEventButton::Main && doc.start_resizing(Some(hit.node_id), event) {
+        return;
     }
 
     // Use hit.node_id for determining the actual clicked element.

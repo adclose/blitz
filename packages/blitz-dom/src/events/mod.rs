@@ -4,6 +4,7 @@ mod keyboard;
 mod pointer;
 mod queue;
 mod range_input;
+mod resizer;
 mod wheel;
 
 use crate::util::Point;

@@ -826,6 +826,9 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                             cx.draw_children(scene, scrolled_transform, clip_rect, part);
                         }
 
+                        cx.transform = unscrolled_transform;
+                        cx.draw_resizer(scene);
+
                         // Overlay scrollbars, drawn unscrolled above the
                         // clipped content.
                         #[cfg(feature = "scrollbars")]
@@ -1682,6 +1685,30 @@ impl ElementCx<'_, '_> {
     }
 
     /// A small picture with hills, for an image that couldn't be loaded
+    /// Draws the corner that changes the size of the box.
+    fn draw_resizer(&self, scene: &mut impl PaintScene) {
+        if self.node.resizable_axes().is_none() {
+            return;
+        }
+        let area = self.frame.padding_box();
+        let point = |x: f64, y: f64| {
+            let offset = kurbo::Vec2::new(x, y) * self.scale;
+            kurbo::Point::new(area.x1, area.y1) - offset
+        };
+        let mut lines = kurbo::BezPath::new();
+        for length in [8.0, 3.5] {
+            lines.move_to(point(2.0, 2.0 + length));
+            lines.line_to(point(2.0 + length, 2.0));
+        }
+        let stroke = kurbo::Stroke::new(self.scale);
+        // Visible on dark backgrounds, too
+        for (color, x) in [(Color::WHITE, 0.7), (Color::from_rgb8(100, 100, 100), 0.0)] {
+            let transform = self.transform * Affine::translate((x * self.scale, x * self.scale));
+            let aliasing = AntiAliasing::Enabled;
+            scene.stroke(&stroke, transform, color, None, &lines, aliasing);
+        }
+    }
+
     fn draw_broken_image_icon(&self, scene: &mut impl PaintScene) {
         const FRAME: Color = Color::from_rgb8(160, 160, 160);
         const SKY: Color = Color::from_rgb8(200, 224, 250);

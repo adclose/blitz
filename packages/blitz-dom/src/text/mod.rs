@@ -9,8 +9,8 @@ mod substitutes;
 pub use parlance;
 
 pub use fonts::{FaceDescriptors, FontFaceOverrides};
-pub(crate) use substitutes::substitutes;
 pub use substitutes::use_browser_default_fonts;
+pub(crate) use substitutes::{generic_font, substitutes};
 
 pub(crate) mod parley;
 #[cfg(feature = "svg")]

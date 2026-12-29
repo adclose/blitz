@@ -63,6 +63,13 @@ pub(crate) fn generic_font_family(input: stylo::GenericFontFamily) -> parley::Ge
     }
 }
 
+fn generic_family_name(generic: parley::GenericFamily) -> parley::FontFamilyName<'static> {
+    match crate::text::generic_font(generic) {
+        Some(name) => parley::FontFamilyName::Named(Cow::Borrowed(name)),
+        None => parley::FontFamilyName::Generic(generic),
+    }
+}
+
 /// The family to end a `font-family` list with, if any. When none of the listed
 /// families is available, browsers use their default font rather than the
 /// system fallback for the script (CSS 2.1 § 15.5, step 4). Blitz's default font
@@ -548,7 +555,7 @@ pub(crate) fn style(
                     }
                 }
                 stylo::SingleFontFamily::Generic(generic) => {
-                    parley::FontFamilyName::Generic(self::generic_font_family(*generic))
+                    self::generic_family_name(self::generic_font_family(*generic))
                 }
             };
             let substitutes = substitutes
@@ -559,7 +566,7 @@ pub(crate) fn style(
         .collect();
     families.extend(
         self::fallback_font_family(&font_styles.font_family.families)
-            .map(parley::FontFamilyName::Generic),
+            .map(self::generic_family_name),
     );
 
     // Wrapping and breaking
