@@ -753,12 +753,17 @@ fn handlers_in_attributes() {
             document.body.setAttribute("onmessage", "order.push(event.data)");
             postMessage("message", "*");
             await wait();
+            // The function of the page, not the handler itself
+            window.onoffline = undefined;
+            Object.defineProperty(window, "onoffline", { value: () => order.push("page"), configurable: true });
+            document.body.setAttribute("onoffline", "onoffline()");
+            dispatchEvent(new Event("offline"));
             done([...log, ...order]);
         "#,
     );
     assert_eq!(
         out,
-        "false,loaded,true,click,T,form,function,changed,listener,property,message"
+        "false,loaded,true,click,T,form,function,changed,listener,property,message,page"
     );
 }
 

@@ -364,7 +364,13 @@ pub(crate) fn current_handler(
         (EventTarget::Window, "error") => "event, source, lineno, colno, error",
         _ => "event",
     };
-    let function = format!("return function on{name}({parameters}) {{\n{code}\n}};");
+    // The name of the function isn't one that its code can use: `onload()` in `<body onload>` is
+    // about a function of the page.
+    let function = if code.contains(&format!("on{name}")) {
+        format!("return {{ on{name}: function ({parameters}) {{\n{code}\n}} }}.on{name};")
+    } else {
+        format!("return function on{name}({parameters}) {{\n{code}\n}};")
+    };
     let source = match target {
         EventTarget::Node(_) => format!(
             "(function (element, form) {{ with (document) {{ with (form ?? {{}}) {{ with (element) {{\n\
