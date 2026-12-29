@@ -25,6 +25,7 @@ mod css;
 mod events;
 pub(crate) use events::{
     EventTarget, dispatch_event, dispatch_event_with, dispatch_load, dispatch_slotchange,
+    is_passive_by_default,
 };
 mod fetch;
 pub(crate) use fetch::NetworkRequests;

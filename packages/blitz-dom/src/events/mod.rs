@@ -14,8 +14,8 @@ use blitz_traits::events::{
 pub use driver::{EventDriver, EventHandler, NoopEventHandler};
 pub(crate) use ime::ImeComposition;
 use keyboard::{KeyboardOrTextInputEvent, handle_before_input_event, handle_key_or_input_event};
-pub use pointer::ClickState;
 pub(crate) use pointer::DragMode;
+pub use pointer::{ClickEffect, ClickSource, ClickState};
 use pointer::{
     handle_click, handle_pointerdown, handle_pointermove, handle_pointerup, record_pointerdown,
 };
@@ -320,10 +320,20 @@ pub(crate) fn handle_dom_event(
         }
         DomEventData::Click(event) => {
             let state = doc.click_state.take();
-            let control = handle_click(doc, target_node_id, event, state, timestamp);
-            if let Some(control) = control {
-                let click = doc.nodes[control].synthetic_click_event(event.mods);
-                doc.queue_ua_event(control, click, timestamp);
+            let source = ClickSource::User;
+            match handle_click(doc, target_node_id, event, source, state, timestamp) {
+                Some(ClickEffect::Label(control)) => {
+                    let click = doc.nodes[control].synthetic_click_event(event.mods);
+                    doc.queue_ua_event(control, click, timestamp);
+                }
+                Some(ClickEffect::Changed(control)) => {
+                    doc.queue_change_by_click(control, timestamp);
+                }
+                Some(ClickEffect::Submit { form, submitter }) => {
+                    doc.queue_submit_form(form, Some(submitter), timestamp);
+                }
+                Some(ClickEffect::Reset { form }) => doc.queue_reset_form(form, timestamp),
+                None => {}
             }
         }
         DomEventData::KeyDown(event) => {

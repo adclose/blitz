@@ -4,7 +4,9 @@
         const createEvent = globalThis.__blitz_create_event;
         const resetEvent = globalThis.__blitz_init_event;
         delete globalThis.__blitz_create_event;
+        const markEvent = globalThis.__blitz_mark_event;
         delete globalThis.__blitz_init_event;
+        delete globalThis.__blitz_mark_event;
 
         const set = (event, name, value) =>
             Object.defineProperty(event, name, {
@@ -25,10 +27,16 @@
                     throw new TypeError(`${name} constructor requires a type`);
                 }
                 init ??= {};
+                if (typeof init !== "object" && typeof init !== "function") {
+                    throw new TypeError(`The options of a ${name} have to be an object`);
+                }
                 const event = createEvent(String(type), !!init.bubbles, !!init.cancelable);
                 set(event, "composed", !!init.composed);
                 for (const [member, value] of Object.entries(defaults)) {
                     const given = init[member];
+                    if (member === "view" && given != null && given.window !== given) {
+                        throw new TypeError("The view isn't a window");
+                    }
                     set(event, member, given === undefined ? value : given);
                 }
                 return Object.setPrototypeOf(event, new.target.prototype);
@@ -53,7 +61,28 @@
         const phases = { NONE: 0, CAPTURING_PHASE: 1, AT_TARGET: 2, BUBBLING_PHASE: 3 };
         Object.assign(eventProto, phases);
         Object.assign(event.constructor, phases);
+        const initialize = (event, args, members) => {
+            if (args.length === 0) throw new TypeError("The type of the event is missing");
+            const [type, bubbles, cancelable] = args;
+            if (!resetEvent(event, !!cancelable)) return;
+            set(event, "type", String(type));
+            set(event, "bubbles", !!bubbles);
+            set(event, "cancelable", !!cancelable);
+            set(event, "isTrusted", false);
+            set(event, "target", null);
+            members.forEach(([name, value], index) => {
+                const given = args[index + 3];
+                const convert = { number: (it) => Number(it) | 0, string: String, boolean: Boolean }[typeof value];
+                set(event, name, given === undefined ? value : convert ? convert(given) : given);
+            });
+        };
+        // `initMouseEvent()` and so on, with the members after `cancelable`
+        const defineInit = ({ constructor: { prototype } }, name, members) => {
+            const method = { [name](...args) { initialize(this, args, members); } }[name];
+            Object.defineProperty(prototype, name, { value: method, writable: true, configurable: true });
+        };
         eventProto.initEvent = function (type, bubbles = false, cancelable = false) {
+            if (arguments.length === 0) throw new TypeError("The type of the event is missing");
             if (!resetEvent(this, !!cancelable)) return;
             set(this, "type", String(type));
             set(this, "bubbles", !!bubbles);
@@ -68,22 +97,11 @@
                 if (!value) this.preventDefault();
             },
         });
-        Object.defineProperty(eventProto, "cancelBubble", {
-            configurable: true,
-            get() {
-                return false;
-            },
-            set(value) {
-                if (value) this.stopPropagation();
-            },
-        });
-
         const custom = defineEvent("CustomEvent", event, { detail: null });
-        custom.constructor.prototype.initCustomEvent = function (type, bubbles, cancelable, detail) {
-            this.initEvent(type, bubbles, cancelable);
-            set(this, "detail", detail ?? null);
-        };
+        defineInit(custom, "initCustomEvent", [["detail", null]]);
         const ui = defineEvent("UIEvent", event, { view: null, detail: 0 });
+        const uiMembers = [["view", null], ["detail", 0]];
+        defineInit(ui, "initUIEvent", uiMembers);
         const modifiers = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
         const mouse = defineEvent("MouseEvent", ui, {
             ...modifiers, screenX: 0, screenY: 0, clientX: 0, clientY: 0, pageX: 0, pageY: 0,
@@ -93,20 +111,45 @@
         Object.defineProperty(mouse.constructor.prototype, "which", {
             configurable: true, enumerable: true, get() { return this.button + 1; },
         });
+        const flags = ["ctrlKey", "altKey", "shiftKey", "metaKey"].map((name) => [name, false]);
+        defineInit(mouse, "initMouseEvent", [
+            ...uiMembers, ["screenX", 0], ["screenY", 0], ["clientX", 0], ["clientY", 0],
+            ...flags, ["button", 0], ["relatedTarget", null],
+        ]);
         defineEvent("PointerEvent", mouse, {
             pointerId: 0, width: 1, height: 1, pressure: 0, tangentialPressure: 0, tiltX: 0,
             tiltY: 0, twist: 0, pointerType: "", isPrimary: false,
         });
         defineEvent("WheelEvent", mouse, { deltaX: 0, deltaY: 0, deltaZ: 0, deltaMode: 0 });
         defineEvent("DragEvent", mouse, { dataTransfer: null });
-        defineEvent("KeyboardEvent", ui, {
+        const keyboard = defineEvent("KeyboardEvent", ui, {
             ...modifiers, key: "", code: "", location: 0, repeat: false, isComposing: false,
             keyCode: 0, charCode: 0, which: 0,
         });
+        defineInit(keyboard, "initKeyboardEvent", [["view", null], ["key", ""], ["location", 0], ...flags]);
+        const keyLocations = {
+            DOM_KEY_LOCATION_STANDARD: 0, DOM_KEY_LOCATION_LEFT: 1, DOM_KEY_LOCATION_RIGHT: 2,
+            DOM_KEY_LOCATION_NUMPAD: 3,
+        };
+        Object.assign(keyboard.constructor, keyLocations);
+        Object.assign(keyboard.constructor.prototype, keyLocations);
         defineEvent("InputEvent", ui, {
             data: null, inputType: "", isComposing: false, dataTransfer: null,
         });
-        defineEvent("CompositionEvent", ui, { data: "" });
+        const composition = defineEvent("CompositionEvent", ui, { data: "" });
+        defineInit(composition, "initCompositionEvent", [["view", null], ["data", ""]]);
+        const text = defineEvent("TextEvent", ui, { data: "" });
+        defineInit(text, "initTextEvent", [["view", null], ["data", "undefined"]]);
+        const beforeUnload = defineEvent("BeforeUnloadEvent", event, {});
+        const returnValues = new WeakMap();
+        Object.defineProperty(beforeUnload.constructor.prototype, "returnValue", {
+            configurable: true, enumerable: true,
+            get() { return returnValues.get(this) ?? ""; },
+            set(value) {
+                returnValues.set(this, String(value));
+                this.preventDefault();
+            },
+        });
         defineEvent("FocusEvent", ui, { relatedTarget: null });
         defineEvent("TouchEvent", ui, {
             ...modifiers, touches: [], targetTouches: [], changedTouches: [],
@@ -123,14 +166,20 @@
         defineEvent("ErrorEvent", event, {
             message: "", filename: "", lineno: 0, colno: 0, error: undefined,
         });
-        defineEvent("MessageEvent", event, {
+        const message = defineEvent("MessageEvent", event, {
             data: null, origin: "", lastEventId: "", source: null, ports: [],
         });
+        defineInit(message, "initMessageEvent", [
+            ["data", null], ["origin", ""], ["lastEventId", ""], ["source", null], ["ports", []],
+        ]);
         defineEvent("CloseEvent", event, { wasClean: false, code: 0, reason: "" });
         defineEvent("PopStateEvent", event, { state: null });
-        defineEvent("StorageEvent", event, {
+        const storage = defineEvent("StorageEvent", event, {
             key: null, oldValue: null, newValue: null, url: "", storageArea: null,
         });
+        defineInit(storage, "initStorageEvent", [
+            ["key", null], ["oldValue", null], ["newValue", null], ["url", ""], ["storageArea", null],
+        ]);
         defineEvent("HashChangeEvent", event, { oldURL: "", newURL: "" });
         defineEvent("PromiseRejectionEvent", event, { promise: null, reason: undefined });
         defineEvent("ToggleEvent", event, { oldState: "", newState: "" });
@@ -143,32 +192,51 @@
                 customevent: "CustomEvent", uievent: "UIEvent", uievents: "UIEvent",
                 mouseevent: "MouseEvent", mouseevents: "MouseEvent", focusevent: "FocusEvent",
                 keyboardevent: "KeyboardEvent", messageevent: "MessageEvent",
+                beforeunloadevent: "BeforeUnloadEvent", compositionevent: "CompositionEvent",
+                dragevent: "DragEvent", hashchangeevent: "HashChangeEvent",
+                storageevent: "StorageEvent", textevent: "TextEvent",
             };
             const constructor = globalThis[names[String(name).toLowerCase()]];
             if (!constructor) throw new DOMException("Unknown event interface", "NotSupportedError");
-            return new constructor("");
+            const created = new constructor("");
+            markEvent(created, true);
+            return created;
         };
 
         // Targets that aren't nodes. Nodes and the window have native implementations.
         const listenersOf = new WeakMap();
         const captureOf = (options) =>
             typeof options === "object" && options !== null ? !!options.capture : !!options;
+        const checkCallback = (callback) => {
+            if (callback != null && typeof callback !== "function" && typeof callback !== "object") {
+                throw new TypeError("The callback is neither a function nor an object");
+            }
+        };
+        const signalOf = (options) => {
+            const signal = options?.signal;
+            if (signal !== undefined && !(signal instanceof AbortSignal)) {
+                throw new TypeError("The signal isn't an AbortSignal");
+            }
+            return signal;
+        };
         globalThis.EventTarget = class EventTarget {
             constructor() {
                 listenersOf.set(this, []);
             }
             addEventListener(type, callback, options) {
-                if (callback == null) return;
-                const signal = options?.signal;
-                if (signal?.aborted) return;
+                checkCallback(callback);
                 type = String(type);
                 const capture = captureOf(options);
+                const once = !!options?.once;
+                const passive = !!options?.passive;
+                const signal = signalOf(options);
+                if (callback == null || signal?.aborted) return;
                 const listeners = listenersOf.get(this);
                 const exists = listeners.some((listener) =>
                     listener.type === type && listener.callback === callback &&
                     listener.capture === capture);
                 if (exists) return;
-                listeners.push({ type, callback, capture, once: !!options?.once });
+                listeners.push({ type, callback, capture, once, passive });
                 signal?.addEventListener("abort", () => {
                     this.removeEventListener(type, callback, options);
                 });
@@ -187,16 +255,11 @@
         // passes on the way down, and on the way up if it bubbles.
         dispatchAlong = (path, event, onError = reportError) => {
             const [target] = path;
-            let isStopped = false;
             let isStoppedNow = false;
-            const { stopPropagation, stopImmediatePropagation } = event;
+            const { stopImmediatePropagation } = event;
             set(event, "target", target);
-            set(event, "stopPropagation", function () {
-                isStopped = true;
-                stopPropagation.call(this);
-            });
             set(event, "stopImmediatePropagation", function () {
-                isStopped = isStoppedNow = true;
+                isStoppedNow = true;
                 stopImmediatePropagation.call(this);
             });
             const visit = (current, phase, capture) => {
@@ -205,7 +268,11 @@
                 const call = (callback) => {
                     try {
                         if (typeof callback === "function") return callback.call(current, event);
-                        callback.handleEvent(event);
+                        const { handleEvent } = callback;
+                        if (typeof handleEvent !== "function") {
+                            throw new TypeError("handleEvent isn't a function");
+                        }
+                        handleEvent.call(callback, event);
                     } catch (error) {
                         onError(error);
                     }
@@ -214,18 +281,20 @@
                 for (const listener of [...listeners]) {
                     if (listener.type !== event.type || listener.capture !== capture || !listeners.includes(listener)) continue;
                     if (listener.once) listeners.splice(listeners.indexOf(listener), 1);
+                    if (listener.passive) set(event, "preventDefault", () => {});
                     call(listener.callback);
+                    if (listener.passive) delete event.preventDefault;
                     if (isStoppedNow) return;
                 }
                 const handler = capture ? null : current[`on${event.type}`];
                 if (typeof handler === "function") call(handler);
             };
-            for (let i = path.length - 1; i >= 0 && !isStopped; i--) visit(path[i], i === 0 ? 2 : 1, true);
-            for (let i = 0; i < path.length && !isStopped; i++) {
+            for (let i = path.length - 1; i >= 0 && !event.cancelBubble; i--) visit(path[i], i === 0 ? 2 : 1, true);
+            for (let i = 0; i < path.length && !event.cancelBubble; i++) {
                 if (i === 0 || event.bubbles) visit(path[i], i === 0 ? 2 : 3, false);
             }
-            delete event.stopPropagation;
             delete event.stopImmediatePropagation;
+            markEvent(event, false);
             set(event, "currentTarget", null);
             set(event, "eventPhase", 0);
             return !event.defaultPrevented;
@@ -244,7 +313,8 @@
             const add = target.addEventListener;
             const remove = target.removeEventListener;
             target.addEventListener = function (type, callback, options) {
-                const signal = options?.signal;
+                checkCallback(callback);
+                const signal = signalOf(options);
                 if (signal?.aborted) return;
                 add.call(this, type, callback, options);
                 signal?.addEventListener("abort", () => {

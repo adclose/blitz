@@ -1,4 +1,4 @@
-use crate::Document;
+use crate::{ClickSource, Document};
 use blitz_traits::events::{
     BlitzClipboardEvent, BlitzDragDataStoreMode, BlitzDragEvent, BlitzDragOperation,
     BlitzPointerEvent, DomEvent, DomEventData, EventDispatchSource, EventState, Point,
@@ -569,7 +569,11 @@ impl<'doc, Handler: EventHandler> EventDriver<'doc, Handler> {
     fn dispatch_event(&mut self, mut event: DomEvent) {
         let is_click = matches!(event.data, DomEventData::Click(_));
         let click_state = is_click
-            .then(|| self.doc.inner_mut().begin_click(event.target))
+            .then(|| {
+                self.doc
+                    .inner_mut()
+                    .begin_click(event.target, ClickSource::User)
+            })
             .flatten();
 
         let event_state = self.run_handler_event(&mut event, EventState::default());

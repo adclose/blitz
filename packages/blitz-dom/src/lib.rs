@@ -162,7 +162,8 @@ pub use style::media_queries::MediaType;
 pub use style::stylist::RegisterCustomPropertyResult;
 pub type SelectorList = selectors::SelectorList<style::selector_parser::SelectorImpl>;
 pub use events::{
-    ClickState, ControlPart, EventDriver, EventHandler, NoopEventHandler, range_thumb_radius,
+    ClickEffect, ClickSource, ClickState, ControlPart, EventDriver, EventHandler, NoopEventHandler,
+    range_thumb_radius,
 };
 pub use html::{DummyHtmlParserProvider, HtmlParserProvider};
 pub use layout::table::TableContext;

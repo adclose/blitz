@@ -29,6 +29,12 @@ pub(crate) struct EventRef {
     pub stopped_immediate: Cell<bool>,
     #[unsafe_ignore_trace]
     pub dispatching: Cell<bool>,
+    /// Whether this comes from `createEvent()` and hasn't got a type so far
+    #[unsafe_ignore_trace]
+    pub is_uninitialized: Cell<bool>,
+    /// Whether the listener that runs has promised not to prevent the default action
+    #[unsafe_ignore_trace]
+    pub is_in_passive_listener: Cell<bool>,
     /// Whether promise jobs run after each listener
     #[unsafe_ignore_trace]
     pub runs_jobs: Cell<bool>,
@@ -39,7 +45,7 @@ pub(crate) struct EventRef {
 
 impl EventRef {
     pub(crate) fn prevent_default(&self) {
-        if self.cancelable.get() {
+        if self.cancelable.get() && !self.is_in_passive_listener.get() {
             self.prevented.set(true);
         }
     }
@@ -60,6 +66,13 @@ pub(crate) fn init_event_proto(proto: &JsObject, context: &mut Context) {
         "defaultPrevented",
         Some(default_prevented),
         None,
+        context,
+    );
+    define_accessor(
+        proto,
+        "cancelBubble",
+        Some(cancel_bubble),
+        Some(set_cancel_bubble),
         context,
     );
     // `Event.getModifierState(key)`. React's synthetic keyboard/mouse events
@@ -183,6 +196,18 @@ fn stop_immediate_propagation(this: &JsValue, _: &[JsValue], _: &mut Context) ->
     Ok(JsValue::undefined())
 }
 
+fn cancel_bubble(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let is_stopped = event_ref(this, |event| event.stopped.get());
+    Ok(JsValue::from(is_stopped.unwrap_or(false)))
+}
+
+fn set_cancel_bubble(this: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    if args.first().is_some_and(JsValue::to_boolean) {
+        event_ref(this, |event| event.stopped.set(true));
+    }
+    Ok(JsValue::undefined())
+}
+
 fn default_prevented(this: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(
         event_ref(this, |event| event.prevented.get()).unwrap_or(false),
@@ -220,6 +245,8 @@ pub(crate) fn create_event_at(
             stopped: Cell::default(),
             stopped_immediate: Cell::default(),
             dispatching: Cell::default(),
+            is_uninitialized: Cell::default(),
+            is_in_passive_listener: Cell::default(),
             runs_jobs: Cell::default(),
             path: RefCell::default(),
         },
@@ -267,10 +294,27 @@ pub(crate) fn init_script_event(
             event.prevented.set(false);
             event.stopped.set(false);
             event.stopped_immediate.set(false);
+            event.is_uninitialized.set(false);
         }
         event.dispatching.get()
     });
     Ok(JsValue::from(is_dispatching == Some(false)))
+}
+
+/// `__blitz_mark_event(event, isUninitialized)`: for `createEvent()`, and for the end of a
+/// dispatch to targets that aren't nodes
+pub(crate) fn mark_script_event(
+    _: &JsValue,
+    args: &[JsValue],
+    _: &mut Context,
+) -> JsResult<JsValue> {
+    let is_uninitialized = args.get(1).is_some_and(JsValue::to_boolean);
+    event_ref(args.first().unwrap_or(&JsValue::undefined()), |event| {
+        event.is_uninitialized.set(is_uninitialized);
+        event.stopped.set(false);
+        event.stopped_immediate.set(false);
+    });
+    Ok(JsValue::undefined())
 }
 
 /// Make `event` an instance of the interface `name` (a global defined by the bootstrap

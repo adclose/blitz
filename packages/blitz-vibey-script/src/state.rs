@@ -71,6 +71,8 @@ pub(crate) struct Listener {
     pub callback: Option<JsObject>,
     pub capture: bool,
     pub once: bool,
+    /// Whether it can't prevent the default action. Without a choice, this depends on the target.
+    pub passive: Option<bool>,
 }
 
 impl Listener {
@@ -81,23 +83,25 @@ impl Listener {
     ) -> JsResult<Option<(String, Self)>> {
         let event_type =
             crate::dom::to_rust_string(args.first().unwrap_or(&JsValue::undefined()), context)?;
-        let Some(callback) = args.get(1).and_then(JsValue::as_object) else {
-            return Ok(None);
-        };
         let mut listener = Self {
-            callback: Some(callback),
+            callback: args.get(1).and_then(JsValue::as_object),
             capture: false,
             once: false,
+            passive: None,
         };
+        // Pages find out by getters which options there are, without a callback.
         match args.get(2).map(|options| (options, options.as_object())) {
             Some((_, Some(options))) => {
                 listener.capture = options.get(js_string!("capture"), context)?.to_boolean();
                 listener.once = options.get(js_string!("once"), context)?.to_boolean();
+                let passive = options.get(js_string!("passive"), context)?;
+                listener.passive = (!passive.is_undefined()).then(|| passive.to_boolean());
             }
             Some((options, None)) => listener.capture = options.to_boolean(),
             None => {}
         }
-        Ok(Some((event_type, listener)))
+        let has_callback = listener.callback.is_some();
+        Ok(has_callback.then_some((event_type, listener)))
     }
 
     pub(crate) fn of_handler() -> Self {
@@ -105,6 +109,7 @@ impl Listener {
             callback: None,
             capture: false,
             once: false,
+            passive: Some(false),
         }
     }
 

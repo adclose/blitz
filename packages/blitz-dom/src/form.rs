@@ -134,6 +134,13 @@ impl BaseDocument {
         .is_some_and(|method| method.eq_ignore_ascii_case("dialog"))
     }
 
+    /// The user has tried to submit a form, so that its controls match `:user-invalid`.
+    pub fn show_validity_of_form(&mut self, form_id: NodeId) {
+        for control in self.controls_of_form(form_id) {
+            self.show_user_validity(control);
+        }
+    }
+
     /// Whether the controls of a form have valid values. If not, the user is told so.
     fn check_before_submitting(
         &mut self,
@@ -158,9 +165,7 @@ impl BaseDocument {
                     .is_some_and(|validity| !validity.is_valid())
         };
         let invalid: Vec<_> = TreeTraverser::new(self).filter(is_invalid).collect();
-        for control in self.controls_of_form(form_id) {
-            self.show_user_validity(control);
-        }
+        self.show_validity_of_form(form_id);
         for (index, &control) in invalid.iter().enumerate() {
             let event = BlitzInvalidEvent {
                 is_reported: index == 0,
@@ -398,6 +403,12 @@ impl BaseDocument {
                 query.push_str("body=");
                 query.push_str(&body);
                 parsed_action.set_query(Some(&query));
+            }
+            ("javascript", _) => {
+                let event = crate::document::DocumentEvent::ScriptUrl(parsed_action);
+                let _ = self.tx.send(event);
+                self.shell_provider.request_redraw();
+                return;
             }
             _ => {
                 #[cfg(feature = "tracing")]

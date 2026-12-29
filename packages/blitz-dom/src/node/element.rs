@@ -1182,8 +1182,10 @@ impl ElementData {
     pub fn is_submit_button(&self) -> bool {
         match self.name.local {
             local_name!("button") => match self.attr(local_name!("type")) {
-                Some(ty) => ty == "submit",
-                None => {
+                Some(ty) if ty.eq_ignore_ascii_case("submit") => true,
+                Some(ty) if ty.eq_ignore_ascii_case("reset") => false,
+                Some(ty) if ty.eq_ignore_ascii_case("button") => false,
+                _ => {
                     !self.has_attr(LocalName::from("command"))
                         && !self.has_attr(LocalName::from("commandfor"))
                 }

@@ -236,6 +236,12 @@ pub(super) fn register_globals(ctx: &DomCtx, context: &mut Context) {
         2,
         crate::dom::event::init_script_event,
     );
+    register_global_fn(
+        context,
+        "__blitz_mark_event",
+        2,
+        crate::dom::event::mark_script_event,
+    );
 
     // Embedder message channel (see `ScriptDocument::take_messages`)
     register_global_fn(context, "__blitz_send_message", 1, window::send_message);

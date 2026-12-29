@@ -1071,10 +1071,21 @@ fn add_event_listener(
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
     let node_id = this_node_id(this)?;
-    if let Some((event_type, listener)) = Listener::from_args(args, context)? {
+    if let Some((event_type, mut listener)) = Listener::from_args(args, context)? {
         if let Some(event) = event_handlers::handled_event(&event_type) {
             event_handlers::find_attribute(&ctx, EventTarget::Node(node_id), event);
         }
+        let is_passive = || {
+            crate::runtime::is_passive_by_default(&event_type) && {
+                let doc = ctx.doc.borrow();
+                node_id == doc.root_node().id
+                    || doc
+                        .try_root_element()
+                        .is_some_and(|root| root.id == node_id)
+                    || doc.find_body_node().is_some_and(|body| body.id == node_id)
+            }
+        };
+        listener.passive.get_or_insert_with(is_passive);
         let mut state = ctx.state.borrow_mut();
         let listeners = state.node_listeners.entry(node_id).or_default();
         listener.add_to(listeners.entry(event_type).or_default());

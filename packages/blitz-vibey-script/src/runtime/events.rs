@@ -1,6 +1,6 @@
 //! Event dispatch, window listeners, and uncaught exception reporting.
 
-use blitz_dom::NodeId;
+use blitz_dom::{ClickEffect, ClickSource, NodeId};
 use blitz_traits::events::{DomEvent, EventState};
 use boa_engine::object::JsObject;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, js_string};
@@ -180,7 +180,7 @@ impl ScriptRuntime {
                 let mut chain = chain.iter();
                 chain.any(|node_id| handlers::has_attribute(&doc, *node_id, event))
             });
-            registry_hit || may_be_elsewhere || has_attribute
+            registry_hit || may_be_elsewhere || has_attribute || legacy_event_name(name).is_some()
         };
         if !may_have_listeners {
             return false;
@@ -267,16 +267,27 @@ impl ScriptRuntime {
     }
 }
 
+/// Whether listeners for the whole page don't keep it from scrolling, unless they say that they do.
+/// <https://dom.spec.whatwg.org/#default-passive-value>
+pub(crate) fn is_passive_by_default(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "touchstart" | "touchmove" | "wheel" | "mousewheel"
+    )
+}
+
 pub(super) fn window_add_event_listener(
     _: &JsValue,
     args: &[JsValue],
     context: &mut Context,
 ) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;
-    if let Some((event_type, listener)) = Listener::from_args(args, context)? {
+    if let Some((event_type, mut listener)) = Listener::from_args(args, context)? {
         if let Some(event) = handlers::handled_event(&event_type) {
             handlers::find_attribute(&ctx, EventTarget::Window, event);
         }
+        let is_passive = || is_passive_by_default(&event_type);
+        listener.passive.get_or_insert_with(is_passive);
         let mut state = ctx.state.borrow_mut();
         let listeners = state.window_listeners.entry(event_type).or_default();
         listener.add_to(listeners);
@@ -399,6 +410,17 @@ impl EventPath {
     }
 }
 
+/// <https://dom.spec.whatwg.org/#concept-event-listener-invoke>
+fn legacy_event_name(name: &str) -> Option<&'static str> {
+    match name {
+        "animationstart" => Some("webkitAnimationStart"),
+        "animationend" => Some("webkitAnimationEnd"),
+        "animationiteration" => Some("webkitAnimationIteration"),
+        "transitionend" => Some("webkitTransitionEnd"),
+        _ => None,
+    }
+}
+
 /// Dispatch an event along `path`, and to the window if `with_window` is set. The window is the
 /// target itself if the path is empty. Returns whether any listener was called.
 ///
@@ -454,6 +476,10 @@ pub(crate) fn dispatch(
         .filter(|(depth, _)| bubbles || is_target(*depth))
         .map(|(depth, target)| (depth, target, false));
     let mut seen_targets = None;
+    let name_of_event = name;
+    let is_trusted = event.get(js_string!("isTrusted"), context);
+    let is_trusted = is_trusted.is_ok_and(|is_trusted| is_trusted.to_boolean());
+    let legacy_name = legacy_event_name(name).filter(|_| is_trusted);
     for (depth, &target, is_capturing) in capturing.chain(bubbling) {
         if has_flag(event, |event| event.stopped.get()) {
             break;
@@ -474,7 +500,15 @@ pub(crate) fn dispatch(
                 }
             }
         }
-        any_called |= call_listeners(ctx, context, target, is_capturing, phase, event, name);
+        let is_called = call_listeners(ctx, context, target, is_capturing, phase, event, name);
+        any_called |= is_called;
+        // Old pages listen for what these events were called before.
+        if let Some(legacy_name) = legacy_name.filter(|_| !is_called) {
+            crate::dom::define_value(event, "type", js_str(legacy_name), context);
+            let name = legacy_name;
+            any_called |= call_listeners(ctx, context, target, is_capturing, phase, event, name);
+            crate::dom::define_value(event, "type", js_str(name_of_event), context);
+        }
     }
 
     if path.has_shadow_trees && !path.nodes.is_empty() {
@@ -591,6 +625,8 @@ fn call_listeners(
         if is_registered != Some(true) {
             continue;
         }
+        let is_passive = listener.passive == Some(true);
+        set_flag(event, |event| event.is_in_passive_listener.set(is_passive));
         let result = if let Some(callback) = &listener.callback {
             any_called = true;
             if callback.is_callable() {
@@ -598,12 +634,14 @@ fn call_listeners(
             } else {
                 callback
                     .get(js_string!("handleEvent"), context)
-                    .and_then(|method| match method.as_object() {
+                    .and_then(|method| match method.as_callable() {
                         Some(method) => {
                             let this = callback.clone().into();
                             method.call(&this, std::slice::from_ref(&arg), context)
                         }
-                        None => Ok(JsValue::undefined()),
+                        None => Err(JsNativeError::typ()
+                            .with_message("handleEvent isn't a function")
+                            .into()),
                     })
             }
         } else {
@@ -614,6 +652,7 @@ fn call_listeners(
             any_called = true;
             call_handler(&handler, &current_target, event, name, context)
         };
+        set_flag(event, |event| event.is_in_passive_listener.set(false));
         if let Err(error) = result {
             report_js_error(ctx, context, "event listener", &error);
         }
@@ -686,8 +725,10 @@ pub(crate) fn dispatch_event_with(
         .and_then(JsValue::as_object)
         .filter(|event| event.downcast_ref::<EventRef>().is_some())
         .ok_or_else(|| JsNativeError::typ().with_message("The argument is not an Event"))?;
-    if has_flag(&event, |event| event.dispatching.get()) {
-        let message = "The event is already being dispatched";
+    if has_flag(&event, |event| {
+        event.dispatching.get() || event.is_uninitialized.get()
+    }) {
+        let message = "The event is already being dispatched, or has no type";
         return Err(crate::dom::dom_exception(
             context,
             "InvalidStateError",
@@ -720,7 +761,8 @@ pub(crate) fn dispatch_event_with(
             .as_number()
             .is_some();
     let clicked = node_id.filter(|_| is_click);
-    let click_state = clicked.and_then(|node_id| ctx.doc.borrow_mut().begin_click(node_id));
+    let source = ClickSource::Script { bubbles };
+    let click_state = clicked.and_then(|node_id| ctx.doc.borrow_mut().begin_click(node_id, source));
 
     // The `load` event of an element doesn't reach the window.
     let with_window = path.reaches_window && (name != "load" || path.nodes.is_empty());
@@ -736,19 +778,56 @@ pub(crate) fn dispatch_event_with(
             ctx.doc.borrow_mut().cancel_click(state);
         }
     } else if let Some(node_id) = clicked {
-        let control = ctx
+        let effect = ctx
             .doc
             .borrow_mut()
-            .activate_by_script(node_id, click_state);
-        if let Some(control) = control {
-            let control = node_wrapper(&ctx, control, context);
-            let click = control.get(js_string!("click"), context)?;
-            if let Some(click) = click.as_callable() {
-                click.call(&control.into(), &[], context)?;
-            }
+            .activate_by_script(node_id, bubbles, click_state);
+        if let Some(effect) = effect {
+            finish_click(&ctx, effect, context)?;
         }
     }
     Ok(JsValue::from(!prevented))
+}
+
+/// Do what a click by a script leads to.
+fn finish_click(ctx: &DomCtx, effect: ClickEffect, context: &mut Context) -> JsResult<()> {
+    // Not what the page has defined on the element, or the control of a form with this name
+    let call =
+        |node: NodeId, interface: &str, name: &str, args: &[JsValue], context: &mut Context| {
+            let proto = {
+                let state = ctx.state.borrow();
+                let interfaces = &state.protos().interfaces.all;
+                let interface = interfaces.iter().find(|(other, ..)| *other == interface);
+                interface.map(|(_, proto, _)| proto.clone())
+            };
+            let Some(proto) = proto else { return Ok(()) };
+            let method = proto.get(JsString::from(name), context)?;
+            if let Some(method) = method.as_callable() {
+                let this = node_wrapper(ctx, node, context).into();
+                method.call(&this, args, context)?;
+            }
+            Ok(())
+        };
+    match effect {
+        ClickEffect::Label(control) => call(control, "HTMLElement", "click", &[], context),
+        ClickEffect::Submit { form, submitter } => {
+            let submitter = node_wrapper(ctx, submitter, context).into();
+            let args = [submitter];
+            call(form, "HTMLFormElement", "requestSubmit", &args, context)
+        }
+        ClickEffect::Reset { form } => call(form, "HTMLFormElement", "reset", &[], context),
+        ClickEffect::Changed(control) => {
+            for (name, is_composed) in [("input", true), ("change", false)] {
+                let path = EventPath::new(ctx, control, None, is_composed);
+                let target: JsValue = node_wrapper(ctx, control, context).into();
+                let event = create_event(ctx, name, true, false, &target, context);
+                crate::dom::define_value(&event, "composed", is_composed.into(), context);
+                let with_window = path.reaches_window;
+                dispatch(ctx, context, &path, with_window, &event, name, true);
+            }
+            Ok(())
+        }
+    }
 }
 
 /// Tell an element that what it shows has been loaded.

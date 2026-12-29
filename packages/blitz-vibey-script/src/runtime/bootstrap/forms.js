@@ -2,7 +2,7 @@
     let controlsOf;
     {
         const [optionsOf, selectedOptionsOf, setSelectedIndex, isSelected, setSelected, gauge,
-            submit, reset] = __blitz_forms;
+            submit, reset, showValidity] = __blitz_forms;
         const fail = (name, message) => { throw new DOMException(message, name); };
         const listed = "button, fieldset, input, object, output, select, textarea";
         const labelable = "button, input:not([type=hidden i]), meter, output, progress, select, textarea";
@@ -38,7 +38,10 @@
                     if (submitter.form !== this) fail("NotFoundError", "The button is of another form");
                 }
                 if (!this.isConnected) return;
-                if (!submitter?.formNoValidate && !validate(this)) return;
+                if (!submitter?.formNoValidate && !this.noValidate) {
+                    showValidity(this);
+                    if (!validate(this)) return;
+                }
                 const event = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter });
                 if (this.dispatchEvent(event)) submit(this, submitter ?? this);
             },
@@ -121,9 +124,11 @@
                 const options = optionsOf(this);
                 for (const option of options.slice(length)) option.remove();
                 if (length > 100000) return;
+                const added = this.ownerDocument.createDocumentFragment();
                 for (let i = options.length; i < length; i++) {
-                    this.append(this.ownerDocument.createElement("option"));
+                    added.append(this.ownerDocument.createElement("option"));
                 }
+                if (length > options.length) this.append(added);
             },
             get type() { return this.multiple ? "select-multiple" : "select-one"; },
             item(index) { return this.options.item(index); },

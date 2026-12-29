@@ -15,7 +15,16 @@ pub(crate) const FUNCTIONS: &[NativeFnPtr] = &[
     gauge,
     submit,
     reset,
+    show_validity,
 ];
+
+/// `(form)`: what is wrong with its controls is shown from now on.
+fn show_validity(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let ctx = dom_ctx(context)?;
+    let form = this_node_id(args.get_or_undefined(0))?;
+    ctx.doc.borrow_mut().show_validity_of_form(form);
+    Ok(JsValue::undefined())
+}
 
 fn nodes(ids: Vec<NodeId>, context: &mut Context) -> JsResult<JsValue> {
     let ctx = dom_ctx(context)?;

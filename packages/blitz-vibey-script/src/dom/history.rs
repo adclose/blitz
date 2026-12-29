@@ -91,10 +91,19 @@ impl ScriptRuntime {
         true
     }
 
-    /// Follow the links to other parts of the document that the user has clicked.
+    /// Follow the links to other parts of the document that the user has clicked, and run the
+    /// scripts in links.
     pub fn go_to_clicked_fragments(&mut self) {
         let urls = self.ctx.doc.borrow_mut().take_clicked_fragments();
         for url in urls {
+            if url.scheme() == "javascript" {
+                if self.ctx.frame.allows_scripts {
+                    let code =
+                        percent_encoding::percent_decode_str(&url[url::Position::BeforePath..]);
+                    self.eval(&code.decode_utf8_lossy(), "javascript: link");
+                }
+                continue;
+            }
             let url = JsString::from(url.as_str()).into();
             let name = "__blitz_go_to_fragment";
             if let Err(error) = super::call_js_helper(name, &[url], &mut self.context) {

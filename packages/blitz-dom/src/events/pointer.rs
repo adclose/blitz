@@ -21,8 +21,9 @@ use keyboard_types::Modifiers;
 use crate::{
     BaseDocument, FocusSource,
     events::resizer::ResizeDragState,
-    node::{ScrollbarRef, SpecialElementData},
+    node::{ElementData, ScrollbarRef, SpecialElementData},
     scrolling::{FlingState, ScrollAnimationState},
+    validity::input_type,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -704,15 +705,14 @@ pub(crate) fn handle_pointerup(
 }
 
 impl BaseDocument {
-    /// Do what clicking an element does, such as following a link, for a click by a script.
+    /// Do what a click by a script on `target` does, unless its handlers have prevented that.
     /// `state` is what [`Self::begin_click`] has returned.
-    ///
-    /// If the element is in a label, returns the labeled control, which has to be clicked too.
     pub fn activate_by_script(
         &mut self,
         target: NodeId,
+        bubbles: bool,
         state: Option<ClickState>,
-    ) -> Option<NodeId> {
+    ) -> Option<ClickEffect> {
         self.get_node(target)?;
         let event = BlitzPointerEvent {
             id: BlitzPointerId::MOUSE,
@@ -733,9 +733,10 @@ impl BaseDocument {
             active_pointers: Default::default(),
         };
         let click_count = std::mem::replace(&mut self.click_count, 1);
-        let control = handle_click(self, target, &event, state, self.frame_time());
+        let source = ClickSource::Script { bubbles };
+        let effect = handle_click(self, target, &event, source, state, self.frame_time());
         self.click_count = click_count;
-        control
+        effect
     }
 
     /// A click checks a checkbox or radio button before the handlers of the event run, so that
@@ -743,10 +744,23 @@ impl BaseDocument {
     /// [`Self::cancel_click`].
     ///
     /// See <https://html.spec.whatwg.org/#the-input-element:legacy-pre-activation-behavior>
-    pub fn begin_click(&mut self, target: NodeId) -> Option<ClickState> {
+    pub fn begin_click(&mut self, target: NodeId, source: ClickSource) -> Option<ClickState> {
+        let bubbles = source != ClickSource::Script { bubbles: false };
+        let target = self.activation_target(target, bubbles)?;
+        let el = self.get_node(target)?.element_data()?;
+        if el.checkbox_input_checked().is_none() {
+            if el.name.local != local_name!("input")
+                || !matches!(&*input_type(el), "checkbox" | "radio")
+            {
+                return None;
+            }
+            // It hasn't been in the document.
+            let is_checked = self.control_checked(target);
+            self.set_control_checked(target, is_checked);
+        }
         let el = self.get_node(target)?.element_data()?;
         let was_checked = el.checkbox_input_checked()?;
-        if el.is_disabled() {
+        if el.is_disabled() && source == ClickSource::User {
             return None;
         }
         let was_indeterminate = el.element_state.contains(ElementState::INDETERMINATE);
@@ -775,6 +789,34 @@ impl BaseDocument {
         })
     }
 
+    /// The innermost element with an activation behavior that a click on `target` reaches
+    fn activation_target(&self, target: NodeId, bubbles: bool) -> Option<NodeId> {
+        let mut next = Some(target);
+        while let Some(node) = next.and_then(|id| self.get_node(id)) {
+            if node
+                .element_data()
+                .is_some_and(|el| self.can_be_activated(node.id, el))
+            {
+                return Some(node.id);
+            }
+            next = node.flat_parent().filter(|_| bubbles);
+        }
+        None
+    }
+
+    fn can_be_activated(&self, node_id: NodeId, el: &ElementData) -> bool {
+        match el.name.local {
+            local_name!("input") => matches!(
+                &*input_type(el),
+                "button" | "checkbox" | "color" | "file" | "image" | "radio" | "reset" | "submit"
+            ),
+            local_name!("a") | local_name!("area") => el.has_attr(local_name!("href")),
+            local_name!("button") | local_name!("summary") => true,
+            local_name!("label") => self.labeled_control(node_id).is_some(),
+            _ => false,
+        }
+    }
+
     /// The default action of a click has been prevented.
     pub fn cancel_click(&mut self, state: ClickState) {
         self.set_checked_state(state.node_id, state.was_checked, state.was_indeterminate);
@@ -798,28 +840,51 @@ impl BaseDocument {
         });
     }
 
-    /// Tell a checkbox or radio button that the user has clicked it, unless that did nothing.
-    fn finish_click(&mut self, state: ClickState, timestamp: Timestamp) {
-        let node_id = state.node_id;
-        let node = self.get_node(node_id);
-        let is_checked = node
-            .and_then(|node| node.element_data())
-            .and_then(|el| el.checkbox_input_checked());
-        let is_radio = node.is_some_and(|node| node.attr(local_name!("type")) == Some("radio"));
-        let Some(is_checked) = is_checked else {
-            return;
+    /// Whether a click on a checkbox or radio button has changed something
+    fn is_changed_by(&self, state: &ClickState) -> bool {
+        let Some(node) = self.get_node(state.node_id) else {
+            return false;
         };
-        if !(is_radio && state.was_checked) {
-            let value = is_checked.to_string();
-            let input = DomEventData::Input(BlitzInputEvent {
-                value: value.clone(),
-            });
-            self.queue_ua_event(node_id, input, timestamp);
-            let change = DomEventData::Change(BlitzInputEvent { value });
-            self.queue_ua_event(node_id, change, timestamp);
-        }
-        self.set_focus_to_with_source_at(node_id, FocusSource::Pointer, timestamp);
+        let is_radio = node
+            .attr(local_name!("type"))
+            .is_some_and(|ty| ty.eq_ignore_ascii_case("radio"));
+        node.flags.is_in_document() && !(is_radio && state.was_checked)
     }
+
+    /// Queue the events of a control that the user has changed by a click.
+    pub(crate) fn queue_change_by_click(&mut self, node_id: NodeId, timestamp: Timestamp) {
+        let value = self.control_checked(node_id).to_string();
+        let input = DomEventData::Input(BlitzInputEvent {
+            value: value.clone(),
+        });
+        self.queue_ua_event(node_id, input, timestamp);
+        let change = DomEventData::Change(BlitzInputEvent { value });
+        self.queue_ua_event(node_id, change, timestamp);
+    }
+}
+
+/// Who has clicked
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClickSource {
+    User,
+    Script { bubbles: bool },
+}
+
+/// What a click does apart from what has already happened. For scripts, this has to be done before
+/// they go on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClickEffect {
+    /// The control that has to be clicked as well since this was a click on its label
+    Label(NodeId),
+    /// This checkbox or radio button has changed.
+    Changed(NodeId),
+    Submit {
+        form: NodeId,
+        submitter: NodeId,
+    },
+    Reset {
+        form: NodeId,
+    },
 }
 
 /// How a checkbox or radio button was before a click on it
@@ -831,17 +896,18 @@ pub struct ClickState {
     previous_radio: Option<NodeId>,
 }
 
-/// The default action of a click. Returns the control that has to be clicked as well if this was a
-/// click on its label.
+/// The default action of a click
 pub(crate) fn handle_click(
     doc: &mut BaseDocument,
     target: NodeId,
     event: &BlitzPointerEvent,
+    source: ClickSource,
     mut state: Option<ClickState>,
     timestamp: Timestamp,
-) -> Option<NodeId> {
+) -> Option<ClickEffect> {
     let double_click_event = event.clone();
-    let mut labeled_control = None;
+    let mut effect = None;
+    let bubbles = source != ClickSource::Script { bubbles: false };
 
     let mut maybe_node_id = Some(target);
     'matched: {
@@ -852,9 +918,20 @@ pub(crate) fn handle_click(
             };
 
             let Some(el) = maybe_element else {
-                maybe_node_id = doc.nodes[node_id].flat_parent();
+                maybe_node_id = doc.nodes[node_id].flat_parent().filter(|_| bubbles);
                 continue;
             };
+
+            // This has been changed already, even if the handlers have disabled it.
+            if let Some(state) = state.take_if(|state| state.node_id == node_id) {
+                if doc.is_changed_by(&state) {
+                    effect = Some(ClickEffect::Changed(node_id));
+                }
+                if source == ClickSource::User {
+                    doc.set_focus_to_with_source_at(node_id, FocusSource::Pointer, timestamp);
+                }
+                break 'matched;
+            }
 
             let disabled = el.is_disabled();
             if disabled {
@@ -862,9 +939,8 @@ pub(crate) fn handle_click(
             }
 
             if el.is_reset_button() {
-                if let Some(form_owner) = doc.controls_to_form.get(&node_id).copied() {
-                    doc.queue_reset_form(form_owner, timestamp);
-                }
+                let form = doc.controls_to_form.get(&node_id).copied();
+                effect = form.map(|form| ClickEffect::Reset { form });
                 break 'matched;
             }
 
@@ -887,8 +963,14 @@ pub(crate) fn handle_click(
                     break 'matched;
                 }
                 local_name!("input") if el.checkbox_input_checked().is_some() => {
-                    if let Some(state) = state.take().or_else(|| doc.begin_click(node_id)) {
-                        doc.finish_click(state, timestamp);
+                    if let Some(state) = doc.begin_click(node_id, source) {
+                        if doc.is_changed_by(&state) {
+                            effect = Some(ClickEffect::Changed(node_id));
+                        }
+                        if source == ClickSource::User {
+                            let source = FocusSource::Pointer;
+                            doc.set_focus_to_with_source_at(node_id, source, timestamp);
+                        }
                     }
                     break 'matched;
                 }
@@ -932,7 +1014,7 @@ pub(crate) fn handle_click(
                         let control = &doc.nodes[target_node_id];
                         let is_disabled = control.element_data().is_some_and(|el| el.is_disabled());
                         if !is_disabled {
-                            labeled_control = Some(target_node_id);
+                            effect = Some(ClickEffect::Label(target_node_id));
                             doc.set_focus_to_with_source_at(
                                 target_node_id,
                                 FocusSource::Pointer,
@@ -942,7 +1024,7 @@ pub(crate) fn handle_click(
                         break 'matched;
                     }
                 }
-                local_name!("a") => {
+                local_name!("a") | local_name!("area") => {
                     if let Some(href) = el.attr(local_name!("href")).map(str::to_string) {
                         let target = el.attr(local_name!("target")).map(str::to_string);
                         let target = target.as_deref();
@@ -953,7 +1035,11 @@ pub(crate) fn handle_click(
                             // fragment (this includes links whose href is just `#fragment`),
                             // perform in-page fragment navigation (scrolling) instead of a
                             // full navigation.
-                            if let Some(iframe) = iframe {
+                            if url.scheme() == "javascript" {
+                                if target == NavigationTarget::Self_ && iframe.is_none() {
+                                    doc.keep_script_url(url);
+                                }
+                            } else if let Some(iframe) = iframe {
                                 let options = NavigationOptions::new(url, None, doc.id())
                                     .with_source(doc.navigation_source());
                                 doc.navigate_iframe(iframe, options);
@@ -985,9 +1071,10 @@ pub(crate) fn handle_click(
                     }
                 }
                 local_name!("input") | local_name!("button") if el.is_submit_button() => {
-                    if let Some(form_owner) = doc.controls_to_form.get(&node_id).copied() {
-                        doc.queue_submit_form(form_owner, Some(node_id), timestamp);
-                    }
+                    let form = doc.controls_to_form.get(&node_id).copied();
+                    let submitter = node_id;
+                    effect = form.map(|form| ClickEffect::Submit { form, submitter });
+                    break 'matched;
                 }
                 #[cfg(feature = "file-input")]
                 local_name!("input") if el.attr(local_name!("type")) == Some("file") => {
@@ -1051,7 +1138,7 @@ pub(crate) fn handle_click(
             }
 
             // No match. Recurse up to parent.
-            maybe_node_id = doc.nodes[node_id].flat_parent();
+            maybe_node_id = doc.nodes[node_id].flat_parent().filter(|_| bubbles);
         }
     }
 
@@ -1064,5 +1151,5 @@ pub(crate) fn handle_click(
             timestamp,
         );
     }
-    labeled_control
+    effect
 }

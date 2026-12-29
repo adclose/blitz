@@ -279,6 +279,8 @@ pub enum DocumentEvent {
         node_id: NodeId,
         options: Box<blitz_traits::navigation::NavigationOptions>,
     },
+    /// A form has a script as its action.
+    ScriptUrl(url::Url),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2260,6 +2262,7 @@ impl BaseDocument {
             DocumentEvent::NavigateIframe { node_id, options } => {
                 self.navigate_iframe(node_id, *options)
             }
+            DocumentEvent::ScriptUrl(url) => self.keep_script_url(url),
         }
     }
 
@@ -4098,6 +4101,13 @@ impl BaseDocument {
     /// [`Self::take_clicked_fragments`], who has a session history and scripts to care about.
     pub fn keep_clicked_fragments(&mut self) {
         self.clicked_fragments = Some(Vec::new());
+    }
+
+    /// The user has clicked a link with a script. Whoever takes the clicked links runs it.
+    pub(crate) fn keep_script_url(&mut self, url: url::Url) {
+        if let Some(urls) = &mut self.clicked_fragments {
+            urls.push(url);
+        }
     }
 
     pub fn take_clicked_fragments(&mut self) -> Vec<url::Url> {

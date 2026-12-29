@@ -37,6 +37,7 @@ style = { workspace = true }
 cookie_store = { workspace = true }
 keyboard-types = { workspace = true }
 log = "0.4"
+percent-encoding = { workspace = true }
 url = { workspace = true }
 data-url = { workspace = true }
 # `reqwest` uses it as well
