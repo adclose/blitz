@@ -29,6 +29,9 @@ pub(crate) fn init_stylo_prefs() {
         style_config::set_pref!("layout.css.backdrop-filter.enabled", true);
         style_config::set_pref!("layout.css.contain.enabled", true);
         style_config::set_pref!("layout.css.container-queries.enabled", true);
+        style_config::set_pref!("layout.css.style-queries.enabled", true);
+        style_config::set_pref!("layout.css.inherit-function.enabled", true);
+        style_config::set_pref!("layout.css.random-item.enabled", true);
         style_config::set_pref!("layout.css.content.alt-text.enabled", true);
         style_config::set_pref!("layout.css.corner-shape.enabled", true);
         style_config::set_pref!("layout.css.counters.enabled", true);

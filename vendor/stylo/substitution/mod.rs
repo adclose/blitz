@@ -8,6 +8,7 @@
 pub mod attr;
 pub mod env;
 pub mod ident;
+pub mod if_function;
 pub mod inherit;
 pub mod random_item;
 pub mod var;
@@ -40,6 +41,7 @@ use style_traits::{ParseError, ParsingMode, StyleParseErrorKind};
 pub use self::attr::AttrFunction;
 pub use self::env::EnvFunction;
 pub use self::ident::IdentFunction;
+pub use self::if_function::IfFunction;
 pub use self::inherit::InheritFunction;
 pub use self::random_item::RandomItemFunction;
 pub use self::var::VarFunction;
@@ -60,6 +62,8 @@ pub enum SubstitutionFunctionKind {
     Inherit,
     /// random-item()
     RandomItem,
+    /// The if() substitution function
+    If,
 }
 
 impl SubstitutionFunctionKind {
@@ -71,6 +75,7 @@ impl SubstitutionFunctionKind {
             "var" => Self::Var,
             "env" => Self::Env,
             "attr" => Self::Attr,
+            "if" => Self::If,
             "ident" if static_prefs::pref!("layout.css.ident-function.enabled") => {
                 Self::Ident
             },
@@ -142,6 +147,39 @@ impl ArbitraryDeclarationValue {
         Ok(Self {
             start,
             end,
+            first_token_type,
+            last_token_type,
+            references,
+        })
+    }
+
+    /// Parses a value up to the first colon that isn't in a function or a block.
+    fn parse_until_colon(
+        input: &mut Parser,
+        context: &mut SubstitutionParserContext,
+    ) -> Result<Self, ParseError> {
+        let position = |input: &Parser, context: &SubstitutionParserContext| {
+            num::NonZeroUsize::new(input.position().byte_index() - context.input_start.byte_index())
+                .unwrap()
+        };
+        let start = position(input, context);
+        let mut references = References::default();
+        let (first_token_type, last_token_type) = input.parse_until_before(
+            Delimiter::Bang | Delimiter::Semicolon,
+            |input| {
+                let types = parse_tokens(input, context, &mut references, /* stops_at_colon */ true)?;
+                // The rest isn't part of it, but has to be consumed here.
+                let state = input.state();
+                while input.next().is_ok() {}
+                Ok((types, state))
+            },
+        ).map(|(types, state)| {
+            input.reset(&state);
+            types
+        })?;
+        Ok(Self {
+            start,
+            end: position(input, context),
             first_token_type,
             last_token_type,
             references,
@@ -236,15 +274,29 @@ fn parse_declaration_value_block(
     context: &mut SubstitutionParserContext,
     references: &mut References,
 ) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
+    parse_tokens(input, context, references, /* stops_at_colon */ false)
+}
+
+fn parse_tokens(
+    input: &mut Parser,
+    context: &mut SubstitutionParserContext,
+    references: &mut References,
+    stops_at_colon: bool,
+) -> Result<(TokenSerializationType, TokenSerializationType), ParseError> {
     let mut is_first = true;
     let mut first_token_type = TokenSerializationType::Nothing;
     let mut last_token_type = TokenSerializationType::Nothing;
     let mut prev_reference_index: Option<usize> = None;
     loop {
         let token_start = input.position();
+        let state = stops_at_colon.then(|| input.state());
         let Ok(token) = input.next_including_whitespace_and_comments() else {
             break;
         };
+        if let (Some(state), Token::Colon) = (state, token) {
+            input.reset(&state);
+            break;
+        }
 
         let prev_token_type = last_token_type;
         let serialization_type = token.serialization_type();
@@ -518,6 +570,8 @@ pub enum SubstitutionFunction {
     Inherit(InheritFunction),
     /// A `random-item()` reference.
     RandomItem(RandomItemFunction),
+    /// An `if()` reference.
+    If(IfFunction),
 }
 
 impl SubstitutionFunction {
@@ -539,6 +593,7 @@ impl SubstitutionFunction {
             SubstitutionFunctionKind::RandomItem => {
                 Self::RandomItem(RandomItemFunction::parse(input, context)?)
             },
+            SubstitutionFunctionKind::If => Self::If(IfFunction::parse(input, context)?),
         })
     }
 
@@ -546,7 +601,8 @@ impl SubstitutionFunction {
     #[inline]
     pub fn reference_flags(&self) -> ReferenceFlags {
         match self {
-            Self::Var(..) => ReferenceFlags::VAR,
+            // Its conditions depend on custom properties.
+            Self::Var(..) | Self::If(..) => ReferenceFlags::VAR,
             Self::Env(..) => ReferenceFlags::ENV,
             Self::Attr(..) => ReferenceFlags::ATTR,
             Self::Ident(..) | Self::Inherit(..) | Self::RandomItem(..) => ReferenceFlags::empty(),
@@ -565,6 +621,7 @@ impl SubstitutionFunction {
             Self::Ident(function) => function.replace(source, context),
             Self::Inherit(function) => function.replace(source, context),
             Self::RandomItem(function) => function.replace(source, context),
+            Self::If(function) => function.replace(source, context),
         }
     }
 
@@ -581,6 +638,7 @@ impl SubstitutionFunction {
             Self::Ident(function) => function.for_each_unparsed_value(f),
             Self::Inherit(function) => function.for_each_unparsed_value(f),
             Self::RandomItem(function) => function.for_each_unparsed_value(f),
+            Self::If(function) => function.for_each_unparsed_value(f),
         }
     }
 }

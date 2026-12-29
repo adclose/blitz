@@ -2449,6 +2449,38 @@ fn substitute_all(
                         }
                         continue;
                     },
+                    SubstitutionFunction::If(ref if_fn) => {
+                        for branch in 0..if_fn.len() {
+                            let (condition, names) = if_fn.condition(branch);
+                            let mut condition_lowlink = usize::MAX;
+                            let mut condition_self_ref = check_declaration_value_cycle!(condition);
+                            for name in names {
+                                visit_link(
+                                    VarType::Custom(name.clone()),
+                                    index,
+                                    property_id,
+                                    references_from_non_custom_properties,
+                                    context,
+                                    &mut condition_lowlink,
+                                    &mut condition_self_ref,
+                                );
+                            }
+                            *lowlink = cmp::min(*lowlink, condition_lowlink);
+                            *self_ref |= condition_self_ref;
+                            if condition_self_ref || condition_lowlink != usize::MAX {
+                                break;
+                            }
+                            let mut replacement_context =
+                                context.replacement_context(property_id, &source.url_data);
+                            if if_fn.matches(branch, source, &mut replacement_context) {
+                                if let Some(value) = if_fn.value(branch) {
+                                    refs_stack.push(&value.references);
+                                }
+                                break;
+                            }
+                        }
+                        continue;
+                    },
                     SubstitutionFunction::RandomItem(ref random_item_fn) => {
                         if let SubstitutionArgument::Unparsed(ref arg) = random_item_fn.random_key {
                             if check_declaration_value_cycle!(arg) {

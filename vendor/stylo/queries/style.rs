@@ -27,13 +27,71 @@ use crate::{parser::Parse, parser::ParserContext};
 use cssparser::{Parser, parse_important};
 use selectors::kleene_value::KleeneValue;
 use servo_arc::Arc;
+use std::borrow::Cow;
 use std::fmt::{self, Write};
+use crate::custom_properties::{ComputedCustomProperties, ComputedSubstitutionFunctions};
 use style_traits::{CssWriter, ParseError, StyleParseErrorKind, ToCss};
 
 #[derive(Clone, Debug, PartialEq, ToShmem)]
 enum StyleFeatureValue {
     Value(Option<Arc<custom_properties::SpecifiedValue>>),
     Keyword(CSSWideKeyword),
+}
+
+/// The custom properties that a style query is about
+pub struct StyleQueryScope<'a> {
+    functions: Cow<'a, ComputedSubstitutionFunctions>,
+    /// Those of the element around it
+    inherited: Option<&'a ComputedCustomProperties>,
+    /// Without a container values are never the same.
+    has_values: bool,
+    is_container: bool,
+}
+
+impl<'a> StyleQueryScope<'a> {
+    /// The container that the context is about
+    fn of_container(context: &'a computed::Context) -> Self {
+        let container = context.container_info.as_ref();
+        let inherited = container.and_then(|container| container.inherited_style());
+        Self {
+            functions: Cow::Owned(ComputedSubstitutionFunctions::new(
+                Some(context.inherited_custom_properties().clone()),
+                None,
+            )),
+            inherited: inherited.map(|style| style.custom_properties()),
+            has_values: container.is_some(),
+            is_container: true,
+        }
+    }
+
+    /// The element whose style is being computed
+    pub fn of_element(
+        functions: &'a ComputedSubstitutionFunctions,
+        context: &'a computed::Context,
+    ) -> Self {
+        Self {
+            functions: Cow::Borrowed(functions),
+            inherited: (!context.is_root_element()).then(|| context.inherited_custom_properties()),
+            has_values: true,
+            is_container: false,
+        }
+    }
+
+    /// The functions with the custom properties
+    pub fn functions(&self) -> &ComputedSubstitutionFunctions {
+        &self.functions
+    }
+
+    /// The value of a custom property, unless it is invalid
+    pub fn get(
+        &self,
+        registration: &PropertyDescriptors,
+        name: &custom_properties::Name,
+    ) -> Option<&ComputedRegisteredValue> {
+        let value = self.functions.custom_properties.get(registration, name)?;
+        let is_resolved = value.as_universal().is_none_or(|value| !value.has_references());
+        is_resolved.then_some(value)
+    }
 }
 
 /// A `<style-query>`, which is a combination of style query tests.
@@ -120,7 +178,23 @@ impl BooleanExprTest for StyleQueryTest {
         _: &mut CustomMediaEvaluator,
         attribute_tracker: &mut AttributeTracker,
     ) -> KleeneValue {
-        self.feature.matches(context, attribute_tracker)
+        self.matches(
+            &StyleQueryScope::of_container(context),
+            context,
+            attribute_tracker,
+        )
+    }
+}
+
+impl StyleQueryTest {
+    /// Whether it is true for these custom properties
+    pub fn matches(
+        &self,
+        scope: &StyleQueryScope,
+        context: &computed::Context,
+        attribute_tracker: &mut AttributeTracker,
+    ) -> KleeneValue {
+        self.feature.matches(scope, context, attribute_tracker)
     }
 }
 
@@ -153,12 +227,13 @@ impl Parse for StyleFeature {
 impl StyleFeature {
     fn matches(
         &self,
+        scope: &StyleQueryScope,
         ctx: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
     ) -> KleeneValue {
         match self {
-            Self::Plain(plain) => plain.matches(ctx, attribute_tracker),
-            Self::Range(range) => range.evaluate(ctx, attribute_tracker),
+            Self::Plain(plain) => plain.matches(scope, ctx, attribute_tracker),
+            Self::Range(range) => range.evaluate(scope, ctx, attribute_tracker),
         }
     }
 
@@ -227,6 +302,7 @@ impl StyleFeaturePlain {
     // Substitute custom-property references in `value`, then re-parse and compute it,
     // and compare against `current_value`.
     fn substitute_and_compare(
+        scope: &StyleQueryScope,
         value: &Arc<custom_properties::SpecifiedValue>,
         registration: &PropertyDescriptors,
         stylist: &Stylist,
@@ -234,20 +310,16 @@ impl StyleFeaturePlain {
         attribute_tracker: &mut AttributeTracker,
         current_value: Option<&ComputedRegisteredValue>,
     ) -> bool {
-        let substitution_functions = custom_properties::ComputedSubstitutionFunctions::new(
-            Some(ctx.inherited_custom_properties().clone()),
-            None,
-        );
         let substitution::SubstitutionResult { css, attr_taint } = match substitution::substitute(
             value,
             /* property_id */ None,
-            &substitution_functions,
+            scope.functions(),
             stylist,
             ctx,
             attribute_tracker,
         ) {
             Ok(sub) => sub,
-            Err(_) => return current_value.is_none(),
+            Err(_) => return scope.is_container && current_value.is_none(),
         };
         if registration.is_universal() {
             return match current_value {
@@ -271,6 +343,7 @@ impl StyleFeaturePlain {
 
     fn matches(
         &self,
+        scope: &StyleQueryScope,
         ctx: &computed::Context,
         attribute_tracker: &mut AttributeTracker,
     ) -> KleeneValue {
@@ -280,18 +353,17 @@ impl StyleFeaturePlain {
             .stylist
             .expect("container queries should have a stylist around");
         let registration = stylist.get_custom_property_registration(&self.name);
-        let current_value = ctx
-            .inherited_custom_properties()
-            .get(registration, &self.name);
+        let current_value = scope.get(registration, &self.name);
         KleeneValue::from(match self.value {
             StyleFeatureValue::Value(Some(ref v)) => {
-                if ctx.container_info.is_none() {
+                if !scope.has_values {
                     // If no container, custom props are guaranteed-unknown.
                     false
                 } else if v.has_references() {
                     // If there are --var() references in the query value,
                     // try to substitute them before comparing to current.
                     Self::substitute_and_compare(
+                        scope,
                         v,
                         registration,
                         stylist,
@@ -312,8 +384,12 @@ impl StyleFeaturePlain {
             },
             StyleFeatureValue::Value(None) => current_value.is_some(),
             StyleFeatureValue::Keyword(kw) => {
+                let kw = match kw {
+                    CSSWideKeyword::Unset if registration.inherits() => CSSWideKeyword::Inherit,
+                    CSSWideKeyword::Unset => CSSWideKeyword::Initial,
+                    kw => kw,
+                };
                 match kw {
-                    CSSWideKeyword::Unset => current_value.is_none(),
                     CSSWideKeyword::Initial => {
                         if let Some(initial) = &registration.initial_value {
                             let v = custom_properties::compute_variable_value(
@@ -328,23 +404,22 @@ impl StyleFeaturePlain {
                         }
                     },
                     CSSWideKeyword::Inherit => {
-                        if let Some(inherited) = ctx
-                            .container_info
-                            .as_ref()
-                            .expect("queries should provide container info")
-                            .inherited_style()
-                        {
-                            inherited.custom_properties().get(registration, &self.name)
-                                == current_value
-                        } else {
-                            false
+                        let inherited = scope.inherited;
+                        match inherited {
+                            Some(inherited) => {
+                                inherited.get(registration, &self.name) == current_value
+                            },
+                            // Nothing is around the root element.
+                            None if !scope.is_container => current_value.is_none(),
+                            None => false,
                         }
                     },
                     // Cascade-dependent keywords, such as revert and revert-layer,
                     // are invalid as values in a style feature, and cause the
                     // container style query to be false.
                     // https://drafts.csswg.org/css-conditional-5/#evaluate-a-style-range
-                    CSSWideKeyword::Revert
+                    CSSWideKeyword::Unset
+                    | CSSWideKeyword::Revert
                     | CSSWideKeyword::RevertLayer
                     | CSSWideKeyword::RevertRule => false,
                 }

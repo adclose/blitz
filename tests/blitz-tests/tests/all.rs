@@ -60,6 +60,7 @@ mod hit_test_dropped_nodes;
 mod hoisted_child_removal;
 mod hover_dom_ancestors;
 mod html_parsing;
+mod if_function;
 mod iframe_link_target;
 mod image_events;
 mod image_request_accept;

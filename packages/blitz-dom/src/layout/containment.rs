@@ -62,6 +62,13 @@ impl LayoutPassState<'_> {
                 let ratio = ratio.0.0 / ratio.1.0;
                 (ratio.is_finite() && ratio > 0.0).then_some(ratio)
             }
+            _ if is_replaced => {
+                let attr = |name| node.element_data()?.attr_parsed::<f32>(name);
+                let ratio = attr(local_name!("width")).zip(attr(local_name!("height")));
+                ratio
+                    .map(|(width, height)| width / height)
+                    .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+            }
             _ => None,
         };
         let without_content = ReplacedContext {
