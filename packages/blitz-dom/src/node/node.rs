@@ -33,6 +33,7 @@ use style::shared_lock::SharedRwLock;
 use style::stylesheets::UrlExtraData;
 use style::values::computed::Display as StyloDisplay;
 use style::values::computed::Rotate;
+use style::values::generics::motion::{GenericOffsetPath, GenericOffsetPosition};
 use style::values::generics::transform::{Scale, Translate};
 use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use style_dom::ElementState;
@@ -591,7 +592,7 @@ impl Node {
         })
     }
 
-    pub fn set_transform(&mut self, scale: f32) -> Option<Affine> {
+    pub fn set_transform(&mut self, scale: f32, viewport: kurbo::Size) -> Option<Affine> {
         let transform = self.primary_styles().and_then(|s| {
             let box_styles = s.get_box();
             let reference_box = crate::stylo_to_kurbo::css_transform_reference_box(
@@ -600,11 +601,12 @@ impl Node {
             );
             // Resolve the transform in CSS pixels, then convert it to device-pixel space
             // (S * T * S^-1): translation components are scaled, linear components are not.
-            crate::resolve_2d_transform(box_styles, reference_box).map(|t| {
-                let scale = scale as f64;
-                let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
-                Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
-            })
+            crate::resolve_2d_transform(box_styles, reference_box, self.motion_transform(viewport))
+                .map(|t| {
+                    let scale = scale as f64;
+                    let [m11, m12, m21, m22, m41, m42] = t.as_coeffs();
+                    Affine::new([m11, m12, m21, m22, m41 * scale, m42 * scale])
+                })
         });
 
         let slot = self.transform_mut();
@@ -1760,6 +1762,11 @@ impl Node {
             || !matches!(box_style.rotate, Rotate::None)
             || !matches!(box_style.scale, Scale::None)
             || !matches!(box_style.translate, Translate::None)
+            || !matches!(box_style.offset_path, GenericOffsetPath::None)
+            || matches!(
+                box_style.offset_position,
+                GenericOffsetPosition::Position(_)
+            )
         {
             return true;
         }

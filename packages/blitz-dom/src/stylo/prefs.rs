@@ -41,6 +41,7 @@ pub(crate) fn init_stylo_prefs() {
         style_config::set_pref!("layout.css.masking.enabled", true);
         style_config::set_pref!("layout.css.math-properties.enabled", true);
         style_config::set_pref!("layout.css.motion-path.enabled", true);
+        style_config::set_pref!("layout.css.motion-path-url.enabled", true);
         style_config::set_pref!("layout.css.overscroll-behavior.enabled", true);
         style_config::set_pref!("layout.css.scroll-behavior.enabled", true);
         style_config::set_pref!("layout.css.scrollbar-styling.enabled", true);

@@ -358,7 +358,7 @@ impl Node {
             Point2D::new(px(bounds.x0), px(bounds.y0)),
             Size2D::new(px(bounds.width()), px(bounds.height())),
         );
-        Some(crate::resolve_2d_transform(style, bounds).unwrap_or(Affine::IDENTITY))
+        Some(crate::resolve_2d_transform(style, bounds, None).unwrap_or(Affine::IDENTITY))
     }
 
     /// The transform from the coordinates of an element within an `<svg>` to those of its parent

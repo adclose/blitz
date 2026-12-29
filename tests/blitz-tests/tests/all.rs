@@ -130,6 +130,7 @@ mod scrollend;
 mod select_element;
 mod select_event;
 mod selectionchange_event;
+mod shapes;
 mod shrink_to_fit_percentages;
 mod stale_dirty_descendants;
 mod stale_interaction_state;

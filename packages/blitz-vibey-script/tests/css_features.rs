@@ -282,3 +282,18 @@ fn features_work_in_files() {
     doc.eval("__blitz_send_message([child.offsetHeight, text.offsetHeight > 80].join())");
     assert_eq!(doc.take_messages(), ["20,true"]);
 }
+
+/// Boxes on a path are where it goes, or where a ray does.
+#[test]
+fn boxes_can_be_on_paths() {
+    let messages = run(
+        "<div style='position: relative; width: 400px; height: 200px'>
+        <div id=moved style='width: 20px; height: 20px; offset: path(\"M 100 50 h 100\") 50%'></div>
+        <div id=ray style='width: 20px; height: 20px; offset: ray(90deg at 0 0) 60px'></div></div>",
+        "for (const { id } of [moved, ray]) {
+            const { x, y } = document.getElementById(id).getBoundingClientRect();
+            log(Math.round(x), Math.round(y));
+        }",
+    );
+    assert_eq!(messages, ["140 40", "50 -10"]);
+}

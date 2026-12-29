@@ -36,6 +36,10 @@ mod counter_style;
 pub(crate) mod counters;
 pub(crate) mod damage;
 mod first_letter;
+#[cfg(feature = "floats")]
+mod float_shapes;
+#[cfg(feature = "floats")]
+pub(crate) use float_shapes::FloatSize;
 pub(crate) mod inline;
 pub(crate) mod list;
 pub(crate) mod multicol;
@@ -945,9 +949,12 @@ impl LayoutPartialTree for LayoutPassState<'_> {
         node_id: NodeId,
         inputs: taffy::LayoutInput,
     ) -> taffy::LayoutOutput {
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, None)
-        })
+        });
+        #[cfg(feature = "floats")]
+        self.note_float_size(dom_node_id(node_id), &inputs, output.size);
+        output
     }
 }
 
@@ -1053,9 +1060,12 @@ impl taffy::LayoutBlockContainer for LayoutPassState<'_> {
         inputs: taffy::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::LayoutOutput {
-        compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
+        let output = compute_cached_layout(self, node_id, inputs, |tree, node_id, inputs| {
             tree.compute_child_layout_internal(node_id, inputs, block_ctx)
-        })
+        });
+        #[cfg(feature = "floats")]
+        self.note_float_size(dom_node_id(node_id), &inputs, output.size);
+        output
     }
 }
 

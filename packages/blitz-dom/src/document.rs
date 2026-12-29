@@ -481,6 +481,9 @@ pub struct BaseDocument {
     /// The URL of the document, if `url` is another one because of a `<base>` element
     pub(crate) address: Option<Url>,
     pub(crate) has_base_element: bool,
+    /// The floats with `shape-outside`
+    #[cfg(feature = "floats")]
+    pub(crate) float_sizes: HashMap<NodeId, crate::layout::FloatSize>,
     /// Whether the document is in quirks mode, which only scripts are told
     pub is_quirky: bool,
     /// The links to parts of this document that the user has clicked, if someone wants to know
@@ -760,6 +763,8 @@ impl BaseDocument {
             fragment_target: None,
             address: None,
             has_base_element: false,
+            #[cfg(feature = "floats")]
+            float_sizes: HashMap::new(),
             is_quirky: false,
             clicked_fragments: None,
             image_sources: HashMap::new(),

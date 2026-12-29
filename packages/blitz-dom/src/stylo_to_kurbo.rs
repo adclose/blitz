@@ -58,6 +58,7 @@ pub fn css_transform_reference_box(
 pub fn resolve_2d_transform(
     box_styles: &BoxStyleStruct,
     reference_box: Rect<CSSPixelLength>,
+    motion: Option<Affine>,
 ) -> Option<Affine> {
     let translate = match &box_styles.translate {
         Translate::None => None,
@@ -121,10 +122,12 @@ pub fn resolve_2d_transform(
             })
     };
 
-    // TODO: support the "offset" property
-    // <https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/offset>
-
-    if translate.is_none() && rotate.is_none() && scale_transform.is_none() && transform.is_none() {
+    if translate.is_none()
+        && rotate.is_none()
+        && scale_transform.is_none()
+        && transform.is_none()
+        && motion.is_none()
+    {
         return None;
     }
 
@@ -152,6 +155,11 @@ pub fn resolve_2d_transform(
 
     if let Some(scale_transform) = scale_transform {
         resolved *= Affine::scale_non_uniform(scale_transform.x, scale_transform.y)
+    }
+
+    // It isn't relative to the origin.
+    if let Some(motion) = motion {
+        resolved *= origin_translation.inverse() * motion * origin_translation;
     }
 
     if let Some(transform) = transform {

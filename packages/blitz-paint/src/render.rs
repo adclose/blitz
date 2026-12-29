@@ -5,6 +5,7 @@ mod clip_path;
 mod form_controls;
 mod mask;
 
+use TextPhase::{AboveText, BelowText};
 use blitz_dom::CopyStyleGetters;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -774,7 +775,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         let scrolled_transform = self.scrolled_transform(node, cx.transform);
                         if has_unclipped {
                             let part = ChildrenPart::EscapedBelow;
-                            cx.draw_children(scene, scrolled_transform, clip_rect, part);
+                            cx.draw_children(scene, scrolled_transform, clip_rect, part, BelowText);
                         }
 
                         // Clip layer if box requires clipping. Opacity set to 1.0
@@ -792,6 +793,17 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 // scrolled. `content_position` is applied on top of `cx.transform`, so it is
                                 // not offset as well.
                                 cx.transform = self.scrolled_transform(node, cx.transform);
+                                let part = match has_unclipped {
+                                    true => ChildrenPart::Contained,
+                                    false => ChildrenPart::All,
+                                };
+                                cx.draw_children(
+                                    scene,
+                                    cx.transform,
+                                    child_clip_rect,
+                                    part,
+                                    BelowText,
+                                );
                                 cx.draw_image(scene);
                                 #[cfg(feature = "svg")]
                                 cx.draw_svg(scene);
@@ -812,18 +824,20 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     |scene| cx.draw_inline_layout(scene, content_position),
                                 );
                                 cx.draw_marker(scene, content_position);
-                                let part = match has_unclipped {
-                                    true => ChildrenPart::Contained,
-                                    false => ChildrenPart::All,
-                                };
-                                cx.draw_children(scene, cx.transform, child_clip_rect, part);
+                                cx.draw_children(
+                                    scene,
+                                    cx.transform,
+                                    child_clip_rect,
+                                    part,
+                                    AboveText,
+                                );
                                 // They are above the backgrounds of the cells.
                                 cx.draw_table_borders(scene);
                             },
                         );
                         if has_unclipped {
                             let part = ChildrenPart::EscapedAbove;
-                            cx.draw_children(scene, scrolled_transform, clip_rect, part);
+                            cx.draw_children(scene, scrolled_transform, clip_rect, part, AboveText);
                         }
 
                         cx.transform = unscrolled_transform;
@@ -985,6 +999,15 @@ enum ChildrenPart {
     Contained,
     EscapedBelow,
     EscapedAbove,
+}
+
+/// Whether children are drawn before the text of the box or after it.
+/// See <https://www.w3.org/TR/CSS22/zindex.html>.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextPhase {
+    /// Those with a negative `z-index`, and floats
+    BelowText,
+    AboveText,
 }
 
 /// Where the lines of a block end with an ellipsis, if some do
@@ -1479,6 +1502,7 @@ impl ElementCx<'_, '_> {
         parent_style_transform: Affine,
         clip_rect: Rect,
         part: ChildrenPart,
+        phase: TextPhase,
     ) {
         let is_in_part = |child_id: NodeId, z_index: i32| {
             let is_escaped = || {
@@ -1495,7 +1519,9 @@ impl ElementCx<'_, '_> {
 
         // Negative z_index hoisted nodes
 
-        if let Some(hoisted) = &self.node.stacking_context {
+        if let Some(hoisted) = &self.node.stacking_context
+            && phase == BelowText
+        {
             for hoisted_child in hoisted.neg_z_hoisted_children() {
                 if !is_in_part(hoisted_child.node_id, hoisted_child.z_index) {
                     continue;
@@ -1514,10 +1540,28 @@ impl ElementCx<'_, '_> {
             }
         }
 
+        // Boxes without text have nothing that floats have to be below of.
+        let is_inline_root = self.node.flags.is_inline_root();
+        let phase_of = |child_id: NodeId| {
+            let is_float = || {
+                let child = self.context.dom.as_ref().tree().get(child_id);
+                child.is_some_and(|child| {
+                    child.position() == Position::Static
+                        && child
+                            .primary_styles()
+                            .is_some_and(|style| style.clone_float().is_floating())
+                })
+            };
+            match is_inline_root && is_float() {
+                true => BelowText,
+                false => AboveText,
+            }
+        };
+
         // Regular children
         if let Some(children) = &*self.node.paint_children.borrow() {
             for child_id in children {
-                if !is_in_part(*child_id, 0) {
+                if !is_in_part(*child_id, 0) || phase != phase_of(*child_id) {
                     continue;
                 }
                 // Fixed-position children of the root element are positioned against
@@ -1546,7 +1590,9 @@ impl ElementCx<'_, '_> {
         }
 
         // Positive z_index hoisted nodes
-        if let Some(hoisted) = &self.node.stacking_context {
+        if let Some(hoisted) = &self.node.stacking_context
+            && phase == AboveText
+        {
             for hoisted_child in hoisted.pos_z_hoisted_children() {
                 if !is_in_part(hoisted_child.node_id, hoisted_child.z_index) {
                     continue;

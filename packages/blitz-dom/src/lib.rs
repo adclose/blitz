@@ -68,6 +68,7 @@ pub use live_range::{BoundaryPoint, LiveNodePointer, LiveRange};
 pub use shadow::{ShadowRootData, ShadowRootOptions};
 mod mutator;
 pub use mutation_observer::{MutationObserverOptions, ObservedMutation, ObservedMutationKind};
+mod motion;
 mod query_selector;
 mod resolve;
 /// Computation of resolved CSS property values (`getComputedStyle()`)
@@ -77,6 +78,7 @@ mod responsive_image;
 mod scrolling;
 mod select;
 mod select_overlay;
+pub mod shapes;
 pub use select_overlay::{SelectOverlay, SelectOverlayRow};
 mod selection;
 pub use selection::TextSelection;

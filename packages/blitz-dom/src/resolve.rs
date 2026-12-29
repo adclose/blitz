@@ -233,6 +233,8 @@ impl BaseDocument {
         }
 
         let scale = self.viewport.scale_f64();
+        let (width, height) = self.viewport.window_size;
+        let viewport = kurbo::Size::new(f64::from(width), f64::from(height)) / scale;
 
         // Anonymous boxes are never skipped: damage marking walks the DOM
         // parent chain, which bypasses them, so a damaged descendant may be
@@ -256,7 +258,7 @@ impl BaseDocument {
             return transform.transform_rect_bbox(overflow);
         }
 
-        let transform = self.nodes[node_id].set_transform(scale as f32);
+        let transform = self.nodes[node_id].set_transform(scale as f32, viewport);
 
         let w = self.nodes[node_id].final_layout().size.width as f64 * scale;
         let h = self.nodes[node_id].final_layout().size.height as f64 * scale;

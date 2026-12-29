@@ -120,6 +120,9 @@ struct PendingFloat {
     clear: Clear,
 }
 
+#[cfg(feature = "floats")]
+use crate::layout::float_shapes::FloatShapes;
+
 /// Tolerance (in CSS px) for content fitting into a slot. This is more than what a computed width
 /// loses when it is turned into a string.
 const FIT_TOLERANCE: f32 = 0.001;
@@ -142,6 +145,7 @@ fn set_line_slot(state: &mut BreakerState, slot: &ContentSlot, scale: f32, slack
 #[cfg(feature = "floats")]
 fn retry_line_slot(
     block_ctx: &BlockContext,
+    shapes: Option<&FloatShapes>,
     slot: &ContentSlot,
     line: &LineBreakData,
     wraps: bool,
@@ -155,6 +159,9 @@ fn retry_line_slot(
     // A slot beside a float wider than the container has a negative width, which content
     // with no advance still fits in
     if wraps && advance > slot.width.max(0.0) + FIT_TOLERANCE {
+        if let Some(shapes) = shapes {
+            return Some(shapes.find_next_slot(line_y, line_height, advance));
+        }
         let next_slot =
             block_ctx.find_content_slot(line_y, line_height, Clear::None, Some(segment_id));
         if next_slot.segment_id.is_some() {
@@ -163,6 +170,9 @@ fn retry_line_slot(
         return Some(block_ctx.find_content_slot(line_y, line_height, Clear::Both, None));
     }
 
+    if let Some(shapes) = shapes {
+        return shapes.retry_slot(slot, line_y, line_height);
+    }
     if line_height <= slot.height {
         return None;
     }
@@ -170,6 +180,19 @@ fn retry_line_slot(
     let narrowed = narrowed_slot.x > slot.x + FIT_TOLERANCE
         || narrowed_slot.width < slot.width - FIT_TOLERANCE;
     narrowed.then_some(narrowed_slot)
+}
+
+/// The space for a line that starts at `min_y`, whose height isn't known yet
+#[cfg(feature = "floats")]
+fn find_line_start(
+    block_ctx: &BlockContext,
+    shapes: Option<&FloatShapes>,
+    min_y: f32,
+) -> ContentSlot {
+    match shapes {
+        Some(shapes) => shapes.find_slot(min_y, 0.0),
+        None => block_ctx.find_content_slot(min_y, 0.0, Clear::None, None),
+    }
 }
 
 impl LayoutPassState<'_> {
@@ -1023,9 +1046,9 @@ impl LayoutPassState<'_> {
             .set_text_indent(resolved_text_indent * scale, indent_options);
 
         #[cfg(feature = "floats")]
-        let first_line_width = block_ctx
-            .find_content_slot(0.0, 0.0, Clear::None, None)
-            .width;
+        let mut shapes = self.float_shapes(&block_ctx);
+        #[cfg(feature = "floats")]
+        let first_line_width = find_line_start(&block_ctx, shapes.as_ref(), 0.0).width;
         #[cfg(not(feature = "floats"))]
         let first_line_width = width;
         self.style_first_line(
@@ -1106,7 +1129,7 @@ impl LayoutPassState<'_> {
                 s.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
             });
             let mut breaker = inline_layout.layout.break_lines();
-            let mut line_slot = block_ctx.find_content_slot(0.0, 0.0, Clear::None, None);
+            let mut line_slot = find_line_start(&block_ctx, shapes.as_ref(), 0.0);
             let mut has_active_floats = line_slot.segment_id.is_some();
             let mut pending_floats: Vec<PendingFloat> = Vec::new();
             let state = breaker.state_mut();
@@ -1125,6 +1148,7 @@ impl LayoutPassState<'_> {
                         if let Some(saved_state) = line_start_state.take()
                             && let Some(retry_slot) = retry_line_slot(
                                 &block_ctx,
+                                shapes.as_ref(),
                                 &line_slot,
                                 &line_break_data,
                                 wraps,
@@ -1158,12 +1182,12 @@ impl LayoutPassState<'_> {
                                 );
                             }
                             has_active_floats = true;
+                            shapes = self.float_shapes(&block_ctx);
                         }
 
                         if has_active_floats {
                             let min_y = state.line_y() / scale as f64;
-                            line_slot =
-                                block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
+                            line_slot = find_line_start(&block_ctx, shapes.as_ref(), min_y as f32);
                             has_active_floats = line_slot.segment_id.is_some();
                             set_line_slot(state, &line_slot, scale, slack);
                         } else {
@@ -1232,9 +1256,9 @@ impl LayoutPassState<'_> {
                                 perform_layout,
                             );
 
+                            shapes = self.float_shapes(&block_ctx);
                             let min_y = state.line_y() / scale as f64;
-                            line_slot =
-                                block_ctx.find_content_slot(min_y as f32, 0.0, Clear::None, None);
+                            line_slot = find_line_start(&block_ctx, shapes.as_ref(), min_y as f32);
                             has_active_floats = line_slot.segment_id.is_some();
                             set_line_slot(state, &line_slot, scale, slack);
 
