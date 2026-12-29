@@ -62,6 +62,7 @@ pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
     let mut fragments: Vec<InlineFragment> = Vec::new();
     for line in lines {
         fragments.clear();
+        let mut line_end = LineEnd::default();
         let mut edges: SmallVec<[(NodeId, InlineEdge); 4]> = SmallVec::new();
         // Adds something to the elements that it is in.
         let mut add = |innermost: NodeId, x0: f64, x1: f64, y: Option<(f64, f64)>| {
@@ -118,13 +119,8 @@ pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
                         baseline - f64::from(metrics.ascent),
                         baseline + f64::from(metrics.descent),
                     );
-                    let x = f64::from(run.offset());
-                    add(
-                        run.style().brush.id,
-                        x,
-                        x + f64::from(run.advance()),
-                        Some(y),
-                    );
+                    let (x0, x1) = line_end.add(&run);
+                    add(run.style().brush.id, x0, x1, Some(y));
                 }
                 PositionedLayoutItem::InlineBox(inline_box) => {
                     let (x0, x1) = (
@@ -171,6 +167,9 @@ pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
             f64::from(line_metrics.block_min_coord),
             f64::from(line_metrics.block_max_coord),
         );
+        for fragment in &mut fragments {
+            line_end.cut(line_metrics, fragment.x0, &mut fragment.x1);
+        }
         for fragment in &fragments {
             let (y0, y1) = fragment.y.unwrap_or(line_y);
             let content = Rect::new(fragment.x0, y0, fragment.x1, y1);
@@ -498,6 +497,7 @@ pub(crate) fn stroke_text<'a>(
         // painted once (spanning all its runs) using its own font — matching Firefox, which
         // draws one decoration per box rather than one stepped segment per differently-sized
         // run. Clearing preserves the allocation for the next line and inline context.
+        let mut line_end = LineEnd::default();
         deco_boxes.clear();
         run_records.clear();
         let mut line_has_shadows = false;
@@ -607,8 +607,7 @@ pub(crate) fn stroke_text<'a>(
                 css_font_size,
             };
             let run_node_id = style.brush.id;
-            let run_x0 = glyph_run.offset() as f64;
-            let run_x1 = run_x0 + glyph_run.advance() as f64;
+            let (run_x0, run_x1) = line_end.add(&glyph_run);
 
             for entry in stack.iter() {
                 if entry.decoration.is_none() {
@@ -658,6 +657,10 @@ pub(crate) fn stroke_text<'a>(
                 acc.max_x = acc.max_x.max(run_x1);
                 acc.first.get_or_insert(geometry);
             }
+        }
+
+        for decoration in deco_boxes.iter_mut() {
+            line_end.cut(line.metrics(), decoration.min_x, &mut decoration.max_x);
         }
 
         // Pass 2: text shadows, beneath all of the line's text and decorations.
@@ -1012,4 +1015,32 @@ fn embolden_scale(color: Color) -> f64 {
         prev = *point;
     }
     prev.1
+}
+
+/// Finds out where the last letter of a line ends. The space after it isn't underlined.
+#[derive(Default)]
+struct LineEnd {
+    end: f64,
+    is_rtl: bool,
+}
+
+impl LineEnd {
+    /// Adds a part of the line. Returns where it starts and ends.
+    fn add(&mut self, run: &parley::GlyphRun<'_, TextBrush>) -> (f64, f64) {
+        let start = f64::from(run.offset());
+        let end = start + f64::from(run.advance());
+        if end > self.end {
+            self.end = end;
+            self.is_rtl = run.run().is_rtl();
+        }
+        (start, end)
+    }
+
+    /// Cuts something in the line that starts and ends at these positions.
+    fn cut(&self, line: &parley::LineMetrics, start: f64, end: &mut f64) {
+        if line.hanging_advance > 0.0 && !self.is_rtl {
+            let line_end = self.end - f64::from(line.hanging_advance);
+            *end = end.min(line_end.max(start));
+        }
+    }
 }

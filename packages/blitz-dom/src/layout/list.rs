@@ -17,61 +17,85 @@ use crate::{
 
 pub(super) const BULLET_FONT_FAMILY: &str = "Bullet, monospace, sans-serif";
 
-pub(super) fn collect_list_item_children(
-    doc: &mut BaseDocument,
-    index: &mut i64,
-    reversed: bool,
-    node_id: NodeId,
-) {
-    let mut children = doc.nodes[node_id].flat_children().to_vec();
-    if reversed {
-        children.reverse();
-    }
-    for child in children.into_iter() {
-        if let Some(layout) = node_list_item_child(doc, child, *index) {
-            let node = &mut doc.nodes[child];
-            node.element_data_mut().unwrap().list_item_data = Some(Box::new(layout));
-            *index += 1;
-            collect_list_item_children(doc, index, reversed, child);
-        } else {
-            // Unset marker in case it was previously set
-            let node = &mut doc.nodes[child];
-            if let Some(element_data) = node.element_data_mut() {
-                element_data.list_item_data = None;
-            }
+/// The numbers of the items in a list
+pub(super) struct Numbering {
+    next: i64,
+    step: i64,
+}
+
+impl Numbering {
+    pub(super) fn new(doc: &BaseDocument, list: NodeId) -> Self {
+        let element = doc.nodes[list].element_data();
+        let element = element.filter(|element| element.name.local == local_name!("ol"));
+        let Some(element) = element else {
+            return Self { next: 1, step: 1 };
+        };
+        let start = element.attr_parsed::<i32>(local_name!("start"));
+        let is_reversed = element.has_attr(local_name!("reversed"));
+        Self {
+            next: match start {
+                Some(start) => start.into(),
+                None if is_reversed => {
+                    let children = doc.nodes[list].flat_children().iter();
+                    children.filter(|id| is_list_item(doc, **id)).count() as i64
+                }
+                None => 1,
+            },
+            step: if is_reversed { -1 } else { 1 },
         }
     }
 }
 
-// Return a child node which is of display: list-item
+pub(super) fn collect_list_item_children(
+    doc: &mut BaseDocument,
+    numbering: &mut Numbering,
+    node_id: NodeId,
+) {
+    let children = doc.nodes[node_id].flat_children().to_vec();
+    for child in children.into_iter() {
+        let is_item = is_list_item(doc, child);
+        if is_item
+            && let Some(element) = doc.nodes[child].element_data()
+            && element.name.local == local_name!("li")
+            && let Some(value) = element.attr_parsed::<i32>(local_name!("value"))
+        {
+            numbering.next = value.into();
+        }
+        // The marker also counts from zero.
+        let layout = is_item.then(|| node_list_item_child(doc, child, numbering.next - 1));
+        let layout = layout.flatten().map(Box::new);
+        let has_marker = layout.is_some();
+        // Unset marker in case it was previously set
+        if let Some(element) = doc.nodes[child].element_data_mut() {
+            element.list_item_data = layout;
+        }
+        if is_item {
+            numbering.next += numbering.step;
+        }
+        if has_marker {
+            collect_list_item_children(doc, numbering, child);
+        }
+    }
+}
+
+/// Whether this is an item of the list around it (`li`s have `display: list-item`)
+fn is_list_item(doc: &BaseDocument, node_id: NodeId) -> bool {
+    let node = &doc.nodes[node_id];
+    node.primary_styles()
+        .is_some_and(|style| style.get_box().display.is_list_item())
+        // Lists in it have numbers of their own.
+        && !node.element_data().is_some_and(|element| {
+            matches!(element.name.local, local_name!("ol") | local_name!("ul"))
+        })
+}
+
+// The marker of an item
 fn node_list_item_child(
     doc: &mut BaseDocument,
     child_id: NodeId,
     index: i64,
 ) -> Option<ListItemLayout> {
     let node = &doc.nodes[child_id];
-
-    // We only care about elements with display: list-item (li's have this automatically)
-    if !node
-        .primary_styles()
-        .is_some_and(|style| style.get_box().display.is_list_item())
-    {
-        return None;
-    }
-
-    //Break on container elements when already in a list
-    if node
-        .element_data()
-        .map(|element_data| {
-            matches!(
-                element_data.name.local,
-                local_name!("ol") | local_name!("ul"),
-            )
-        })
-        .unwrap_or(false)
-    {
-        return None;
-    };
 
     let styles = node.primary_styles().unwrap();
     let list_style_type = styles.get_list_style_type();

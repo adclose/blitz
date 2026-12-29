@@ -473,28 +473,31 @@ affects = "overflow"
 type = "BreakBetween"
 initial = "computed::BreakBetween::Auto"
 struct = "box"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-break/#propdef-break-after"
 animation_type = "discrete"
 affects = "layout"
+servo_restyle_damage = "rebuild_box"
+aliases = ["-webkit-column-break-after"]
 
 [break-before]
 type = "BreakBetween"
 initial = "computed::BreakBetween::Auto"
 struct = "box"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-break/#propdef-break-before"
 animation_type = "discrete"
 affects = "layout"
+servo_restyle_damage = "rebuild_box"
+aliases = ["-webkit-column-break-before"]
 
 [break-inside]
 type = "BreakWithin"
 initial = "computed::BreakWithin::Auto"
 struct = "box"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-break/#propdef-break-inside"
 animation_type = "discrete"
 affects = "layout"
+servo_restyle_damage = "rebuild_box"
+aliases = ["-webkit-column-break-inside"]
 
 [caption-side]
 type = "table::CaptionSide"
@@ -570,6 +573,7 @@ servo_restyle_damage = "repaint"
 affects = "paint"
 
 [column-count]
+extra_prefixes = ["webkit"]
 type = "ColumnCount"
 initial = "computed::ColumnCount::Auto"
 struct = "column"
@@ -582,39 +586,40 @@ affects = "layout"
 type = "length::NonNegativeLengthPercentageOrNormal"
 initial = "computed::length::NonNegativeLengthPercentageOrNormal::normal()"
 struct = "position"
-aliases = ["grid-column-gap"]
+aliases = ["grid-column-gap", "-webkit-column-gap"]
 spec = "https://drafts.csswg.org/css-align-3/#propdef-column-gap"
 servo_restyle_damage = "rebuild_box"
 affects = "layout"
 
 [column-rule-color]
+extra_prefixes = ["webkit"]
 type = "Color"
 initial = "computed_value::T::currentcolor()"
 struct = "column"
-engine = "gecko"
 ignored_when_colors_disabled = true
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-color"
 affects = "paint"
 
 [column-rule-style]
+extra_prefixes = ["webkit"]
 type = "BorderStyle"
 initial = "computed::BorderStyle::None"
 struct = "column"
-engine = "gecko"
 animation_type = "discrete"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-style"
 affects = "paint"
 
 [column-rule-width]
+extra_prefixes = ["webkit"]
 type = "BorderSideWidth"
 initial = "computed::BorderSideWidth::medium()"
 struct = "column"
-engine = "gecko"
 initial_specified_value = "specified::BorderSideWidth::medium()"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-rule-width"
 affects = "layout"
 
 [column-width]
+extra_prefixes = ["webkit"]
 type = "length::NonNegativeLengthOrAuto"
 initial = "computed::length::NonNegativeLengthOrAuto::auto()"
 struct = "column"
@@ -3771,15 +3776,17 @@ type = "Orient"
 initial = "computed::Orient::Inline"
 
 [column-fill]
+extra_prefixes = ["webkit"]
 struct = "column"
-engine = "gecko"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
 animation_type = "discrete"
 affects = "layout"
 type = "ColumnFill"
 initial = "computed::ColumnFill::Balance"
+servo_restyle_damage = "rebuild_box"
 
 [column-span]
+extra_prefixes = ["webkit"]
 struct = "column"
 spec = "https://drafts.csswg.org/css-multicol/#propdef-column-span"
 animation_type = "discrete"
@@ -4350,3 +4357,19 @@ animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#timeline-scope"
 affects = ""
+
+[orphans]
+type = "PositiveInteger"
+initial = "computed::PositiveInteger::from(2)"
+struct = "inherited_box"
+spec = "https://drafts.csswg.org/css-break/#propdef-orphans"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"
+
+[widows]
+type = "PositiveInteger"
+initial = "computed::PositiveInteger::from(2)"
+struct = "inherited_box"
+spec = "https://drafts.csswg.org/css-break/#propdef-widows"
+servo_restyle_damage = "rebuild_box"
+affects = "layout"

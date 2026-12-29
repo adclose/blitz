@@ -13,8 +13,8 @@ use std::cell::Ref;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use style::Atom;
+use style::values::computed::CSSPixelLength;
 use style::values::computed::length_percentage::CalcLengthPercentage;
-use style::values::computed::{CSSPixelLength, ColumnSpan};
 use style::values::generics::column::ColumnCount;
 use style::values::generics::length::{
     LengthPercentageOrAuto as StyloLengthPercentageOrAuto, LengthPercentageOrNormal,
@@ -51,7 +51,7 @@ pub(crate) mod table;
 #[cfg(feature = "writing-mode")]
 pub(crate) mod writing_mode;
 
-use self::multicol::{LayoutMulticolContainer, MulticolContainerStyle, compute_multicol_layout};
+use self::multicol::{MulticolContainerStyle, compute_multicol_layout};
 use self::replaced::{
     IntrinsicSizes, ReplacedContext, compute_replaced_layout, is_replaced_element,
 };
@@ -260,6 +260,12 @@ impl LayoutPassState<'_> {
         mut inputs: taffy::tree::LayoutInput,
         block_ctx: Option<&mut BlockContext<'_>>,
     ) -> taffy::tree::LayoutOutput {
+        if inputs.run_mode == RunMode::PerformLayout
+            && let Some(element) = self.node_from_id_mut(node_id).element_data_mut()
+        {
+            element.pieces = None;
+            element.column_rules = None;
+        }
         self.apply_size_containment(dom_node_id(node_id), &mut inputs);
         let mut output = self.dispatch_child_layout(node_id, inputs, block_ctx);
         if inputs.run_mode == RunMode::PerformLayout {
@@ -770,7 +776,11 @@ impl LayoutPassState<'_> {
                 match node.taffy_display() {
                     display @ (Display::Block | Display::FlowRoot) => {
                         if self.is_multicol_container(node_id) {
-                            compute_multicol_layout(self, node_id, inputs)
+                            let output = compute_multicol_layout(self, node_id, inputs);
+                            if inputs.run_mode == RunMode::PerformLayout {
+                                self.raise_legend(dom_node_id(node_id), inputs.parent_size.width);
+                            }
+                            output
                         } else {
                             // A flow-root does not participate in its parent's block context
                             let block_ctx = block_ctx.filter(|_| display == Display::Block);
@@ -1097,36 +1107,12 @@ impl MulticolContainerStyle for TaffyStyloStyle<ComputedStyleRef<'_>> {
     }
 }
 
-impl LayoutMulticolContainer for LayoutPassState<'_> {
-    type MulticolContainerStyle<'a>
-        = TaffyStyloStyle<ComputedStyleRef<'a>>
-    where
-        Self: 'a;
-
-    fn get_multicol_container_style(&self, node_id: NodeId) -> Self::MulticolContainerStyle<'_> {
-        self.get_core_container_style(node_id)
-    }
-
-    fn get_unrounded_layout(&self, node_id: NodeId) -> Layout {
-        *self.node_from_id(node_id).unrounded_layout()
-    }
-}
-
 impl LayoutPassState<'_> {
-    /// Whether a block container is laid out as a multi-column container. Containers with a
-    /// `column-span: all` child are not, as spanners are not supported: laying them out as a
-    /// single column keeps the spanner at its full width.
+    /// Whether a block container is laid out as a multi-column container
     fn is_multicol_container(&self, node_id: NodeId) -> bool {
-        let node = self.node_from_id(node_id);
-        let is_multicol = node
+        self.node_from_id(node_id)
             .primary_styles()
-            .is_some_and(|styles| styles.get_column().is_multicol());
-        is_multicol
-            && !node.layout_children.borrow().iter().flatten().any(|id| {
-                self.nodes[*id]
-                    .primary_styles()
-                    .is_some_and(|styles| styles.get_column().column_span == ColumnSpan::All)
-            })
+            .is_some_and(|styles| styles.get_column().is_multicol())
     }
 }
 

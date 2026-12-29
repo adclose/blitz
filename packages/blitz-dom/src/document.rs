@@ -4285,6 +4285,28 @@ impl BaseDocument {
                 height: bounds.height(),
             });
         }
+        if let Some(rects) = self.piece_rects(node) {
+            return rects.into_iter().reduce(BoundingRect::union);
+        }
+        self.whole_client_rect(node)
+    }
+
+    /// The rects of the parts of a box that is in several columns
+    fn piece_rects(&self, node: &Node) -> Option<Vec<BoundingRect>> {
+        let pieces = node.element_data()?.pieces.as_ref()?;
+        let whole = self.whole_client_rect(node)?;
+        let rect_of = |piece: &crate::layout::multicol::BoxPiece| BoundingRect {
+            x: whole.x + f64::from(piece.offset.x),
+            y: whole.y + f64::from(piece.start + piece.offset.y),
+            width: whole.width,
+            height: f64::from(piece.end - piece.start),
+        };
+        Some(pieces.iter().map(rect_of).collect())
+    }
+
+    /// That of the box as if it was in one piece
+    fn whole_client_rect(&self, node: &Node) -> Option<BoundingRect> {
+        let node_id = node.id;
         let (pos, layout) = self.physical_unrounded_geometry(node_id);
         let size = layout.size;
         let scroll = self.client_scroll_offset(node);
@@ -4375,7 +4397,13 @@ impl BaseDocument {
     pub fn node_client_rects(&self, node_id: NodeId) -> Vec<BoundingRect> {
         match self.inline_fragment_rects(node_id) {
             Some(rects) => rects.collect(),
-            None => self.get_client_bounding_rect(node_id).into_iter().collect(),
+            None => match self
+                .get_node(node_id)
+                .and_then(|node| self.piece_rects(node))
+            {
+                Some(rects) => rects,
+                None => self.get_client_bounding_rect(node_id).into_iter().collect(),
+            },
         }
     }
 

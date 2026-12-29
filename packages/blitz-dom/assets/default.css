@@ -586,13 +586,18 @@ table {
     text-indent: 0;
 }
 
-table[align="left"] {
+table[align="left" i] {
     float: left;
 }
 
-table[align="right"] {
+table[align="right" i] {
     float: right;
     text-align: start;
+}
+
+table[align="center" i] {
+    margin-left: auto;
+    margin-right: auto;
 }
 
 td[nowrap],
@@ -771,24 +776,24 @@ caption {
     text-align: center;
 }
 
-table[align="center"]>caption {
+table[align="center" i]>caption {
     margin-inline-start: auto;
     margin-inline-end: auto;
 }
 
-table[align="center"]>caption[align="left"]:dir(ltr) {
+table[align="center" i]>caption[align="left" i]:dir(ltr) {
     margin-inline-end: 0;
 }
 
-table[align="center"]>caption[align="left"]:dir(rtl) {
+table[align="center" i]>caption[align="left" i]:dir(rtl) {
     margin-inline-start: 0;
 }
 
-table[align="center"]>caption[align="right"]:dir(ltr) {
+table[align="center" i]>caption[align="right" i]:dir(ltr) {
     margin-inline-start: 0;
 }
 
-table[align="center"]>caption[align="right"]:dir(rtl) {
+table[align="center" i]>caption[align="right" i]:dir(rtl) {
     margin-inline-end: 0;
 }
 
@@ -1012,6 +1017,107 @@ hr {
 
 hr[color], hr[noshade] {
     border-style: solid;
+}
+
+hr[align=left i] {
+    margin-left: 0;
+    margin-right: auto;
+}
+
+hr[align=right i] {
+    margin-left: auto;
+    margin-right: 0;
+}
+
+hr[align=center i] {
+    margin-left: auto;
+    margin-right: auto;
+}
+
+/* The old attributes of lists, images and line breaks
+ * https://html.spec.whatwg.org/multipage/rendering.html
+ */
+ol[type="1"], li[type="1"] {
+    list-style-type: decimal;
+}
+
+ol[type="a" s], li[type="a" s] {
+    list-style-type: lower-alpha;
+}
+
+ol[type="A" s], li[type="A" s] {
+    list-style-type: upper-alpha;
+}
+
+ol[type="i" s], li[type="i" s] {
+    list-style-type: lower-roman;
+}
+
+ol[type="I" s], li[type="I" s] {
+    list-style-type: upper-roman;
+}
+
+ul[type=none i], li[type=none i] {
+    list-style-type: none;
+}
+
+ul[type=disc i], li[type=disc i] {
+    list-style-type: disc;
+}
+
+ul[type=circle i], li[type=circle i] {
+    list-style-type: circle;
+}
+
+ul[type=square i], li[type=square i] {
+    list-style-type: square;
+}
+
+:is(applet, embed, iframe, img, input[type=image i], object)[align=left i] {
+    float: left;
+}
+
+:is(applet, embed, iframe, img, input[type=image i], object)[align=right i] {
+    float: right;
+}
+
+:is(applet, embed, iframe, img, input[type=image i], object)[align=top i] {
+    vertical-align: top;
+}
+
+:is(applet, embed, iframe, img, input[type=image i], object)[align=baseline i],
+:is(applet, embed, iframe, img, input[type=image i], object)[align=bottom i] {
+    vertical-align: baseline;
+}
+
+:is(applet, embed, iframe, img, input[type=image i], object)[align=texttop i] {
+    vertical-align: text-top;
+}
+
+/* The middle of images with `middle` is on the baseline, which has no name in CSS. */
+:is(applet, embed, iframe, img, input[type=image i], object):is(
+    [align=absmiddle i],
+    [align=abscenter i],
+    [align=middle i],
+    [align=center i]
+) {
+    vertical-align: middle;
+}
+
+:is(applet, embed, iframe, img, input[type=image i], object)[align=absbottom i] {
+    vertical-align: bottom;
+}
+
+br[clear=left i] {
+    clear: left;
+}
+
+br[clear=right i] {
+    clear: right;
+}
+
+br[clear=all i], br[clear=both i] {
+    clear: both;
 }
 
 /* Note that we only intend for the alt content to show up if the image is

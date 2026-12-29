@@ -1127,6 +1127,9 @@ impl LayoutPassState<'_> {
         let mut line_bottoms = [0.0f64; 2];
         #[cfg(feature = "floats")]
         let mut line_count_so_far = 0usize;
+        // How far down the last `<br clear>` goes
+        #[cfg(feature = "floats")]
+        let mut cleared_height = 0.0f32;
 
         // Perform inline layout
         #[cfg(feature = "floats")]
@@ -1134,6 +1137,8 @@ impl LayoutPassState<'_> {
             let wraps = self.nodes[node_id].primary_styles().is_none_or(|s| {
                 s.clone_text_wrap_mode() == stylo_to_parley::stylo::TextWrapMode::Wrap
             });
+            let clears = &inline_layout.clears;
+            let mut explicit_breaks = 0;
             let mut breaker = inline_layout.layout.break_lines();
             let mut line_slot = find_line_start(&block_ctx, shapes.as_ref(), 0.0);
             let mut has_active_floats = line_slot.segment_id.is_some();
@@ -1191,9 +1196,24 @@ impl LayoutPassState<'_> {
                             shapes = self.float_shapes(&block_ctx);
                         }
 
+                        let mut min_y = (state.line_y() / scale as f64) as f32;
+                        if line_break_data.reason == BreakReason::Explicit {
+                            let clear = clears.iter().find(|(index, _)| *index == explicit_breaks);
+                            explicit_breaks += 1;
+                            if let Some((_, clear)) = clear
+                                && block_ctx.has_floats()
+                            {
+                                let slot = block_ctx.find_content_slot(min_y, 0.0, *clear, None);
+                                if slot.y > min_y {
+                                    min_y = slot.y;
+                                    cleared_height = min_y * scale;
+                                    has_active_floats = true;
+                                }
+                            }
+                        }
+
                         if has_active_floats {
-                            let min_y = state.line_y() / scale as f64;
-                            line_slot = find_line_start(&block_ctx, shapes.as_ref(), min_y as f32);
+                            line_slot = find_line_start(&block_ctx, shapes.as_ref(), min_y);
                             has_active_floats = line_slot.segment_id.is_some();
                             set_line_slot(state, &line_slot, scale, slack);
                         } else {
@@ -1338,6 +1358,7 @@ impl LayoutPassState<'_> {
             {
                 height = height.max(bottom as f32);
             }
+            height = height.max(cleared_height);
         }
 
         // The lines after those that are shown take up no space.

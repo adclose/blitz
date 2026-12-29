@@ -1,25 +1,35 @@
-//! A stop-gap implementation of CSS multi-column layout.
+//! Multi-column layout.
+//! <https://drafts.csswg.org/css-multicol/>
 //!
-//! The container's children are laid out by Taffy's block algorithm as a single strip one column
-//! wide, and the strip is then cut into columns between children. Children are never fragmented,
-//! so every child behaves as if it had `break-inside: avoid`, and `column-span`, `column-fill`
-//! and `column-rule` are not supported. Containers whose content is purely inline are not handled
-//! here at all (they remain single-column inline roots).
+//! The children of the container are laid out as a single strip that is as wide as a column. The
+//! strip is then cut into columns: between lines, between boxes that can't be broken, and anywhere
+//! in the empty parts of other boxes. What is in it moves from its place in the strip to its place
+//! in the container. A box that goes on in the next column keeps its size, and is drawn in pieces
+//! (see [`BoxPiece`]).
 //!
-//! The algorithm is written against Taffy's tree traits (plus [`LayoutMulticolContainer`]) rather
-//! than against Blitz's types, in the same way as the layout algorithms in Taffy.
+//! Children with `column-span: all` divide the strip into rows of columns.
 
-#[cfg(feature = "floats")]
-use taffy::BlockItemStyle as _;
+use blitz_traits::node_id::NodeId;
+use style::values::computed::{BreakBetween, BreakWithin, ColumnFill, ColumnSpan, Contain};
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
+use stylo_taffy::CopyStyleGetters as _;
 use taffy::{
-    BlockContainerStyle, BoxGenerationMode, BoxSizing, CoreStyle as _, Direction,
-    LayoutBlockContainer, LayoutInput, LayoutOutput, MaybeMath as _, MaybeResolve as _, Overflow,
-    Point, RequestedAxis, ResolveOrZero as _, RunMode, ScrollableOverflow, SizingMode,
+    BoxSizing, CoreStyle as _, Direction, LayoutBlockContainer as _, LayoutInput, LayoutOutput,
+    LayoutPartialTree as _, MaybeMath as _, MaybeResolve as _, Overflow, Point, Rect,
+    RequestedAxis, ResolveOrZero as _, RunMode, ScrollableOverflow, SizingMode,
     compute_block_layout, prelude::*,
 };
 
+use super::{LayoutPassState, resolve_calc_value};
+use crate::Node;
+
+/// Room for rounding errors
+const EPSILON: f32 = 0.01;
+/// More columns than this are of no use to anyone.
+const MAX_COLUMNS: usize = 10_000;
+
 /// The style properties of a multi-column container
-pub(crate) trait MulticolContainerStyle: BlockContainerStyle {
+pub(crate) trait MulticolContainerStyle {
     /// The `column-count` property (`None` for `auto`)
     fn column_count(&self) -> Option<u16>;
     /// The `column-width` property (`None` for `auto`)
@@ -28,47 +38,481 @@ pub(crate) trait MulticolContainerStyle: BlockContainerStyle {
     fn column_gap(&self) -> LengthPercentage;
 }
 
-/// The tree functionality required to lay out a multi-column container
-pub(crate) trait LayoutMulticolContainer: LayoutBlockContainer {
-    /// The style type representing the multi-column container's styles
-    type MulticolContainerStyle<'a>: MulticolContainerStyle
-    where
-        Self: 'a;
-
-    /// Get the multi-column container's styles
-    fn get_multicol_container_style(&self, node_id: NodeId) -> Self::MulticolContainerStyle<'_>;
-
-    /// Get a node's unrounded layout (as last set by `set_unrounded_layout`)
-    fn get_unrounded_layout(&self, node_id: NodeId) -> Layout;
+/// A part of a box that goes on in other columns
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoxPiece {
+    /// Where the piece starts and ends in the box, as if it was in one piece
+    pub start: f32,
+    pub end: f32,
+    /// How far it is away from there
+    pub offset: Point<f32>,
 }
 
-/// The strip position at which each column starts, given the block-axis extent of each in-flow
-/// child within the strip. A column always takes at least one child.
-fn column_starts(items: &[Line<f32>], first_start: f32, column_height: f32) -> Vec<f32> {
+/// The line between two columns, relative to the container
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnRule {
+    /// The middle of the line
+    pub x: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// A part of the strip that is in one column if it fits
+#[derive(Debug, Clone, Copy)]
+struct Item {
+    start: f32,
+    end: f32,
+    /// Whether it can be divided anywhere
+    is_blank: bool,
+    /// Whether it starts a column
+    is_forced: bool,
+    /// The margin above it
+    margin: f32,
+}
+
+/// The items between two elements that span all columns, and the one after them
+#[derive(Default)]
+struct Group {
+    items: Vec<Item>,
+    /// With its place in the strip
+    spanner: Option<(NodeId, f32)>,
+}
+
+/// Where the columns of a part of the strip start. The items are in the order of where they start.
+/// Those beside each other, like floats and text, can overlap.
+fn column_starts(items: &[Item], first_start: f32, column_height: f32) -> Vec<f32> {
     let mut starts = vec![first_start];
-    let mut column_start = first_start;
-    let mut column_is_empty = true;
-    for item in items {
-        if !column_is_empty && item.end - column_start > column_height + 0.01 {
-            column_start = item.start;
-            starts.push(column_start);
+    let mut start = first_start;
+    let mut items = items;
+    while starts.len() < MAX_COLUMNS {
+        while let Some((_, rest)) = items
+            .split_first()
+            .filter(|(it, _)| it.end <= start + EPSILON)
+        {
+            items = rest;
         }
-        column_is_empty = false;
+        let content_start = items.first().map_or(start, |item| item.start.max(start));
+        let is_first = |item: &Item| item.start <= content_start + EPSILON;
+        // What is at the start of a column stays there, even if it is too high.
+        let mut end = items
+            .iter()
+            .take_while(|item| is_first(item))
+            .filter(|item| !item.is_blank || column_height < 1.0)
+            .map(|item| item.end)
+            .fold(start + column_height, f32::max);
+        // The column ends where nothing that can't be divided has started.
+        while let Some(crossing) = items
+            .iter()
+            .take_while(|item| item.start < end - EPSILON)
+            .find(|item| {
+                !is_first(item) && (item.is_forced || (!item.is_blank && item.end > end + EPSILON))
+            })
+        {
+            end = crossing.start;
+        }
+        let mut left = items.iter().filter(|item| item.end > end + EPSILON);
+        let Some(next) = left.next() else {
+            break;
+        };
+        // Space between the columns is left out.
+        start = next.start.max(end);
+        starts.push(start);
     }
     starts
 }
 
-/// The index of the column containing the strip position `y`
+/// The index of the column with this position in the strip
 fn column_at(starts: &[f32], y: f32) -> usize {
     starts
-        .partition_point(|start| *start <= y)
+        .partition_point(|start| *start <= y + EPSILON)
         .saturating_sub(1)
+}
+
+/// The smallest height with which everything fits into this many columns
+fn balanced_height(items: &[Item], first_start: f32, column_count: usize) -> f32 {
+    let end = items
+        .iter()
+        .map(|item| item.end)
+        .fold(first_start, f32::max);
+    let total = end - first_start;
+    // Those that start a column anyway don't need to fit.
+    let forced = items.iter().skip(1).filter(|item| item.is_forced).count();
+    let column_count = column_count.max(forced + 1);
+    let solid = items.iter().filter(|item| !item.is_blank);
+    let tallest = solid.map(|item| item.end - item.start).fold(0.0, f32::max);
+    let fits = |height: f32| column_starts(items, first_start, height).len() <= column_count;
+
+    let smallest = tallest.max(total / column_count as f32).min(total);
+    if fits(smallest) {
+        return smallest;
+    }
+    let (mut too_small, mut height) = (smallest, total);
+    for _ in 0..24 {
+        let middle = (too_small + height) / 2.0;
+        // Without the room for errors, so that the columns that are made with it are the same
+        match fits(middle - EPSILON) {
+            true => height = middle,
+            false => too_small = middle,
+        }
+    }
+    // Most sizes are whole pixels or simple parts of them.
+    let rounded = (height * 64.0).round() / 64.0;
+    if (rounded - height).abs() < EPSILON && fits(rounded) {
+        return rounded;
+    }
+    height
+}
+
+/// A part of the strip without elements that span all columns
+struct Row {
+    /// The position of each column in the strip
+    starts: Vec<f32>,
+    /// Where the last of them ends in the strip
+    end: f32,
+    /// The position of the columns in the container
+    top: f32,
+    /// How high the columns are
+    height: f32,
+    /// An element that spans all columns, and how far it is from the left of the container
+    spanner: Option<(NodeId, f32)>,
+}
+
+/// Where the parts of the strip are in the container
+struct Columns {
+    rows: Vec<Row>,
+    /// The distance from one column to the next
+    stride: f32,
+    /// That of the first column in the container from the strip
+    first_x: f32,
+}
+
+impl Columns {
+    /// The row and the column with this position in the strip
+    fn find(&self, y: f32) -> (usize, usize) {
+        let row = self
+            .rows
+            .partition_point(|row| row.starts[0] <= y + EPSILON)
+            .saturating_sub(1);
+        (row, column_at(&self.rows[row].starts, y))
+    }
+
+    fn offset(&self, (row, column): (usize, usize)) -> Point<f32> {
+        let row = &self.rows[row];
+        Point {
+            x: self.first_x + column as f32 * self.stride,
+            y: row.top - row.starts[column],
+        }
+    }
+
+    fn offset_at(&self, y: f32) -> Point<f32> {
+        self.offset(self.find(y))
+    }
+
+    /// The pieces of a box in the strip, relative to where it starts. There are none if it is in
+    /// one column.
+    fn pieces(&self, start: f32, end: f32) -> Vec<BoxPiece> {
+        let first = self.find(start);
+        let first_offset = self.offset(first);
+        let mut pieces = Vec::new();
+        for (row_index, row) in self.rows.iter().enumerate().skip(first.0) {
+            // Those that span all columns aren't in the box around them.
+            if row.spanner.is_some() {
+                continue;
+            }
+            let end = match row_index + 1 < self.rows.len() {
+                true => end.min(row.end),
+                false => end,
+            };
+            let first_column = if row_index == first.0 { first.1 } else { 0 };
+            for column in first_column..row.starts.len() {
+                let column_start = row.starts[column];
+                if (row_index, column) != first && column_start >= end - EPSILON {
+                    break;
+                }
+                let next = row.starts.get(column + 1);
+                let goes_on = next.is_some_and(|next| *next < end - EPSILON);
+                let offset = self.offset((row_index, column));
+                pieces.push(BoxPiece {
+                    start: column_start.max(start) - start,
+                    // The rest of the column is empty, but still in the box.
+                    end: match goes_on {
+                        true => column_start + row.height,
+                        false => end,
+                    } - start,
+                    offset: Point {
+                        x: offset.x - first_offset.x,
+                        y: offset.y - first_offset.y,
+                    },
+                });
+            }
+        }
+        if pieces.len() < 2 {
+            pieces.clear();
+        }
+        pieces
+    }
+}
+
+/// How a box is divided
+#[derive(PartialEq)]
+enum Content {
+    /// Not at all
+    Solid,
+    Lines,
+    Boxes,
+}
+
+/// Collects the [`Item`]s of a strip
+struct Collector<'a, 'doc> {
+    tree: &'a LayoutPassState<'doc>,
+    groups: Vec<Group>,
+    /// Where the boxes around the next item start, if it is the first in them, and their margin
+    box_start: Option<(f32, f32)>,
+    /// Whether the next item starts a column
+    is_forced: bool,
+    /// Where the last element that spans all columns is
+    spanner_start: f32,
+    spanner_end: f32,
+    /// Whether those are possible here
+    can_span: bool,
+}
+
+impl Collector<'_, '_> {
+    fn push(&mut self, start: f32, end: f32, is_blank: bool) {
+        let (start, margin) = self.box_start.take().unwrap_or((start, 0.0));
+        let item = Item {
+            start,
+            end,
+            is_blank,
+            is_forced: std::mem::take(&mut self.is_forced),
+            margin,
+        };
+        self.items().push(item);
+    }
+
+    fn items(&mut self) -> &mut Vec<Item> {
+        if self
+            .groups
+            .last()
+            .is_none_or(|group| group.spanner.is_some())
+        {
+            self.groups.push(Group::default());
+        }
+        &mut self.groups.last_mut().unwrap().items
+    }
+
+    /// `top` is that of the box around it in the strip.
+    fn add(&mut self, node_id: NodeId, top: f32) {
+        if self.can_span && spans_all_columns(self.tree, node_id) {
+            let layout = self.tree.nodes[node_id].unrounded_layout();
+            self.spanner_end = top + layout.location.y + layout.size.height;
+            self.spanner_start = top + layout.location.y;
+            self.box_start = None;
+            self.is_forced = false;
+            self.items();
+            self.groups.last_mut().unwrap().spanner = Some((node_id, self.spanner_start));
+            return;
+        }
+        let node = &self.tree.nodes[node_id];
+        let layout = node.unrounded_layout();
+        let start = top + layout.location.y;
+        let end = start + layout.size.height;
+        let style = node.primary_styles();
+        let breaks = |value: Option<BreakBetween>| {
+            matches!(value, Some(BreakBetween::Always | BreakBetween::Column))
+        };
+        self.is_forced |= breaks(style.as_ref().map(|style| style.get_box().break_before));
+        let breaks_after = breaks(style.as_ref().map(|style| style.get_box().break_after));
+        drop(style);
+
+        let content = content_of(self.tree, node_id);
+        self.box_start
+            .get_or_insert((start, layout.margin.top.max(0.0)));
+        if content == Content::Solid {
+            self.push(start, end, false);
+        } else {
+            let item_count = self.items().len();
+            let group_count = self.groups.len();
+            let edges = layout.border.bottom + layout.padding.bottom;
+            match content {
+                Content::Lines => {
+                    self.add_lines(node, start);
+                    // The floats beside the lines
+                    for child_id in node.layout_children.borrow().iter().flatten() {
+                        let style = self.tree.nodes[*child_id].primary_styles();
+                        if style.is_some_and(|style| style.clone_float().is_floating()) {
+                            self.add(*child_id, start);
+                        }
+                    }
+                }
+                _ => {
+                    let could_span = self.can_span;
+                    self.can_span &= !keeps_spanners(self.tree, node_id);
+                    for child_id in node.layout_children.borrow().iter().flatten() {
+                        if is_in_flow(self.tree, *child_id) {
+                            self.add(*child_id, start);
+                        }
+                    }
+                    self.can_span = could_span;
+                }
+            }
+            let is_after_spanner = self.groups.len() > group_count
+                || self
+                    .groups
+                    .last()
+                    .is_some_and(|group| group.spanner.is_some());
+            let first = if is_after_spanner { 0 } else { item_count };
+            let spanner_end = is_after_spanner.then_some(self.spanner_end);
+            let added = &mut self.items()[first..];
+            let content_end = added.iter().map(|item| item.end).reduce(f32::max);
+            match content_end.or(spanner_end) {
+                None => {
+                    // Borders and padding can't be divided.
+                    let edges = edges + layout.border.top + layout.padding.top;
+                    if end > start {
+                        self.push(start, end, end - start > edges + EPSILON);
+                    }
+                }
+                // The end of a box doesn't stand alone.
+                Some(content_end) if end - content_end <= edges + EPSILON => {
+                    if end > content_end {
+                        match added.last_mut() {
+                            Some(last) => last.end = end,
+                            None => self.push(content_end, end, false),
+                        }
+                    }
+                }
+                Some(content_end) => self.push(content_end, end, true),
+            }
+        }
+        self.is_forced |= breaks_after;
+    }
+
+    fn add_lines(&mut self, node: &Node, start: f32) {
+        let Some(text) = node
+            .element_data()
+            .and_then(|it| it.inline_layout_data.as_ref())
+        else {
+            return;
+        };
+        let layout = node.unrounded_layout();
+        let start = start + layout.border.top + layout.padding.top + text.block_offset;
+        let scale = text.layout.scale();
+        let mut lines: Vec<_> = text.layout.lines().collect();
+        // Nothing is in the line after a `<br>` at the end.
+        if let [.., before, last] = &lines[..]
+            && before.break_reason() == parley::BreakReason::Explicit
+            && last.text_range().is_empty()
+            && last.items().next().is_none()
+        {
+            lines.pop();
+        }
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|line| line.metrics())
+            .filter(|line| line.block_max_coord > line.block_min_coord)
+            .collect();
+        let count = lines.len();
+        let (first_lines, last_lines) = node.primary_styles().map_or((1, 1), |style| {
+            let style = style.get_inherited_box();
+            (
+                style.orphans.0.max(1) as usize,
+                style.widows.0.max(1) as usize,
+            )
+        });
+        let mut index = 0;
+        while index < count {
+            // Neither the first nor the last lines of a paragraph are alone in a column.
+            let mut last = match index {
+                0 => first_lines.min(count),
+                _ => index + 1,
+            };
+            if last < count && count - last < last_lines {
+                last = count;
+            }
+            // Boxes in the text can be higher than its lines.
+            self.push(
+                start + lines[index].block_min_coord / scale,
+                start + lines[last - 1].block_max_coord / scale,
+                false,
+            );
+            index = last;
+        }
+    }
+}
+
+fn is_in_flow(tree: &LayoutPassState<'_>, node_id: NodeId) -> bool {
+    let style = tree.child_layout_style(&tree.nodes[node_id]);
+    style.box_generation_mode() != taffy::BoxGenerationMode::None
+        && !style.position().is_out_of_flow()
+}
+
+/// Whether this in-flow box is outside of the columns, unless something around it is in the way
+fn spans_all_columns(tree: &LayoutPassState<'_>, node_id: NodeId) -> bool {
+    tree.nodes[node_id].primary_styles().is_some_and(|style| {
+        style.get_column().column_span == ColumnSpan::All && !style.clone_float().is_floating()
+    })
+}
+
+/// Whether `column-span` has no effect in this box
+fn keeps_spanners(tree: &LayoutPassState<'_>, node_id: NodeId) -> bool {
+    tree.nodes[node_id].primary_styles().is_some_and(|style| {
+        style.clone_display().inside() == DisplayInside::FlowRoot
+            || !style.get_effects().filter.0.is_empty()
+            || style
+                .clone_contain()
+                .intersects(Contain::LAYOUT | Contain::PAINT)
+    })
+}
+
+/// How a box in a column can be divided
+fn content_of(tree: &LayoutPassState<'_>, node_id: NodeId) -> Content {
+    let node = &tree.nodes[node_id];
+    let content = match node.flags.is_inline_root() {
+        true => Content::Lines,
+        false => Content::Boxes,
+    };
+    let Some(style) = node.primary_styles() else {
+        return content;
+    };
+    let display = style.clone_display();
+    let style_overflow = tree.child_layout_style(node).overflow();
+    let is_solid = (display.outside() != DisplayOutside::Block
+        && !node.is_anonymous()
+        && !node.is_inline_with_only_block_children())
+        || !matches!(
+            display.inside(),
+            DisplayInside::Flow | DisplayInside::FlowRoot
+        )
+        || style.get_column().is_multicol()
+        || node.layout_parent.get().is_some_and(|parent| {
+            let parent = tree.nodes[parent].primary_styles();
+            parent.is_some_and(|parent| {
+                parent.get_inherited_box().writing_mode != style.get_inherited_box().writing_mode
+            })
+        })
+        || matches!(
+            style.get_box().break_inside,
+            BreakWithin::Avoid | BreakWithin::AvoidColumn
+        )
+        || style.clone_contain().contains(Contain::SIZE)
+        || style_overflow.x != Overflow::Visible
+        || style_overflow.y != Overflow::Visible
+        || !style.get_box().transform.0.is_empty()
+        || node.element_data().is_some_and(|element| {
+            super::replaced::is_replaced_element(&element.name.local)
+                || !matches!(element.special_data, crate::node::SpecialElementData::None)
+        });
+    match is_solid {
+        true => Content::Solid,
+        false => content,
+    }
 }
 
 /// Compute the layout of a multi-column container
 pub(crate) fn compute_multicol_layout(
-    tree: &mut impl LayoutMulticolContainer,
-    node_id: NodeId,
+    tree: &mut LayoutPassState<'_>,
+    node_id: taffy::NodeId,
     inputs: LayoutInput,
 ) -> LayoutOutput {
     let LayoutInput {
@@ -77,9 +521,10 @@ pub(crate) fn compute_multicol_layout(
         run_mode,
         ..
     } = inputs;
+    let container_id = crate::dom_node_id(node_id);
 
     // The container's styles. The sizing of its own box mirrors that done by block layout.
-    let style = tree.get_multicol_container_style(node_id);
+    let style = tree.get_block_container_style(node_id);
     let column_count = style.column_count().map(|count| count.max(1) as usize);
     let column_width = style.column_width();
     let column_gap = style.column_gap();
@@ -87,14 +532,10 @@ pub(crate) fn compute_multicol_layout(
     let aspect_ratio = style.aspect_ratio();
     let padding = style
         .padding()
-        .resolve_or_zero(parent_size.width, |val, basis| {
-            tree.resolve_calc_value(val, basis)
-        });
+        .resolve_or_zero(parent_size.width, resolve_calc_value);
     let border = style
         .border()
-        .resolve_or_zero(parent_size.width, |val, basis| {
-            tree.resolve_calc_value(val, basis)
-        });
+        .resolve_or_zero(parent_size.width, resolve_calc_value);
     let scrollbar_gutter = style.overflow().transpose().map(|overflow| match overflow {
         Overflow::Scroll => style.scrollbar_width(),
         _ => 0.0,
@@ -111,24 +552,18 @@ pub(crate) fn compute_multicol_layout(
     };
     let min_size = style
         .min_size()
-        .maybe_resolve(parent_size, |val, basis| {
-            tree.resolve_calc_value(val, basis)
-        })
+        .maybe_resolve(parent_size, resolve_calc_value)
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
     let max_size = style
         .max_size()
-        .maybe_resolve(parent_size, |val, basis| {
-            tree.resolve_calc_value(val, basis)
-        })
+        .maybe_resolve(parent_size, resolve_calc_value)
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
     let style_size = if inputs.sizing_mode == SizingMode::InherentSize {
         style
             .size()
-            .maybe_resolve(parent_size, |val, basis| {
-                tree.resolve_calc_value(val, basis)
-            })
+            .maybe_resolve(parent_size, resolve_calc_value)
             .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment)
             .maybe_clamp(min_size, max_size)
@@ -147,8 +582,7 @@ pub(crate) fn compute_multicol_layout(
 
     // The container's width. If it is not definite then it is computed from its intrinsic widths.
     let outer_width = definite_size.width.unwrap_or_else(|| {
-        let gap =
-            column_gap.resolve_or_zero(None, |val, basis| tree.resolve_calc_value(val, basis));
+        let gap = column_gap.resolve_or_zero(None, resolve_calc_value);
         let content_width = intrinsic_content_width(
             tree,
             node_id,
@@ -171,9 +605,7 @@ pub(crate) fn compute_multicol_layout(
     }
 
     let content_width = (outer_width - content_box_inset.width).max(0.0);
-    let gap = column_gap.resolve_or_zero(Some(content_width), |val, basis| {
-        tree.resolve_calc_value(val, basis)
-    });
+    let gap = column_gap.resolve_or_zero(Some(content_width), resolve_calc_value);
     let (column_count, column_width) = used_columns(content_width, gap, column_count, column_width);
 
     // Lay out the children as a single strip. This is always a full layout (even when only
@@ -193,29 +625,161 @@ pub(crate) fn compute_multicol_layout(
     };
     let mut output = compute_block_layout(tree, node_id, strip_inputs, None);
     let strip_height = output.size.height;
-
-    // Cut the strip into columns. Columns are balanced unless the container's height limits
-    // them to less than the balanced height (in which case there may be overflow columns).
-    let items = child_extents(tree, node_id);
     let content_top = padding.top + border.top;
-    let strip_end = items.last().map(|item| item.end).unwrap_or(content_top);
-    let max_column_height = definite_size
+    let height_limit = definite_size
         .height
         .or(max_size.height)
         .map(|height| (height - content_box_inset.height).max(0.0));
-    let column_height =
-        balanced_column_height(&items, content_top, column_count).maybe_min(max_column_height);
-    let starts = column_starts(&items, content_top, column_height);
 
-    let content_height = items
-        .iter()
-        .map(|item| item.end - starts[column_at(&starts, item.start)])
-        .fold(0.0, f32::max);
+    // Without a height there is nothing to fill the columns to.
+    let is_balanced = height_limit.is_none()
+        || tree.nodes[container_id]
+            .primary_styles()
+            .is_none_or(|style| style.get_column().column_fill == ColumnFill::Balance);
+
+    // The legend of a `<fieldset>` is above the columns.
+    let legend = tree.nodes[container_id]
+        .rendered_legend()
+        .map(|legend| legend.id);
+    let columns_top = legend.map_or(content_top, |legend| {
+        let layout = tree.nodes[legend].unrounded_layout();
+        layout.location.y + layout.size.height + layout.margin.bottom.max(0.0)
+    });
+    let children: Vec<NodeId> = {
+        let children = tree.nodes[container_id].layout_children.borrow();
+        let children = children.iter().flatten().copied();
+        children
+            .filter(|id| Some(*id) != legend && is_in_flow(tree, *id))
+            .collect()
+    };
+    let mut collector = Collector {
+        tree,
+        groups: Vec::new(),
+        box_start: None,
+        is_forced: false,
+        spanner_start: 0.0,
+        spanner_end: 0.0,
+        can_span: true,
+    };
+    for child in &children {
+        collector.add(*child, 0.0);
+    }
+    let groups = collector.groups;
+    // The margin after the last box isn't next to a break, so it stays.
+    let end_margin = children.last().map_or(0.0, |last| {
+        tree.nodes[*last].unrounded_layout().margin.bottom.max(0.0)
+    });
+    let group_count = groups.len();
+
+    let mut columns = Columns {
+        rows: Vec::new(),
+        stride: match direction {
+            Direction::Ltr => column_width + gap,
+            Direction::Rtl => -(column_width + gap),
+        },
+        first_x: match direction {
+            Direction::Ltr => 0.0,
+            Direction::Rtl => outer_width - strip_width,
+        },
+    };
+    let mut rules = Vec::new();
+    let mut used_column_count = 1;
+    let mut top = columns_top;
+    let mut last_margin = 0.0;
+    for (index, Group { mut items, spanner }) in groups.into_iter().enumerate() {
+        items.sort_by(|a, b| a.start.total_cmp(&b.start));
+        if index + 1 == group_count && spanner.is_none() {
+            if let Some(item) = items.last_mut() {
+                item.end += end_margin;
+            }
+        }
+        if let Some(first) = items.first_mut() {
+            first.is_forced = false;
+            let first_start = match index {
+                0 => columns_top,
+                _ => first.start - first.margin,
+            };
+
+            top += last_margin;
+            last_margin = 0.0;
+            let space = height_limit.map(|limit| (limit - (top - content_top)).max(0.0));
+            let height = match space {
+                Some(space) if !is_balanced && spanner.is_none() => space,
+                _ => balanced_height(&items, first_start, column_count).maybe_min(space),
+            };
+            let starts = column_starts(&items, first_start, height);
+            let ends = starts[1..].iter().copied();
+            let content_height = items
+                .iter()
+                .map(|item| match item.is_blank {
+                    // It can be in several columns.
+                    true => {
+                        let start = starts[column_at(&starts, item.start)];
+                        let next = ends.clone().find(|next| *next > item.start + EPSILON);
+                        match next.is_some_and(|next| next < item.end - EPSILON) {
+                            true => height,
+                            false => item.end - start,
+                        }
+                    }
+                    false => item.end - starts[column_at(&starts, item.start)],
+                })
+                .fold(0.0, f32::max);
+
+            used_column_count = used_column_count.max(starts.len());
+            for index in 1..starts.len() {
+                let half_gap = gap / 2.0 * columns.stride.signum();
+                let start_x = match direction {
+                    Direction::Ltr => padding.left + border.left,
+                    Direction::Rtl => outer_width - padding.right - border.right,
+                };
+                rules.push(ColumnRule {
+                    x: start_x + index as f32 * columns.stride - half_gap,
+                    top,
+                    bottom: top + content_height,
+                });
+            }
+            columns.rows.push(Row {
+                starts,
+                end: items
+                    .iter()
+                    .map(|item| item.end)
+                    .fold(first_start, f32::max),
+                top,
+                height: height.max(content_height),
+                spanner: None,
+            });
+            top += content_height;
+        }
+        if let Some((spanner, start)) = spanner {
+            let (size, margin, x) = lay_out_spanner(tree, spanner, content_width, strip_inputs);
+            top += margin.top.max(last_margin);
+            columns.rows.push(Row {
+                starts: vec![start],
+                end: start + size.height,
+                top,
+                height: size.height,
+                spanner: Some((spanner, padding.left + border.left + x)),
+            });
+            top += size.height;
+            last_margin = margin.bottom;
+        }
+    }
+    let content_height = top + last_margin - content_top;
+
     let outer_height = definite_size.height.unwrap_or_else(|| {
         (content_height + content_box_inset.height)
             .maybe_clamp(min_size.height, max_size.height)
             .max(padding_border_size.height)
     });
+    // The lines go on to the end of the container.
+    if definite_size.height.is_some()
+        && let Some(last_top) = rules.last().map(|rule: &ColumnRule| rule.top)
+    {
+        let bottom = outer_height - padding.bottom - border.bottom - scrollbar_gutter.y;
+        for rule in rules.iter_mut().filter(|rule| rule.top == last_top) {
+            rule.bottom = rule.bottom.max(bottom);
+        }
+    }
     let outer_size = Size {
         width: outer_width,
         height: outer_height,
@@ -224,36 +788,36 @@ pub(crate) fn compute_multicol_layout(
         width: outer_width - strip_width,
         height: outer_height - strip_height,
     };
-
     output.size = outer_size;
     if let Some(area) = output.oof_positioning_area.as_mut() {
         area.size = area.size + size_delta;
     }
-
     if run_mode == RunMode::ComputeSize {
         output.oof_candidates.clear();
         return output;
     }
 
-    // Move each column from its position in the strip to its position in the container
-    let column_stride = column_width + gap;
-    let column_offset = |strip_y: f32| {
-        let index = column_at(&starts, strip_y);
-        Point {
-            x: match direction {
-                Direction::Ltr => index as f32 * column_stride,
-                Direction::Rtl => size_delta.width - index as f32 * column_stride,
-            },
-            y: content_top - starts[index],
+    if !columns.rows.is_empty() {
+        for child in children {
+            move_into_columns(tree, child, (0.0, Point::ZERO, 0.0), &columns);
         }
-    };
-    shift_into_columns(tree, node_id, &mut output, column_offset);
+        for candidate in output.oof_candidates.as_mut_slice() {
+            let offset = columns.offset_at(candidate.static_position.y.area.start);
+            candidate.static_position.x.area.start += offset.x;
+            candidate.static_position.x.area.end += offset.x;
+            candidate.static_position.y.area.start += offset.y;
+            candidate.static_position.y.area.end += offset.y;
+        }
+    }
+    if let Some(element) = tree.nodes[container_id].element_data_mut() {
+        element.column_rules = (!rules.is_empty()).then(|| rules.into_boxed_slice());
+    }
 
     // Approximate the scrollable overflow by growing the strip's inline extent to cover all
     // of the columns and shrinking its block extent by the amount that the content got shorter.
     let overflow = output.scrollable_overflow_rect;
     let mut rect = overflow.rect();
-    let inline_growth = (starts.len() - 1) as f32 * column_stride;
+    let inline_growth = (used_column_count - 1) as f32 * columns.stride.abs();
     match direction {
         Direction::Ltr => rect.right += inline_growth,
         Direction::Rtl => {
@@ -261,18 +825,207 @@ pub(crate) fn compute_multicol_layout(
             rect.left = (rect.left - (inline_growth - size_delta.width)).min(0.0);
         }
     }
-    rect.bottom = (rect.bottom - (strip_end - content_top - content_height)).max(0.0);
+    let strip_content_height = strip_height - content_box_inset.height;
+    let shrunk = match definite_size.height {
+        Some(_) => rect.bottom - content_top - content_height - padding.bottom,
+        None => strip_content_height - content_height,
+    };
+    rect.bottom = (rect.bottom - shrunk).max(0.0);
     output.scrollable_overflow_rect = ScrollableOverflow::new(rect, overflow.is_reversed());
 
     output
+}
+
+/// Lays out an element that spans all columns. Returns its size, its margins, and how far it is from
+/// the left of the content of the container.
+fn lay_out_spanner(
+    tree: &mut LayoutPassState<'_>,
+    node_id: NodeId,
+    content_width: f32,
+    inputs: LayoutInput,
+) -> (Size<f32>, Rect<f32>, f32) {
+    let style = tree.child_layout_style(&tree.nodes[node_id]);
+    let parent_size = Size {
+        width: Some(content_width),
+        height: inputs.known_dimensions.height,
+    };
+    let margin = style
+        .margin()
+        .resolve_or_zero(parent_size, resolve_calc_value);
+    let available = (content_width - margin.left - margin.right).max(0.0);
+    // Images have a width of their own.
+    let is_auto = style.size().width.is_auto()
+        && !tree.nodes[node_id]
+            .element_data()
+            .is_some_and(|element| super::replaced::is_replaced_element(&element.name.local));
+    let adjustment = match style.box_sizing() {
+        BoxSizing::ContentBox => {
+            let padding = style
+                .padding()
+                .resolve_or_zero(Some(content_width), resolve_calc_value);
+            let border = style
+                .border()
+                .resolve_or_zero(Some(content_width), resolve_calc_value);
+            padding.left + padding.right + border.left + border.right
+        }
+        BoxSizing::BorderBox => 0.0,
+    };
+    let limit = |size: taffy::LengthPercentageAuto| {
+        size.maybe_resolve(Some(content_width), resolve_calc_value)
+            .map(|width| width + adjustment)
+    };
+    let (min, max) = (limit(style.min_size().width), limit(style.max_size().width));
+    let direction = style.direction();
+    let auto_margins = style.margin().map(|side| side.is_auto());
+    drop(style);
+    let output = tree.compute_child_layout(
+        crate::taffy_node_id(node_id),
+        LayoutInput {
+            run_mode: RunMode::PerformLayout,
+            sizing_mode: SizingMode::InherentSize,
+            axis: RequestedAxis::Both,
+            known_dimensions: Size {
+                width: is_auto.then(|| available.maybe_clamp(min, max)),
+                height: None,
+            },
+            parent_size,
+            available_space: Size {
+                width: AvailableSpace::Definite(available),
+                height: AvailableSpace::MaxContent,
+            },
+            vertical_margins_are_collapsible: Line::FALSE,
+            ..inputs
+        },
+    );
+    let layout = tree.nodes[node_id].unrounded_layout_mut();
+    layout.size = output.size;
+    layout.scrollable_overflow_rect = output.scrollable_overflow_rect;
+    layout.margin = margin;
+    let free = (available - output.size.width).max(0.0);
+    let is_rtl = direction == Direction::Rtl;
+    let shift = match (auto_margins.left, auto_margins.right) {
+        (true, true) => free / 2.0,
+        (true, false) => free,
+        (false, true) => 0.0,
+        (false, false) if is_rtl => free,
+        _ => 0.0,
+    };
+    (output.size, margin, margin.left + shift)
+}
+
+/// Moves a box and what is in it from its place in the strip to that in the container. The rest
+/// is about the box around it: where it starts in the strip, how far it has moved, and how far it
+/// is from the left of the container.
+fn move_into_columns(
+    tree: &mut LayoutPassState<'_>,
+    node_id: NodeId,
+    (top, offset, left): (f32, Point<f32>, f32),
+    columns: &Columns,
+) {
+    let layout = tree.nodes[node_id].unrounded_layout_mut();
+    let start = top + layout.location.y;
+    let end = start + layout.size.height;
+    let own_offset = columns.offset_at(start);
+    layout.location.x += own_offset.x - offset.x;
+    layout.location.y += own_offset.y - offset.y;
+    let own_left = left + layout.location.x;
+
+    if let Some((spanner, x)) = columns.rows[columns.find(start).0].spanner
+        && spanner == node_id
+    {
+        tree.nodes[node_id].unrounded_layout_mut().location.x = x - left;
+        return;
+    }
+    let content = content_of(tree, node_id);
+    if content == Content::Solid {
+        return;
+    }
+    let pieces = columns.pieces(start, end);
+    if pieces.is_empty() {
+        return;
+    }
+
+    // It has to be laid out as one piece again before it can be divided in another way.
+    tree.nodes[node_id].clear_layout_cache();
+    let layout = tree.nodes[node_id].unrounded_layout_mut();
+    let overflow = layout.scrollable_overflow_rect;
+    let mut rect = overflow.rect();
+    for piece in &pieces {
+        rect.left = rect.left.min(piece.offset.x);
+        rect.right = rect.right.max(piece.offset.x + layout.size.width);
+        rect.top = rect.top.min(piece.start + piece.offset.y);
+    }
+    layout.scrollable_overflow_rect = ScrollableOverflow::new(rect, overflow.is_reversed());
+    if let Some(element) = tree.nodes[node_id].element_data_mut() {
+        element.pieces = Some(pieces.into_boxed_slice());
+    }
+
+    if content == Content::Lines {
+        move_lines(tree, node_id, start, own_offset, columns);
+    }
+    let children: Vec<NodeId> = {
+        let children = tree.nodes[node_id].layout_children.borrow();
+        children.iter().flatten().copied().collect()
+    };
+    for child in children {
+        if is_in_flow(tree, child) {
+            move_into_columns(tree, child, (start, own_offset, own_left), columns);
+        }
+    }
+}
+
+/// Moves the lines of a text. `top` is that of its box in the strip, and `offset` how far that has
+/// moved.
+fn move_lines(
+    tree: &mut LayoutPassState<'_>,
+    node_id: NodeId,
+    top: f32,
+    offset: Point<f32>,
+    columns: &Columns,
+) {
+    let node = &mut tree.nodes[node_id];
+    let layout = *node.unrounded_layout();
+    let Some(text) = node
+        .element_data_mut()
+        .and_then(|element| element.inline_layout_data.as_mut())
+    else {
+        return;
+    };
+    let scale = text.layout.scale();
+    let top = top + layout.border.top + layout.padding.top + text.block_offset;
+    let lines: Vec<_> = text.layout.lines().map(|line| *line.metrics()).collect();
+
+    // The width of the lines is the same, so they are broken like before.
+    let max_advance = text.layout.layout_max_advance();
+    let mut breaker = text.layout.break_lines();
+    breaker.state_mut().set_layout_max_advance(max_advance);
+    let mut index = 0;
+    let place = |state: &mut parley::BreakerState, index: usize| {
+        let Some(line) = lines.get(index) else {
+            return;
+        };
+        let line_offset = columns.offset_at(top + line.block_min_coord / scale);
+        state.set_line_max_advance(line.inline_max_coord - line.inline_min_coord);
+        state.set_line_x(line.inline_min_coord + (line_offset.x - offset.x) * scale);
+        state.set_line_y((line.block_min_coord + (line_offset.y - offset.y) * scale) as f64);
+    };
+    place(breaker.state_mut(), index);
+    while let Some(data) = breaker.break_next() {
+        if let parley::YieldData::LineBreak(_) = data {
+            index += 1;
+            place(breaker.state_mut(), index);
+        }
+    }
+    breaker.finish();
+    text.is_in_columns = true;
 }
 
 /// The intrinsic width of a multi-column container's content box: that of a single column if
 /// only `column-width` is set, and otherwise that of `column-count` columns and the gaps between
 /// them. A definite available width gives the fit-content width.
 fn intrinsic_content_width(
-    tree: &mut impl LayoutMulticolContainer,
-    node_id: NodeId,
+    tree: &mut LayoutPassState<'_>,
+    node_id: taffy::NodeId,
     inputs: LayoutInput,
     (column_count, column_width, gap): (Option<usize>, Option<f32>, f32),
     content_box_inset_width: f32,
@@ -330,91 +1083,4 @@ fn used_columns(
     };
     let column_width = ((content_width + gap) / column_count as f32 - gap).max(0.0);
     (column_count, column_width)
-}
-
-/// The block-axis extent of each in-flow child within the strip
-fn child_extents(tree: &impl LayoutMulticolContainer, node_id: NodeId) -> Vec<Line<f32>> {
-    let child_count = tree.child_count(node_id);
-    let mut items: Vec<Line<f32>> = Vec::with_capacity(child_count);
-    let mut last_margin_bottom = 0.0;
-    for index in 0..child_count {
-        let child_id = tree.get_child_id(node_id, index);
-        if is_in_flow_block_child(tree, child_id) {
-            let layout = tree.get_unrounded_layout(child_id);
-            let start = layout.location.y;
-            items.push(Line {
-                start,
-                end: start + layout.size.height,
-            });
-            last_margin_bottom = layout.margin.bottom;
-        }
-    }
-    // The last child's margin is not adjacent to a column break, so it is not truncated
-    if let Some(last) = items.last_mut() {
-        last.end += last_margin_bottom.max(0.0);
-    }
-    items
-}
-
-/// The smallest column height which fits the children into `column_count` columns
-fn balanced_column_height(items: &[Line<f32>], content_top: f32, column_count: usize) -> f32 {
-    let strip_end = items.last().map(|item| item.end).unwrap_or(content_top);
-    let mut column_height = strip_end - content_top;
-    if column_count > 1 {
-        let mut too_small = 0.0;
-        for _ in 0..24 {
-            let height = (too_small + column_height) / 2.0;
-            if column_starts(items, content_top, height).len() <= column_count {
-                column_height = height;
-            } else {
-                too_small = height;
-            }
-        }
-    }
-    column_height
-}
-
-/// Move the children and the static positions of the out-of-flow descendants of a container
-/// from their position in the strip to their position in the container. `column_offset` gives
-/// the offset to apply to content at a given block-axis position in the strip.
-fn shift_into_columns(
-    tree: &mut impl LayoutMulticolContainer,
-    node_id: NodeId,
-    output: &mut LayoutOutput,
-    column_offset: impl Fn(f32) -> Point<f32>,
-) {
-    for index in 0..tree.child_count(node_id) {
-        let child_id = tree.get_child_id(node_id, index);
-        let child_style = tree.get_block_child_style(child_id);
-        // Out-of-flow children are positioned later from `oof_candidates`
-        let is_positioned_here = child_style.box_generation_mode() != BoxGenerationMode::None
-            && !child_style.position().is_out_of_flow();
-        drop(child_style);
-        if is_positioned_here {
-            let mut layout = tree.get_unrounded_layout(child_id);
-            let offset = column_offset(layout.location.y);
-            layout.location.x += offset.x;
-            layout.location.y += offset.y;
-            tree.set_unrounded_layout(child_id, &layout);
-        }
-    }
-    for candidate in output.oof_candidates.as_mut_slice() {
-        let offset = column_offset(candidate.static_position.y.area.start);
-        candidate.static_position.x.area.start += offset.x;
-        candidate.static_position.x.area.end += offset.x;
-        candidate.static_position.y.area.start += offset.y;
-        candidate.static_position.y.area.end += offset.y;
-    }
-}
-
-/// Whether a child of a block container is an in-flow, non-floated box
-fn is_in_flow_block_child(tree: &impl LayoutBlockContainer, child_id: NodeId) -> bool {
-    let style = tree.get_block_child_style(child_id);
-    #[cfg(feature = "floats")]
-    let is_floated = style.float() != taffy::Float::None;
-    #[cfg(not(feature = "floats"))]
-    let is_floated = false;
-    style.box_generation_mode() != BoxGenerationMode::None
-        && !style.position().is_out_of_flow()
-        && !is_floated
 }

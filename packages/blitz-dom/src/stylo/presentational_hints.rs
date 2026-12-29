@@ -380,12 +380,26 @@ fn compute_presentational_hints(node: &Node, elem: &ElementData) -> Presentation
             }
         }
 
-        if *name == local_name!("align") {
+        // The attribute is about the place of these, and not about the text in them.
+        let is_placed = matches!(
+            elem.name.local,
+            local_name!("table")
+                | local_name!("img")
+                | local_name!("iframe")
+                | local_name!("object")
+                | local_name!("embed")
+                | local_name!("applet")
+                | local_name!("input")
+                | local_name!("hr")
+                | local_name!("legend")
+        );
+        if *name == local_name!("align") && !is_placed {
             use style::values::specified::TextAlign;
-            let keyword = match value {
+            let keyword = match value.trim().to_ascii_lowercase().as_str() {
                 "left" => Some(StyloTextAlign::MozLeft),
                 "right" => Some(StyloTextAlign::MozRight),
-                "center" => Some(StyloTextAlign::MozCenter),
+                "center" | "middle" => Some(StyloTextAlign::MozCenter),
+                "justify" => Some(StyloTextAlign::Justify),
                 _ => None,
             };
 

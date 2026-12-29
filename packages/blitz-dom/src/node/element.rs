@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 
 use crate::animated_image::AnimatedImage;
+use crate::layout::multicol::{BoxPiece, ColumnRule};
 use crate::stylo::PresentationalHints;
 use crate::stylo::author_parser_context;
 use style::Atom;
@@ -99,6 +100,10 @@ pub struct ElementData {
     /// The widths of the borders of a table or of one of its cells, by physical side, if they
     /// collapse
     pub collapsed_border: Option<Box<taffy::Rect<f32>>>,
+    /// The pieces of a box that is in several columns
+    pub pieces: Option<Box<[BoxPiece]>>,
+    /// The lines between the columns of a multi-column container
+    pub column_rules: Option<Box<[ColumnRule]>>,
 
     /// The text node with this element's `::first-letter`, and the box for that
     pub(crate) first_letter: Option<(NodeId, NodeId)>,
@@ -360,6 +365,8 @@ impl Clone for ElementData {
             inline_layout_data: self.inline_layout_data.clone(),
             list_item_data: self.list_item_data.clone(),
             collapsed_border: self.collapsed_border.clone(),
+            pieces: None,
+            column_rules: None,
             first_letter: None,
             container_size: None,
             measured_baselines: ThinVec::new(),
@@ -545,6 +552,8 @@ impl ElementData {
             inline_layout_data: None,
             list_item_data: None,
             collapsed_border: None,
+            pieces: None,
+            column_rules: None,
             first_letter: None,
             container_size: None,
             measured_baselines: ThinVec::new(),

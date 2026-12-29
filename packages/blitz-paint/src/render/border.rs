@@ -212,9 +212,21 @@ impl ElementCx<'_, '_> {
         let border = self.style.get_border();
         let current_color = self.style.clone_color();
         let is_native = native_border_radius(self.element, &self.style).is_some();
-        let side = |style: BorderStyle, color: &StyloColor| BorderSide {
-            style: if is_native { BorderStyle::Solid } else { style },
-            color: color.resolve_to_absolute(&current_color).as_srgb_color(),
+        let side = |style: BorderStyle, color: &StyloColor| {
+            // In Chrome, borders that look three-dimensional are gray by default, like those of
+            // `<hr>`, and don't have the color of the text.
+            let is_beveled = matches!(
+                style,
+                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
+            );
+            let color = match color {
+                StyloColor::CurrentColor if is_beveled && !is_native => {
+                    Color::from_rgb8(238, 238, 238)
+                }
+                color => color.resolve_to_absolute(&current_color).as_srgb_color(),
+            };
+            let style = if is_native { BorderStyle::Solid } else { style };
+            BorderSide { style, color }
         };
         let sides = [
             side(border.border_top_style, &border.border_top_color),
@@ -672,22 +684,60 @@ impl ElementCx<'_, '_> {
                 let rect = Rect::new(line.left.round(), y, line.right.round(), y + used_width);
                 (rect, Insets::new(0.0, used_width, 0.0, 0.0), Edge::Top)
             };
-            if rect.width() <= 0.0 || rect.height() <= 0.0 {
-                return;
-            }
-            if style == BorderStyle::Solid {
-                let aliasing = AntiAliasing::Enabled;
-                scene.fill(Fill::NonZero, self.transform, color, None, &rect, aliasing);
-                return;
-            }
-            let frame = CssBox::new(rect, border, Insets::ZERO, Default::default());
-            let side = |of: Edge| BorderSide {
-                style: if of == edge { style } else { BorderStyle::None },
-                color,
-            };
-            let sides = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left].map(side);
-            self.draw_border_frame(scene, &frame, sides);
+            self.draw_border_line(scene, (rect, border, edge), style, color);
         });
+    }
+
+    /// Draws a line that is like this edge of a box with only one border.
+    fn draw_border_line(
+        &self,
+        scene: &mut impl PaintScene,
+        (rect, border, edge): (Rect, Insets, Edge),
+        style: BorderStyle,
+        color: Color,
+    ) {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        if style == BorderStyle::Solid {
+            let aliasing = AntiAliasing::Enabled;
+            scene.fill(Fill::NonZero, self.transform, color, None, &rect, aliasing);
+            return;
+        }
+        let frame = CssBox::new(rect, border, Insets::ZERO, Default::default());
+        let side = |of: Edge| BorderSide {
+            style: if of == edge { style } else { BorderStyle::None },
+            color,
+        };
+        let sides = [Edge::Top, Edge::Right, Edge::Bottom, Edge::Left].map(side);
+        self.draw_border_frame(scene, &frame, sides);
+    }
+
+    /// Draws the lines between columns.
+    pub(crate) fn draw_column_rules(&self, scene: &mut impl PaintScene) {
+        let Some(rules) = &self.element.column_rules else {
+            return;
+        };
+        let column = self.style.get_column();
+        let style = match column.column_rule_style {
+            BorderStyle::None | BorderStyle::Hidden => return,
+            BorderStyle::Inset => BorderStyle::Ridge,
+            BorderStyle::Outset => BorderStyle::Groove,
+            style => style,
+        };
+        let width = f64::from(column.column_rule_width.0.to_f32_px()) * self.scale;
+        let color = column
+            .column_rule_color
+            .resolve_to_absolute(&self.style.clone_color());
+        let color = color.as_srgb_color();
+        let border = Insets::new(width, 0.0, 0.0, 0.0);
+        for rule in rules {
+            let [x, top, bottom] =
+                [rule.x, rule.top, rule.bottom].map(|position| f64::from(position) * self.scale);
+            let x = (x - width / 2.0).round();
+            let rect = Rect::new(x, top.round(), x + width, bottom.round());
+            self.draw_border_line(scene, (rect, border, Edge::Left), style, color);
+        }
     }
 
     /// Draw a node's outline as a uniform border around its border box, pushed out by

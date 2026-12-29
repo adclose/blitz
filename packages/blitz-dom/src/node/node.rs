@@ -2056,7 +2056,7 @@ impl Node {
                 let mut shifts = shifts.chain([taffy::Point::ZERO]);
                 let hit = shifts.find_map(|shift| {
                     let (x, y) = (x - shift.x, y - shift.y);
-                    let (cluster, _) = Cluster::from_point_exact(layout, x * scale, y * scale)?;
+                    let (cluster, _) = cluster_at_point(ild, x * scale, y * scale, true)?;
                     let id = cluster.style().brush.id;
                     let node = self.tree().get(id)?;
                     (ild.shift_of(node) == shift).then_some(id)
@@ -2135,7 +2135,7 @@ impl Node {
         let y = y - inline_layout.block_offset;
 
         // Use Parley's cluster hit testing (from_point is more forgiving than from_point_exact)
-        let (cluster, side) = Cluster::from_point(layout, x * scale, y * scale)?;
+        let (cluster, side) = cluster_at_point(inline_layout, x * scale, y * scale, false)?;
 
         // Determine byte offset based on which side of the cluster was clicked
         // For LTR text: left side = start of cluster, right side = end of cluster
@@ -2725,4 +2725,59 @@ mod test {
             "Button should be enabled by default"
         );
     }
+}
+
+/// The letter at a point in a text, or if it isn't `exact` the one next to it
+fn cluster_at_point(
+    text: &crate::text::parley::TextLayout,
+    x: f32,
+    y: f32,
+    exact: bool,
+) -> Option<(Cluster<'_, crate::text::parley::TextBrush>, ClusterSide)> {
+    let layout = &text.layout;
+    if !text.is_in_columns {
+        return match exact {
+            true => Cluster::from_point_exact(layout, x, y),
+            false => Cluster::from_point(layout, x, y),
+        };
+    }
+
+    // The nearest line, and one that is beside the point rather than above or below it
+    let distance = |min: f32, max: f32, at: f32| (min - at).max(at - max).max(0.0);
+    let lines = layout.lines().filter(|line| !line.is_empty());
+    let line = lines.min_by(|a, b| {
+        let distances = |line: &parley::Line<'_, _>| {
+            let metrics = line.metrics();
+            (
+                distance(metrics.inline_min_coord, metrics.inline_max_coord, x),
+                distance(metrics.block_min_coord, metrics.block_max_coord, y),
+            )
+        };
+        let (a, b) = (distances(a), distances(b));
+        a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+    })?;
+    let metrics = line.metrics();
+    if exact && (y < metrics.block_min_coord || y > metrics.block_max_coord) {
+        return None;
+    }
+    let mut edge = metrics.inline_min_coord + metrics.offset;
+    if exact && x < edge {
+        return None;
+    }
+    let mut last = None;
+    for run in line.runs() {
+        for cluster in run.visual_clusters() {
+            let advance = cluster.advance();
+            if x <= edge + advance {
+                let side = match x <= edge + advance / 2.0 {
+                    true => ClusterSide::Left,
+                    false => ClusterSide::Right,
+                };
+                return Some((cluster, side));
+            }
+            edge += advance;
+            last = Some((cluster, ClusterSide::Right));
+        }
+    }
+    last.filter(|_| !exact)
 }

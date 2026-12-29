@@ -6,6 +6,7 @@
 - The `resize` property exists. Upstream, it only does so in Firefox.
 - `@counter-style` rules are parsed. Upstream only does so in Firefox.
 - `shape-outside`, `shape-margin`, `shape-image-threshold` and all `offset` properties exist. Upstream, only `offset-path` does outside of Firefox. `shape-outside` can be a `path()` or `shape()`.
+- `column-rule`, `column-fill`, `break-before`, `break-after`, `break-inside`, `orphans` and `widows` exist, also with `-webkit-` where websites use that. Upstream, they only do so in Firefox or not at all.
 
 `html5ever` is version 0.40.1 from crates.io (<https://github.com/servo/html5ever>, MIT OR Apache-2.0) without its tests, examples and benchmarks, and with one change that isn't upstream:
 

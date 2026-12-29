@@ -34,7 +34,9 @@ use crate::{
 };
 
 use super::{
-    damage::ALL_DAMAGE, list::collect_list_item_children, replaced::is_inline_box_element,
+    damage::ALL_DAMAGE,
+    list::{Numbering, collect_list_item_children},
+    replaced::is_inline_box_element,
     table::build_table_context,
 };
 
@@ -296,6 +298,11 @@ fn push_hoisted_child(
         return;
     }
     if let Some(wrap_ctx) = wrap {
+        // Hidden elements, like scripts, don't end the text around them.
+        if child_display.is_none() {
+            out.children.push(child_id);
+            return;
+        }
         if is_table_part(child, child_display) {
             out.push_table_part(wrap_ctx.container_node_id, child_id, doc);
             return;
@@ -592,18 +599,8 @@ fn collect_layout_children_with_wrap(
             return;
         }
 
-        //Only ol tags have start and reversed attributes
-        let (mut index, reversed) = if tag_name == "ol" {
-            (
-                el.attr_parsed(local_name!("start"))
-                    .map(|start: i32| i64::from(start) - 1)
-                    .unwrap_or(0),
-                el.attr_parsed(local_name!("reversed")).unwrap_or(false),
-            )
-        } else {
-            (0, false)
-        };
-        collect_list_item_children(doc, &mut index, reversed, container_node_id);
+        let mut numbering = Numbering::new(doc, container_node_id);
+        collect_list_item_children(doc, &mut numbering, container_node_id);
     }
 
     if doc.nodes[container_node_id].is_closed_details() {
@@ -736,8 +733,17 @@ fn collect_layout_children_with_wrap(
                 return push_hoisted_children_and_pseudos(doc, container_node_id, out, wrap);
             }
 
+            // The lines of a multi-column container are in an anonymous block, which can be divided.
+            let is_multicol = doc.nodes[container_node_id]
+                .primary_styles()
+                .is_some_and(|style| style.get_column().is_multicol())
+                // The first line has the marker of the list item.
+                && doc.nodes[container_node_id]
+                    .element_data()
+                    .is_none_or(|element| element.list_item_data.is_none());
+
             // TODO: fix display:contents
-            if classification.all_inline {
+            if classification.all_inline && !(is_multicol && classification.has_inline_level) {
                 let existing_layout = doc.nodes[container_node_id]
                     .element_data_mut()
                     .and_then(|el| el.inline_layout_data.take());
@@ -760,6 +766,7 @@ fn collect_layout_children_with_wrap(
             // If the children are either all inline or all block then simply return the regular children
             // as the layout children
             if classification.all_block
+                && !is_multicol
                 && !classification.has_contents
                 && !classification.has_table_parts
             {
@@ -767,7 +774,7 @@ fn collect_layout_children_with_wrap(
                     &mut out.children,
                     &doc.nodes[container_node_id],
                 );
-            } else if classification.all_inline & !classification.has_contents {
+            } else if classification.all_inline && !classification.has_contents && !is_multicol {
                 return push_children_and_pseudos(&mut out.children, &doc.nodes[container_node_id]);
             }
 
@@ -990,6 +997,9 @@ fn collect_complex_layout_children(
             || (child_flow == ChildFlow::FlexOrGrid && is_whitespace_node)
         {
             // return;
+        } else if child_display.is_none() {
+            // Hidden elements, like scripts, don't end the text around them.
+            out.children.push(child_id);
         } else if display_inside == DisplayInside::Contents {
             // A `display: contents` node in block flow that holds only inline
             // content goes into the anonymous block whole, so that its text

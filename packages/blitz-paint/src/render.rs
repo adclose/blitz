@@ -663,10 +663,12 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
 
         let paints_own_box = !node.is_inline_with_only_block_children();
 
-        cx.draw_outline(scene);
-        if paints_own_box {
-            cx.draw_outset_box_shadow(scene);
-        }
+        cx.draw_pieces(scene, |cx, scene| {
+            cx.draw_outline(scene);
+            if paints_own_box {
+                cx.draw_outset_box_shadow(scene);
+            }
+        });
 
         // clip-path clip ayer
         self.layer_manager.maybe_with_layer(
@@ -744,8 +746,10 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                         let whole_frame = cx.frame.clone();
                         let gap = cx.lower_frame_to_legend();
                         if paints_own_box {
-                            cx.draw_background(scene);
-                            cx.draw_inset_box_shadow(scene);
+                            cx.draw_pieces(scene, |cx, scene| {
+                                cx.draw_background(scene);
+                                cx.draw_inset_box_shadow(scene);
+                            });
                             cx.draw_borders_of_positioned_cell(scene);
                         }
                         cx.draw_table_row_backgrounds(scene);
@@ -754,13 +758,14 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                 scene.push_clip_layer(Fill::EvenOdd, cx.transform, gap);
                             }
                             if node.collapsed_border().is_none() {
-                                cx.draw_border(scene);
+                                cx.draw_pieces(scene, |cx, scene| cx.draw_border(scene));
                             }
                             if gap.is_some() {
                                 scene.pop_layer();
                             }
                         }
                         cx.frame = whole_frame;
+                        cx.draw_column_rules(scene);
                         cx.stroke_devtools(scene);
 
                         // TODO: allow layers with opacity to be unclipped (overflow: visible)
@@ -1218,6 +1223,32 @@ impl ElementCx<'_, '_> {
                 );
             }
         }
+    }
+
+    /// Draws the box, or the pieces of one that is in several columns.
+    fn draw_pieces<S: PaintScene>(&mut self, scene: &mut S, draw: impl Fn(&Self, &mut S)) {
+        let Some(pieces) = &self.element.pieces else {
+            return draw(self, scene);
+        };
+        let whole = self.transform;
+        // Shadows and outlines are outside of the box, but not where it is cut.
+        const OUTSIDE: f64 = 4096.0;
+        let last = pieces.len() - 1;
+        for (index, piece) in pieces.iter().enumerate() {
+            let offset = Vec2::new(piece.offset.x.into(), piece.offset.y.into()) * self.scale;
+            self.transform = whole.pre_translate(offset);
+            let mut clip = self.frame.border_box.inflate(OUTSIDE, OUTSIDE);
+            if index > 0 {
+                clip.y0 = f64::from(piece.start) * self.scale;
+            }
+            if index < last {
+                clip.y1 = f64::from(piece.end) * self.scale;
+            }
+            scene.push_clip_layer(Fill::NonZero, self.transform, &clip);
+            draw(self, scene);
+            scene.pop_layer();
+        }
+        self.transform = whole;
     }
 
     fn draw_inline_layout(&self, scene: &mut impl PaintScene, pos: Point) {

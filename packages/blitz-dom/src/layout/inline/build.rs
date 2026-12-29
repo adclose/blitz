@@ -4,6 +4,7 @@ use blitz_traits::node_id::NodeId;
 use markup5ever::local_name;
 use parley::{FloatedBox, FontContext, InlineBox, LayoutContext, WhiteSpaceCollapse};
 use selectors::matching::QuirksMode;
+use style::values::computed::Clear as StyloClear;
 use style::{
     computed_values::position::T as PositionProperty,
     values::{
@@ -286,6 +287,8 @@ struct Context {
     is_list_item: bool,
     line_boxes: usize,
     first_line: Option<FirstLine>,
+    /// The places of the `<br>`s with `clear` in the text
+    clears: Vec<(usize, StyloClear)>,
     small_caps: AllSmallCaps,
 }
 
@@ -553,6 +556,7 @@ pub(crate) fn build_inline_layout_into(
         is_list_item,
         line_boxes: boxes.len(),
         first_line,
+        clears: Vec::new(),
         small_caps,
     };
     build_inline_children(
@@ -573,6 +577,7 @@ pub(crate) fn build_inline_layout_into(
         }
         !is_relative
     });
+    let clears = std::mem::take(&mut context.clears);
     let has = |kind| boxes.iter().any(|inline_box| inline_box.kind == kind);
     if has(InlineLayoutBoxKind::Edge) && !has(InlineLayoutBoxKind::Inline) {
         builder.set_line_break_override(Some(&no_break_at_edges));
@@ -582,6 +587,14 @@ pub(crate) fn build_inline_layout_into(
     let is_rtl = root_node
         .primary_styles()
         .is_some_and(|style| !style.writing_mode.is_bidi_ltr());
+    let breaks_before = |index: usize| text[..index].bytes().filter(|it| *it == b'\n').count();
+    text_layout.clears = clears
+        .into_iter()
+        .map(|(index, clear)| {
+            let clear = stylo_taffy::convert::clear(clear, !is_rtl);
+            (breaks_before(index), clear)
+        })
+        .collect();
     text_layout.is_bidi = has(InlineLayoutBoxKind::Edge) && (is_rtl || has_rtl_text(&text));
     text_layout.text = text;
     text_layout.offset_map = offset_map;
@@ -724,6 +737,11 @@ pub(crate) fn build_inline_layout_into(
                             builder.push_line_break(node_id.as_u64());
                             if has_span {
                                 builder.pop_span();
+                            }
+                            let clear = style.map(|style| style.slow_clone_clear());
+                            if let Some(clear) = clear.filter(|clear| *clear != StyloClear::None) {
+                                let index = builder.text().len().saturating_sub(1);
+                                context.clears.push((index, clear));
                             }
                             if let Some(first_line) = &mut context.first_line {
                                 first_line.end_at(node_id);
