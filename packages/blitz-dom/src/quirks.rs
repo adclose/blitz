@@ -41,6 +41,7 @@ fn stylesheet() -> UserAgentStylesheet {
         table {
             font-weight: initial; font-style: initial; font-variant: initial; font-size: initial;
             line-height: initial; white-space: initial; text-align: initial;
+            color: -moz-inherit-from-body;
         }
         input:not([type=image i], [type=checkbox i], [type=radio i]), textarea { box-sizing: border-box; }
         form { margin-block-end: 1em; }
@@ -168,7 +169,12 @@ impl Node {
         let height = style.get_position().height.clone();
         if matches!(height, Size::Auto) && self.is_html_or_body().is_some() {
             // The root element and the body fill the viewport.
-            if style.clone_display().outside() == DisplayOutside::Block && is_in_flow(style) {
+            let has_ratio =
+                style.get_position().aspect_ratio != style::values::computed::AspectRatio::auto();
+            if style.clone_display().outside() == DisplayOutside::Block
+                && is_in_flow(style)
+                && !has_ratio
+            {
                 heights.min_height = self.content_height(style, true).map(|height| {
                     let edges = Edges::new(style);
                     use style::computed_values::box_sizing::T as BoxSizing;
@@ -247,6 +253,22 @@ impl Node {
             None => return self.quirky_container_height(),
         };
         Some((outer - edges.margin - edges.inner).max(0.0))
+    }
+
+    /// Whether this is a cell with a `nowrap` attribute, whose width is then also its smallest one
+    /// <https://quirks.spec.whatwg.org/#the-table-cell-nowrap-minimum-width-calculation-quirk>
+    pub(crate) fn has_quirky_nowrap(&self) -> bool {
+        self.is_quirky() && self.attr(local_name!("nowrap")).is_some()
+    }
+
+    /// Whether lines in this cell are assumed not to end between images
+    /// <https://quirks.spec.whatwg.org/#the-table-cell-width-calculation-quirk>
+    pub(crate) fn has_unbroken_images(&self) -> bool {
+        self.is_quirky()
+            && self.primary_styles().is_some_and(|style| {
+                style.clone_display().inside() == DisplayInside::TableCell
+                    && matches!(style.get_position().width, Size::Auto)
+            })
     }
 
     /// Whether this is the first thing in `<body>` or a table cell, where its margin at the top is

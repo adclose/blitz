@@ -150,6 +150,7 @@ impl TableTreeWrapper<'_, '_> {
             let cell = &self.ctx.cells[index];
             let (column, colspan, width) =
                 (cell.column as usize, cell.colspan as usize, cell.width);
+            let keeps_width = cell.keeps_width;
             if column >= n {
                 continue;
             }
@@ -181,7 +182,10 @@ impl TableTreeWrapper<'_, '_> {
             let content_min = measure(taffy::AvailableSpace::MinContent);
             let content_max = measure(taffy::AvailableSpace::MaxContent);
             let (floor, ceiling) = self.ctx.cells[index].width_limits();
-            let cell_min = content_min.min(ceiling).max(floor);
+            let mut cell_min = content_min.min(ceiling).max(floor);
+            if let (ColumnWidth::Fixed(width), true) = (width, keeps_width) {
+                cell_min = cell_min.max(width);
+            }
             let cell_max = content_max.min(ceiling).max(cell_min);
             let colspan = colspan.min(n - column);
             if colspan == 1 {
@@ -622,6 +626,8 @@ pub struct TableCell {
     pub rowspan: u16,
     /// The cell's specified width (border-box lengths and percentages)
     pub width: ColumnWidth,
+    /// Whether the column is at least as wide as that
+    keeps_width: bool,
     /// The height of the cell's border box in its style, if it is a length
     own_height: Option<f32>,
     /// Whether the cell or its row have a height, so that percentages in the cell count
@@ -1422,6 +1428,7 @@ fn add_cell(
         colspan: colspan.max(1),
         rowspan,
         width,
+        keeps_width: node.has_quirky_nowrap(),
         border_width,
         style,
     });

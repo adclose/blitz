@@ -83,3 +83,32 @@ fn only_text_gives_a_line_its_height() {
         17.0
     );
 }
+
+#[test]
+fn cells_have_room_for_their_images() {
+    let html = "<style>table { width: 1px; border-spacing: 0 } td { padding: 0 }</style>
+        <table><tr><td id=cell><img width=5 height=5 src=''><img width=5 height=5 src=''></table>
+        <table><tr><td id=nowrap nowrap width=30></table>
+        <div style='color: red'><table><tr><td id=color>x</table></div>";
+    let quirky = page(html, true);
+    let standard = page(html, false);
+    let width = |doc: &BaseDocument, selector: &str| {
+        let id = doc.query_selector(selector).unwrap().unwrap();
+        doc.get_client_bounding_rect(id).unwrap().width
+    };
+    assert_eq!(
+        (width(&quirky, "#cell"), width(&standard, "#cell")),
+        (10.0, 5.0)
+    );
+    assert_eq!(
+        (width(&quirky, "#nowrap"), width(&standard, "#nowrap")),
+        (30.0, 1.0)
+    );
+
+    let is_red = |doc: &BaseDocument| {
+        let id = doc.query_selector("#color").unwrap().unwrap();
+        let style = doc.get_node(id).unwrap().primary_styles().unwrap();
+        style.get_inherited_text().color.components.0 == 1.0
+    };
+    assert_eq!((is_red(&quirky), is_red(&standard)), (false, true));
+}

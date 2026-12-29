@@ -790,10 +790,18 @@ pub(crate) fn build_inline_layout_into(
                                     .map(|s| stylo_to_parley::vertical_align(s))
                                     .unwrap_or_default(),
                             };
-                            (
-                                InlineLayoutBoxKind::Inline,
-                                builder.push_inline_box(id, inline_box),
-                            )
+                            // Its place can depend on the letters around it.
+                            let is_aligned =
+                                inline_box.vertical_align != parley::VerticalAlign::default();
+                            let (parent, transform) = parent;
+                            let has_span = context.is_quirky
+                                && is_aligned
+                                && push_line_height(builder, nodes, parent, transform, false);
+                            let text_index = builder.push_inline_box(id, inline_box);
+                            if has_span {
+                                builder.pop_span();
+                            }
+                            (InlineLayoutBoxKind::Inline, text_index)
                         };
                         boxes.push(InlineLayoutBox {
                             node_id,

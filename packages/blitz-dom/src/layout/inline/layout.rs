@@ -865,7 +865,13 @@ impl LayoutPassState<'_> {
                 // and a min-content or max-content constraint. So if we want to compute both widths in one pass then
                 // we need to store both a min-content and max-content size on each box.
                 let content_sizes = inline_layout.layout.calculate_content_widths();
-                let min_content_width = content_sizes.min / scale;
+                let mut min_content_width = content_sizes.min / scale;
+                if available_space.width == AvailableSpace::MinContent
+                    && self.nodes[node_id].has_unbroken_images()
+                {
+                    let images = width_of_images(&self.nodes, &inline_layout.layout);
+                    min_content_width = min_content_width.max(images / scale);
+                }
                 let max_content_width = content_sizes.max / scale;
 
                 #[cfg(feature = "floats")]
@@ -1749,4 +1755,25 @@ impl LayoutPassState<'_> {
 #[inline(always)]
 fn f32_max(a: f32, b: f32) -> f32 {
     a.max(b)
+}
+
+/// The width of the widest row of `<img>`s without anything between them
+fn width_of_images(nodes: &crate::NodeTree, layout: &parley::Layout<TextBrush>) -> f32 {
+    // Stands for a box in the text
+    const BOX_LETTER: char = '\u{FFFC}';
+    let (mut widest, mut width, mut index) = (0.0f32, 0.0, 0);
+    for image in layout.inline_boxes() {
+        let node = nodes.get(NodeId::from_u64(image.id));
+        if !node.is_some_and(|node| node.data.is_element_with_tag_name(&local_name!("img"))) {
+            width = 0.0;
+            continue;
+        }
+        if image.index > index + BOX_LETTER.len_utf8() {
+            width = 0.0;
+        }
+        index = image.index;
+        width += image.width;
+        widest = widest.max(width);
+    }
+    widest
 }
