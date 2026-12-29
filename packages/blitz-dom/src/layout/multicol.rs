@@ -20,8 +20,10 @@ use taffy::{
     compute_block_layout, prelude::*,
 };
 
+use super::table::{TableCell, TableContext};
 use super::{LayoutPassState, resolve_calc_value};
 use crate::Node;
+use crate::node::SpecialElementData;
 
 /// Room for rounding errors
 const EPSILON: f32 = 0.01;
@@ -57,13 +59,27 @@ pub struct ColumnRule {
     pub bottom: f32,
 }
 
+/// How bad it is to start a column somewhere. The best place that is left is taken, and the last
+/// of them if there are several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Penalty {
+    None,
+    /// Too few lines of a paragraph would be in a column.
+    Lines,
+    /// `break-*: avoid`
+    Avoid,
+    Impossible,
+}
+
 /// A part of the strip that is in one column if it fits
 #[derive(Debug, Clone, Copy)]
 struct Item {
     start: f32,
     end: f32,
-    /// Whether it can be divided anywhere
-    is_blank: bool,
+    /// For a column that starts in it
+    inside: Penalty,
+    /// For a column that starts with it
+    before: Penalty,
     /// Whether it starts a column
     is_forced: bool,
     /// The margin above it
@@ -78,10 +94,11 @@ struct Group {
     spanner: Option<(NodeId, f32)>,
 }
 
-/// Where the columns of a part of the strip start. The items are in the order of where they start.
-/// Those beside each other, like floats and text, can overlap.
-fn column_starts(items: &[Item], first_start: f32, column_height: f32) -> Vec<f32> {
+/// Where the columns of a part of the strip start, and the worst of these places. The items are in
+/// the order of where they start. Those beside each other, like floats and text, can overlap.
+fn column_starts(items: &[Item], first_start: f32, column_height: f32) -> (Vec<f32>, Penalty) {
     let mut starts = vec![first_start];
+    let mut worst = Penalty::None;
     let mut start = first_start;
     let mut items = items;
     while starts.len() < MAX_COLUMNS {
@@ -92,24 +109,23 @@ fn column_starts(items: &[Item], first_start: f32, column_height: f32) -> Vec<f3
             items = rest;
         }
         let content_start = items.first().map_or(start, |item| item.start.max(start));
-        let is_first = |item: &Item| item.start <= content_start + EPSILON;
         // What is at the start of a column stays there, even if it is too high.
-        let mut end = items
+        let mut limit = items
             .iter()
-            .take_while(|item| is_first(item))
-            .filter(|item| !item.is_blank || column_height < 1.0)
+            .take_while(|item| item.start <= content_start + EPSILON)
+            .filter(|item| item.inside == Penalty::Impossible || column_height < 1.0)
             .map(|item| item.end)
             .fold(start + column_height, f32::max);
-        // The column ends where nothing that can't be divided has started.
-        while let Some(crossing) = items
-            .iter()
-            .take_while(|item| item.start < end - EPSILON)
-            .find(|item| {
-                !is_first(item) && (item.is_forced || (!item.is_blank && item.end > end + EPSILON))
-            })
-        {
-            end = crossing.start;
-        }
+        let end = loop {
+            match next_break(items, content_start, limit) {
+                NextBreak::None => return (starts, worst),
+                NextBreak::At(end, penalty) => {
+                    worst = worst.max(penalty);
+                    break end;
+                }
+                NextBreak::After(end) => limit = end.max(limit + 1.0),
+            }
+        };
         let mut left = items.iter().filter(|item| item.end > end + EPSILON);
         let Some(next) = left.next() else {
             break;
@@ -118,7 +134,81 @@ fn column_starts(items: &[Item], first_start: f32, column_height: f32) -> Vec<f3
         start = next.start.max(end);
         starts.push(start);
     }
-    starts
+    (starts, worst)
+}
+
+enum NextBreak {
+    /// Everything fits.
+    None,
+    At(f32, Penalty),
+    /// Not possible until there
+    After(f32),
+}
+
+/// The best place for the end of a column that has room until `limit`
+fn next_break(items: &[Item], content_start: f32, limit: f32) -> NextBreak {
+    const PENALTIES: [Penalty; 4] = [
+        Penalty::None,
+        Penalty::Lines,
+        Penalty::Avoid,
+        Penalty::Impossible,
+    ];
+    // How far the items go that can be divided with each of the penalties
+    let mut ends = [f32::MIN; PENALTIES.len()];
+    let crossing = |ends: &[f32; PENALTIES.len()], y: f32| {
+        let index = ends.iter().rposition(|end| *end > y + EPSILON);
+        index.map(|index| PENALTIES[index])
+    };
+    let mut best: Option<(f32, Penalty)> = None;
+    let mut add = |y: f32, penalty: Penalty| {
+        if penalty < Penalty::Impossible && best.is_none_or(|(_, other)| penalty <= other) {
+            best = Some((y, penalty));
+        }
+    };
+
+    let mut rest = items;
+    let mut is_done = false;
+    while let Some(first) = rest.first() {
+        let y = first.start;
+        let count = rest.partition_point(|item| item.start <= y + EPSILON);
+        let (here, after) = rest.split_at(count);
+        rest = after;
+        if y > content_start + EPSILON {
+            let before = here.iter().map(|item| item.before).max();
+            let before = before.unwrap_or(Penalty::None);
+            if y > limit - EPSILON {
+                if crossing(&ends, limit).is_none() {
+                    // The rest of a box that starts right here is divided.
+                    let penalties = here.iter().map(|item| match item.before {
+                        Penalty::Impossible => item.inside,
+                        before => before,
+                    });
+                    add(y, penalties.max().unwrap_or(before));
+                    is_done = true;
+                }
+                break;
+            }
+            let inside = crossing(&ends, y).unwrap_or(Penalty::None);
+            if here.iter().any(|item| item.is_forced) {
+                return NextBreak::At(y, Penalty::None);
+            }
+            add(y, inside.max(before));
+        }
+        for item in here {
+            let end = &mut ends[item.inside as usize];
+            *end = end.max(item.end);
+        }
+    }
+    if !is_done {
+        match crossing(&ends, limit) {
+            Some(penalty) => add(limit, penalty),
+            None => return NextBreak::None,
+        }
+    }
+    match best {
+        Some((y, penalty)) => NextBreak::At(y, penalty),
+        None => NextBreak::After(ends[Penalty::Impossible as usize]),
+    }
 }
 
 /// The index of the column with this position in the strip
@@ -138,9 +228,14 @@ fn balanced_height(items: &[Item], first_start: f32, column_count: usize) -> f32
     // Those that start a column anyway don't need to fit.
     let forced = items.iter().skip(1).filter(|item| item.is_forced).count();
     let column_count = column_count.max(forced + 1);
-    let solid = items.iter().filter(|item| !item.is_blank);
+    let solid = items
+        .iter()
+        .filter(|item| item.inside == Penalty::Impossible);
     let tallest = solid.map(|item| item.end - item.start).fold(0.0, f32::max);
-    let fits = |height: f32| column_starts(items, first_start, height).len() <= column_count;
+    let fits = |height: f32| {
+        let (starts, worst) = column_starts(items, first_start, height);
+        starts.len() <= column_count && worst == Penalty::None
+    };
 
     let smallest = tallest.max(total / column_count as f32).min(total);
     if fits(smallest) {
@@ -259,7 +354,79 @@ enum Content {
     /// Not at all
     Solid,
     Lines,
+    /// Between them
     Boxes,
+    /// The boxes can be beside each other.
+    Rows,
+}
+
+/// What the styles of a box say about the columns around it
+#[derive(Debug, Clone, Copy, Default)]
+struct Breaks {
+    is_forced_before: bool,
+    is_forced_after: bool,
+    avoid_before: bool,
+    avoid_after: bool,
+    avoid_inside: bool,
+}
+
+impl Breaks {
+    fn of(tree: &LayoutPassState<'_>, node_id: NodeId) -> Self {
+        let Some(style) = tree.nodes[node_id].primary_styles() else {
+            return Self::default();
+        };
+        let style = style.get_box();
+        let is_forced =
+            |value: BreakBetween| matches!(value, BreakBetween::Always | BreakBetween::Column);
+        // The other values are about pages.
+        let avoid =
+            |value: BreakBetween| matches!(value, BreakBetween::Avoid | BreakBetween::AvoidColumn);
+        Self {
+            is_forced_before: is_forced(style.break_before),
+            is_forced_after: is_forced(style.break_after),
+            avoid_before: avoid(style.break_before),
+            avoid_after: avoid(style.break_after),
+            avoid_inside: matches!(
+                style.break_inside,
+                BreakWithin::Avoid | BreakWithin::AvoidColumn
+            ),
+        }
+    }
+
+    /// Those of a cell are those of its row and the group that is in as well.
+    fn of_cell(tree: &LayoutPassState<'_>, table: &TableContext, cell: &TableCell) -> Self {
+        let mut breaks = Self::of(tree, cell.node_id);
+        let first = usize::from(cell.row);
+        let last = first + usize::from(cell.rowspan.max(1)) - 1;
+        let row_at = |index: usize| table.rows.get(index);
+        let group_at = |index: usize| row_at(index).and_then(|row| row.group);
+        let of = |node_id: Option<NodeId>| {
+            node_id.map_or(Self::default(), |node_id| Self::of(tree, node_id))
+        };
+        let row = of(row_at(first).and_then(|row| row.node_id));
+        let last_row = of(row_at(last).and_then(|row| row.node_id));
+        breaks.is_forced_before |= row.is_forced_before;
+        breaks.avoid_before |= row.avoid_before;
+        breaks.avoid_inside |= row.avoid_inside;
+        breaks.is_forced_after |= last_row.is_forced_after;
+        breaks.avoid_after |= last_row.avoid_after;
+        if let Some(group_id) = group_at(first) {
+            let group = Self::of(tree, group_id);
+            breaks.avoid_inside |= group.avoid_inside;
+            match first > 0 && group_at(first - 1) == Some(group_id) {
+                true => breaks.avoid_before |= group.avoid_inside,
+                false => {
+                    breaks.is_forced_before |= group.is_forced_before;
+                    breaks.avoid_before |= group.avoid_before;
+                }
+            }
+            if group_at(last + 1) != Some(group_id) {
+                breaks.is_forced_after |= group.is_forced_after;
+                breaks.avoid_after |= group.avoid_after;
+            }
+        }
+        breaks
+    }
 }
 
 /// Collects the [`Item`]s of a strip
@@ -270,20 +437,25 @@ struct Collector<'a, 'doc> {
     box_start: Option<(f32, f32)>,
     /// Whether the next item starts a column
     is_forced: bool,
+    /// The penalty if it does so otherwise
+    before: Penalty,
     /// Where the last element that spans all columns is
     spanner_start: f32,
     spanner_end: f32,
     /// Whether those are possible here
     can_span: bool,
+    /// Where the last box ends that is positioned relative to one in the strip
+    positioned_end: f32,
 }
 
 impl Collector<'_, '_> {
-    fn push(&mut self, start: f32, end: f32, is_blank: bool) {
+    fn push(&mut self, start: f32, end: f32, inside: Penalty) {
         let (start, margin) = self.box_start.take().unwrap_or((start, 0.0));
         let item = Item {
             start,
             end,
-            is_blank,
+            inside,
+            before: std::mem::replace(&mut self.before, Penalty::None),
             is_forced: std::mem::take(&mut self.is_forced),
             margin,
         };
@@ -301,6 +473,13 @@ impl Collector<'_, '_> {
         &mut self.groups.last_mut().unwrap().items
     }
 
+    fn start(&mut self, is_forced: bool, avoid: bool) {
+        self.is_forced |= is_forced;
+        if avoid {
+            self.before = Penalty::Avoid;
+        }
+    }
+
     /// `top` is that of the box around it in the strip.
     fn add(&mut self, node_id: NodeId, top: f32) {
         if self.can_span && spans_all_columns(self.tree, node_id) {
@@ -309,28 +488,93 @@ impl Collector<'_, '_> {
             self.spanner_start = top + layout.location.y;
             self.box_start = None;
             self.is_forced = false;
+            self.before = Penalty::None;
             self.items();
             self.groups.last_mut().unwrap().spanner = Some((node_id, self.spanner_start));
             return;
         }
+        let breaks = Breaks::of(self.tree, node_id);
+        self.start(breaks.is_forced_before, breaks.avoid_before);
+        self.add_box(node_id, top, breaks.avoid_inside);
+        self.start(breaks.is_forced_after, breaks.avoid_after);
+    }
+
+    /// Adds the boxes in one whose children can be beside each other, in the order of where they are.
+    fn add_rows(&mut self, node: &Node, top: f32) {
+        let table = node.element_data().and_then(|it| match &it.special_data {
+            SpecialElementData::TableRoot(table) => Some(table),
+            _ => None,
+        });
+        let children = node.layout_children.borrow();
+        let mut boxes: Vec<_> = children
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, child_id)| is_in_flow(self.tree, **child_id))
+            .map(|(index, &child_id)| {
+                // The cells are the first children of a table.
+                let cell = table.and_then(|table| Some((table, table.cells.get(index)?)));
+                let breaks = match cell.filter(|(_, cell)| cell.node_id == child_id) {
+                    Some((table, cell)) => Breaks::of_cell(self.tree, table, cell),
+                    None => Breaks::of(self.tree, child_id),
+                };
+                let layout = self.tree.nodes[child_id].unrounded_layout();
+                let start = layout.location.y;
+                (child_id, start, start + layout.size.height, breaks)
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+        let mut rest = &boxes[..];
+        while let Some(&(_, start, mut end, _)) = rest.first() {
+            let mut count = 1;
+            while let Some(next) = rest.get(count).filter(|it| it.1 < end - EPSILON) {
+                end = end.max(next.2);
+                count += 1;
+            }
+            let (row, after) = rest.split_at(count);
+            rest = after;
+            for (.., breaks) in row {
+                self.start(breaks.is_forced_before, breaks.avoid_before);
+            }
+            // All of those at the top of the row are at its start.
+            let (box_start, is_forced, before) = (self.box_start, self.is_forced, self.before);
+            let item_count = self.items().len();
+            for (child_id, child_start, _, breaks) in row {
+                self.box_start = box_start;
+                let is_first = box_start.is_some() || *child_start <= start + EPSILON;
+                self.is_forced = is_forced && is_first;
+                self.before = if is_first { before } else { Penalty::None };
+                self.add_box(*child_id, top, breaks.avoid_inside);
+            }
+            if self.items().len() > item_count {
+                (self.box_start, self.is_forced, self.before) = (None, false, Penalty::None);
+            } else {
+                (self.box_start, self.is_forced, self.before) = (box_start, is_forced, before);
+            }
+            for (.., breaks) in row {
+                self.start(breaks.is_forced_after, breaks.avoid_after);
+            }
+        }
+    }
+
+    fn add_box(&mut self, node_id: NodeId, top: f32, avoid_inside: bool) {
         let node = &self.tree.nodes[node_id];
         let layout = node.unrounded_layout();
         let start = top + layout.location.y;
         let end = start + layout.size.height;
-        let style = node.primary_styles();
-        let breaks = |value: Option<BreakBetween>| {
-            matches!(value, Some(BreakBetween::Always | BreakBetween::Column))
-        };
-        self.is_forced |= breaks(style.as_ref().map(|style| style.get_box().break_before));
-        let breaks_after = breaks(style.as_ref().map(|style| style.get_box().break_after));
-        drop(style);
-
         let content = content_of(self.tree, node_id);
         self.box_start
             .get_or_insert((start, layout.margin.top.max(0.0)));
         if content == Content::Solid {
-            self.push(start, end, false);
+            self.push(start, end, Penalty::Impossible);
         } else {
+            for &child_id in node.hoisted_children.borrow().iter() {
+                let layout = self.tree.nodes[child_id].unrounded_layout();
+                let end = start + layout.location.y + layout.size.height;
+                self.positioned_end = self.positioned_end.max(end);
+            }
+            let box_start = self.box_start.map_or(start, |(start, _)| start);
             let item_count = self.items().len();
             let group_count = self.groups.len();
             let edges = layout.border.bottom + layout.padding.bottom;
@@ -344,6 +588,11 @@ impl Collector<'_, '_> {
                             self.add(*child_id, start);
                         }
                     }
+                }
+                Content::Rows => {
+                    let could_span = std::mem::replace(&mut self.can_span, false);
+                    self.add_rows(node, start);
+                    self.can_span = could_span;
                 }
                 _ => {
                     let could_span = self.can_span;
@@ -370,7 +619,11 @@ impl Collector<'_, '_> {
                     // Borders and padding can't be divided.
                     let edges = edges + layout.border.top + layout.padding.top;
                     if end > start {
-                        self.push(start, end, end - start > edges + EPSILON);
+                        let inside = match end - start > edges + EPSILON {
+                            true => Penalty::None,
+                            false => Penalty::Impossible,
+                        };
+                        self.push(start, end, inside);
                     }
                 }
                 // The end of a box doesn't stand alone.
@@ -378,14 +631,28 @@ impl Collector<'_, '_> {
                     if end > content_end {
                         match added.last_mut() {
                             Some(last) => last.end = end,
-                            None => self.push(content_end, end, false),
+                            None => self.push(content_end, end, Penalty::Impossible),
                         }
                     }
                 }
-                Some(content_end) => self.push(content_end, end, true),
+                // The rest of the box, which can only be divided further down. What the last box in
+                // this one says about the next column is about what comes after both.
+                Some(content_end) => {
+                    let is_forced = std::mem::take(&mut self.is_forced);
+                    let before = std::mem::replace(&mut self.before, Penalty::Impossible);
+                    self.push(content_end, end, Penalty::None);
+                    (self.is_forced, self.before) = (is_forced, before);
+                }
+            }
+            if avoid_inside {
+                for item in &mut self.items()[first..] {
+                    item.inside = item.inside.max(Penalty::Avoid);
+                    if item.start > box_start + EPSILON {
+                        item.before = item.before.max(Penalty::Avoid);
+                    }
+                }
             }
         }
-        self.is_forced |= breaks_after;
     }
 
     fn add_lines(&mut self, node: &Node, start: f32) {
@@ -420,23 +687,17 @@ impl Collector<'_, '_> {
                 style.widows.0.max(1) as usize,
             )
         });
-        let mut index = 0;
-        while index < count {
+        for (index, line) in lines.iter().enumerate() {
             // Neither the first nor the last lines of a paragraph are alone in a column.
-            let mut last = match index {
-                0 => first_lines.min(count),
-                _ => index + 1,
-            };
-            if last < count && count - last < last_lines {
-                last = count;
+            if index > 0 && (index < first_lines || count - index < last_lines) {
+                self.before = self.before.max(Penalty::Lines);
             }
             // Boxes in the text can be higher than its lines.
             self.push(
-                start + lines[index].block_min_coord / scale,
-                start + lines[last - 1].block_max_coord / scale,
-                false,
+                start + line.block_min_coord / scale,
+                start + line.block_max_coord / scale,
+                Penalty::Impossible,
             );
-            index = last;
         }
     }
 }
@@ -468,21 +729,31 @@ fn keeps_spanners(tree: &LayoutPassState<'_>, node_id: NodeId) -> bool {
 /// How a box in a column can be divided
 fn content_of(tree: &LayoutPassState<'_>, node_id: NodeId) -> Content {
     let node = &tree.nodes[node_id];
-    let content = match node.flags.is_inline_root() {
-        true => Content::Lines,
-        false => Content::Boxes,
+    let style = node.primary_styles();
+    let inside = style.as_ref().map(|style| style.clone_display().inside());
+    let content = match inside {
+        _ if node.flags.is_inline_root() => Content::Lines,
+        Some(DisplayInside::Flex | DisplayInside::Grid | DisplayInside::Table) => Content::Rows,
+        _ => Content::Boxes,
     };
-    let Some(style) = node.primary_styles() else {
+    let Some(style) = style else {
         return content;
     };
     let display = style.clone_display();
+    let is_cell = display.inside() == DisplayInside::TableCell;
     let style_overflow = tree.child_layout_style(node).overflow();
     let is_solid = (display.outside() != DisplayOutside::Block
+        && !is_cell
         && !node.is_anonymous()
         && !node.is_inline_with_only_block_children())
         || !matches!(
             display.inside(),
-            DisplayInside::Flow | DisplayInside::FlowRoot
+            DisplayInside::Flow
+                | DisplayInside::FlowRoot
+                | DisplayInside::Flex
+                | DisplayInside::Grid
+                | DisplayInside::Table
+                | DisplayInside::TableCell
         )
         || style.get_column().is_multicol()
         || node.layout_parent.get().is_some_and(|parent| {
@@ -491,17 +762,16 @@ fn content_of(tree: &LayoutPassState<'_>, node_id: NodeId) -> Content {
                 parent.get_inherited_box().writing_mode != style.get_inherited_box().writing_mode
             })
         })
-        || matches!(
-            style.get_box().break_inside,
-            BreakWithin::Avoid | BreakWithin::AvoidColumn
-        )
         || style.clone_contain().contains(Contain::SIZE)
         || style_overflow.x != Overflow::Visible
         || style_overflow.y != Overflow::Visible
         || !style.get_box().transform.0.is_empty()
         || node.element_data().is_some_and(|element| {
             super::replaced::is_replaced_element(&element.name.local)
-                || !matches!(element.special_data, crate::node::SpecialElementData::None)
+                || !matches!(
+                    element.special_data,
+                    SpecialElementData::None | SpecialElementData::TableRoot(_)
+                )
         });
     match is_solid {
         true => Content::Solid,
@@ -657,13 +927,16 @@ pub(crate) fn compute_multicol_layout(
         groups: Vec::new(),
         box_start: None,
         is_forced: false,
+        before: Penalty::None,
         spanner_start: 0.0,
         spanner_end: 0.0,
         can_span: true,
+        positioned_end: f32::MIN,
     };
     for child in &children {
         collector.add(*child, 0.0);
     }
+    let positioned_end = collector.positioned_end;
     let groups = collector.groups;
     // The margin after the last box isn't next to a break, so it stays.
     let end_margin = children.last().map_or(0.0, |last| {
@@ -707,11 +980,11 @@ pub(crate) fn compute_multicol_layout(
                 Some(space) if !is_balanced && spanner.is_none() => space,
                 _ => balanced_height(&items, first_start, column_count).maybe_min(space),
             };
-            let starts = column_starts(&items, first_start, height);
+            let (mut starts, _) = column_starts(&items, first_start, height);
             let ends = starts[1..].iter().copied();
             let content_height = items
                 .iter()
-                .map(|item| match item.is_blank {
+                .map(|item| match item.inside != Penalty::Impossible {
                     // It can be in several columns.
                     true => {
                         let start = starts[column_at(&starts, item.start)];
@@ -724,6 +997,16 @@ pub(crate) fn compute_multicol_layout(
                     false => item.end - starts[column_at(&starts, item.start)],
                 })
                 .fold(0.0, f32::max);
+
+            // Positioned boxes can need more columns. They have no effect on the height.
+            let is_last = index + 1 == group_count && spanner.is_none();
+            while is_last && height >= 1.0 && starts.len() < MAX_COLUMNS {
+                let next = starts[starts.len() - 1] + height;
+                if next >= positioned_end - EPSILON {
+                    break;
+                }
+                starts.push(next);
+            }
 
             used_column_count = used_column_count.max(starts.len());
             for index in 1..starts.len() {
@@ -973,6 +1256,16 @@ fn move_into_columns(
         if is_in_flow(tree, child) {
             move_into_columns(tree, child, (start, own_offset, own_left), columns);
         }
+    }
+    // Those that are positioned relative to this box
+    let hoisted: Vec<NodeId> = tree.nodes[node_id]
+        .hoisted_children
+        .borrow()
+        .iter()
+        .copied()
+        .collect();
+    for child in hoisted {
+        move_into_columns(tree, child, (start, own_offset, own_left), columns);
     }
 }
 

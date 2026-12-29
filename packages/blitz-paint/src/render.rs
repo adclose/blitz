@@ -837,7 +837,7 @@ impl<'dom, 'a> BlitzDomPainter<'dom, 'a> {
                                     AboveText,
                                 );
                                 // They are above the backgrounds of the cells.
-                                cx.draw_table_borders(scene);
+                                cx.draw_pieces(scene, |cx, scene| cx.draw_table_borders(scene));
                             },
                         );
                         if has_unclipped {
