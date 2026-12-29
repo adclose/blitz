@@ -10,7 +10,7 @@ use style::properties::ComputedValues;
 use style::values::computed::{BorderSideWidth, BorderStyle, Color as StyloColor, OutlineStyle};
 
 use crate::{
-    color::{ToColorColor as _, contrast_ratio},
+    color::ToColorColor as _,
     kurbo_css::{CssBox, Edge},
     render::ElementCx,
 };
@@ -42,48 +42,29 @@ fn lighten(color: Color) -> Color {
     Color::new([r * multiplier, g * multiplier, b * multiplier, a])
 }
 
+/// The colour of an `inset` or `outset` border whose colour isn't set: in Chrome it isn't that of
+/// the text.
+const DEFAULT_BEVEL: Color = Color::from_rgb8(238, 238, 238);
+
 /// The colour of a single edge of an `inset`/`outset` border.
 ///
-/// An `outset` border is raised: the top/left edges use the "lighter" shade and
-/// the bottom/right edges the "darker" shade (`inset` is the reverse). The exact
-/// shading matches Chrome's `CalculateInsetOutsetColor`:
-///
-/// * The darker edge is always darkened.
-/// * The lighter edge keeps the base colour unchanged, *except* for colours dark
-///   enough that the darkened edge wouldn't have enough contrast against the base
-///   colour, which are lightened instead so the bevel stays visible.
+/// An `outset` border is raised: the top/left edges use the "lighter" shade and the bottom/right
+/// edges the "darker" shade (`inset` is the reverse). Both differ from the colour itself, like in
+/// Chrome.
 fn beveled_edge_color(color: Color, edge: Edge, inset: bool) -> Color {
     let top_or_left = matches!(edge, Edge::Top | Edge::Left);
     let should_darken = top_or_left == inset;
 
-    // Darkening wouldn't show anything for almost black colors, so both edges are lighter.
+    // Darkening wouldn't show anything for black, so both edges are lighter.
     let [r, g, b, _] = color.components;
-    const ALMOST_BLACK: f32 = 0.17;
-    if r.max(g).max(b) < ALMOST_BLACK {
+    if r.max(g).max(b) == 0.0 {
         let color = lighten(color);
         return if should_darken { color } else { lighten(color) };
     }
-
-    let dark_color = darken(color);
-    if should_darken {
-        return dark_color;
-    }
-
-    // Lighter edge. Chrome uses the base colour as-is unless the colour is dark
-    // enough that the darkened edge lacks contrast against it. The red/green
-    // shortcut mirrors Chrome: for those colours the contrast is always
-    // sufficient, so the base colour is used without a contrast check.
-    let [r, g, _, _] = color.components;
-    if r >= 150.0 / 255.0 || g >= 92.0 / 255.0 {
-        return color;
-    }
-
-    // Lighten only when the darkened edge would be too low-contrast to read.
-    const MIN_CONTRAST_RATIO: f32 = 1.75;
-    if contrast_ratio(color, dark_color) < MIN_CONTRAST_RATIO {
-        lighten(color)
-    } else {
-        color
+    match should_darken {
+        true => darken(color),
+        false if color == DEFAULT_BEVEL => color,
+        false => lighten(color),
     }
 }
 
@@ -213,10 +194,18 @@ impl ElementCx<'_, '_> {
         let current_color = self.style.clone_color();
         let is_native = native_border_radius(self.element, &self.style).is_some();
         let side = |style: BorderStyle, color: &StyloColor| {
-            // Like in Chrome, where it doesn't have the color of the text.
-            let is_rule = style == BorderStyle::Inset && *self.element.name.local == *"hr";
+            // Tables have the color of the text explicitly in their default style.
+            let is_bevel = matches!(
+                style,
+                BorderStyle::Inset | BorderStyle::Outset | BorderStyle::Groove | BorderStyle::Ridge
+            ) && !matches!(
+                &*self.element.name.local,
+                "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th" | "col" | "colgroup"
+            );
             let color = match color {
-                StyloColor::CurrentColor if is_rule => Color::from_rgb8(238, 238, 238),
+                StyloColor::CurrentColor if is_bevel && !is_native => {
+                    Color::from_rgb8(238, 238, 238)
+                }
                 color => color.resolve_to_absolute(&current_color).as_srgb_color(),
             };
             let style = if is_native { BorderStyle::Solid } else { style };

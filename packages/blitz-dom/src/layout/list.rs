@@ -113,7 +113,8 @@ fn reversed_start(doc: &BaseDocument, list: NodeId) -> i64 {
             last = decrement;
         }
         if let Some(value) = change.set {
-            return start + value;
+            // Without a step of its own there is one like before.
+            return start + value + if decrement == 0 { last } else { 0 };
         }
         if is_item {
             stack.extend(doc.nodes[id].flat_children().iter().rev());

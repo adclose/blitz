@@ -446,6 +446,15 @@ pub(crate) fn compute_layout_damage(old: &ComputedValues, new: &ComputedValues) 
             }
         }
 
+        // The numbers of list items depend on these.
+        let (old_counters, new_counters) = (old.get_counters(), new.get_counters());
+        if old_counters.counter_reset != new_counters.counter_reset
+            || old_counters.counter_increment != new_counters.counter_increment
+            || old_counters.counter_set != new_counters.counter_set
+        {
+            return true;
+        }
+
         if old_box.display.is_list_item() {
             let old_list = old.get_list();
             let new_list = new.get_list();

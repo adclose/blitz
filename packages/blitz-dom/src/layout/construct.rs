@@ -737,6 +737,7 @@ fn collect_layout_children_with_wrap(
             let is_multicol = doc.nodes[container_node_id]
                 .primary_styles()
                 .is_some_and(|style| style.get_column().is_multicol())
+                && !container_display.is_inline_flow()
                 // The first line has the marker of the list item.
                 && doc.nodes[container_node_id]
                     .element_data()
