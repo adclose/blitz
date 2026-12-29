@@ -7,6 +7,7 @@ use parley::{Affinity, Cursor, GlyphRun, Layout, Line, PositionedLayoutItem, Sel
 use peniko::Fill;
 use smallvec::SmallVec;
 use std::sync::Arc;
+use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
 use style::properties::ComputedValues;
 use style::values::computed::{
     BorderCornerRadius, BorderSideWidth, BorderStyle, CSSPixelLength, Color as StyloColor,
@@ -168,7 +169,7 @@ pub(crate) fn draw_inline_backgrounds<'a, S: PaintScene>(
             f64::from(line_metrics.block_max_coord),
         );
         for fragment in &mut fragments {
-            line_end.cut(line_metrics, fragment.x0, &mut fragment.x1);
+            line_end.cut(doc, &text_layout.text, &line, fragment.x0, &mut fragment.x1);
         }
         for fragment in &fragments {
             let (y0, y1) = fragment.y.unwrap_or(line_y);
@@ -660,7 +661,13 @@ pub(crate) fn stroke_text<'a>(
         }
 
         for decoration in deco_boxes.iter_mut() {
-            line_end.cut(line.metrics(), decoration.min_x, &mut decoration.max_x);
+            line_end.cut(
+                doc,
+                options.text,
+                &line,
+                decoration.min_x,
+                &mut decoration.max_x,
+            );
         }
 
         // Pass 2: text shadows, beneath all of the line's text and decorations.
@@ -1022,6 +1029,8 @@ fn embolden_scale(color: Color) -> f64 {
 struct LineEnd {
     end: f64,
     is_rtl: bool,
+    /// The element whose text is last
+    node_id: NodeId,
 }
 
 impl LineEnd {
@@ -1032,14 +1041,40 @@ impl LineEnd {
         if end > self.end {
             self.end = end;
             self.is_rtl = run.run().is_rtl();
+            self.node_id = run.style().brush.id;
         }
         (start, end)
     }
 
     /// Cuts something in the line that starts and ends at these positions.
-    fn cut(&self, line: &parley::LineMetrics, start: f64, end: &mut f64) {
-        if line.hanging_advance > 0.0 && !self.is_rtl {
-            let line_end = self.end - f64::from(line.hanging_advance);
+    fn cut(
+        &self,
+        doc: &BaseDocument,
+        text: &str,
+        line: &Line<'_, TextBrush>,
+        start: f64,
+        end: &mut f64,
+    ) {
+        let hanging = line.metrics().hanging_advance;
+        if hanging <= 0.0 || self.is_rtl {
+            return;
+        }
+        // Other space, like that of `white-space: pre-wrap`, is still there.
+        let is_collapsed = text
+            .get(line.text_range())
+            .is_some_and(|text| text.ends_with(' '))
+            && doc.get_node(self.node_id).is_some_and(|node| {
+                let style = node.primary_styles();
+                let parent = || {
+                    node.flat_parent()
+                        .and_then(|id| doc.get_node(id)?.primary_styles())
+                };
+                style.or_else(parent).is_some_and(|style| {
+                    style.clone_white_space_collapse() == WhiteSpaceCollapse::Collapse
+                })
+            });
+        if is_collapsed {
+            let line_end = self.end - f64::from(hanging);
             *end = end.min(line_end.max(start));
         }
     }
